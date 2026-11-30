@@ -36,6 +36,9 @@ h3{font-size:.85em;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:n
 #infographics[data-graphic-kind=leaders] {
   /* Use the 1920 × 1080 composition as the scale for the source frame. */
   --leader-unit: min(100vw / 1920, 100vh / 1080, 1px);
+  --leader-divider:color-mix(in srgb,var(--infographic-text) 27%,var(--infographic-background));
+  background:var(--infographic-background,#141e30);
+  color:var(--infographic-text,#f1f4fb);
   inset:50% auto auto 50%;
   transform:translate(-50%,-50%);
   width:calc(940 * var(--leader-unit));
@@ -50,6 +53,7 @@ h3{font-size:.85em;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:n
   display:grid;
   place-items:center;
   height:calc(72 * var(--leader-unit));
+  border-bottom-color:var(--leader-divider,#36425b);
   padding:0;
   font-size:calc(34 * var(--leader-unit));
   font-weight:800;
@@ -63,8 +67,12 @@ h3{font-size:.85em;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:n
 .leader-pair .team-side {
   padding:calc(12 * var(--leader-unit)) calc(26 * var(--leader-unit));
   border-top-width:calc(3 * var(--leader-unit));
+  border-top-color:var(--infographic-team-accent,#53c7ed);
 }
-.leader-pair .team-side + .team-side {border-left:1px solid #36425b}
+.leader-pair .team-side + .team-side {
+  border-top-color:var(--infographic-team-accent,#d4b8ff);
+  border-left:1px solid var(--leader-divider,#36425b);
+}
 .leader-pair h3 {
   margin:calc(4 * var(--leader-unit)) 0 calc(16 * var(--leader-unit));
   font-size:calc(28 * var(--leader-unit));
@@ -75,6 +83,9 @@ h3{font-size:.85em;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:n
 .leader-clip {position:relative;overflow:hidden}
 .leader-detail {position:absolute;inset:0}
 .leader-detail .photo {
+  --leader-photo-background:color-mix(in srgb,var(--infographic-team-accent) 17%,var(--infographic-background));
+  background:var(--leader-photo-background,#243149);
+  color:var(--infographic-text,#d4b8ff);
   width:calc(216 * var(--leader-unit));
   height:calc(216 * var(--leader-unit));
   max-height:none;
@@ -84,6 +95,8 @@ h3{font-size:.85em;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:n
   font-size:calc(52 * var(--leader-unit));
 }
 .leader-detail .number {
+  background:var(--infographic-background,#141e30);
+  color:var(--infographic-text,#f1f4fb);
   inset:auto calc(4 * var(--leader-unit)) calc(4 * var(--leader-unit)) auto;
   font-size:calc(24 * var(--leader-unit));
 }
@@ -99,7 +112,7 @@ h3{font-size:.85em;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:n
   place-items:center;
   margin:0;
   font-size:calc(24 * var(--leader-unit));
-  color:#a7b5ca;
+  color:var(--infographic-caption,#a7b5ca);
 }
 .leader-comparison {padding:calc(4 * var(--leader-unit)) calc(30 * var(--leader-unit)) 0}
 .leader-stat {
@@ -108,12 +121,16 @@ h3{font-size:.85em;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:n
   align-items:center;
   height:calc(69 * var(--leader-unit));
   margin:0;
-  border-top:1px solid #36425b;
+  border-top:1px solid var(--leader-divider,#36425b);
 }
-.leader-stat > span {font-size:calc(30 * var(--leader-unit));line-height:1.12}
+.leader-stat > span {
+  color:var(--infographic-caption,inherit);
+  font-size:calc(30 * var(--leader-unit));
+  line-height:1.12;
+}
 .leader-stat small {
   display:block;
-  color:#a7b5ca;
+  color:var(--infographic-caption,#a7b5ca);
   font-size:calc(20 * var(--leader-unit));
   font-weight:600;
 }
@@ -126,6 +143,7 @@ h3{font-size:.85em;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:n
   letter-spacing:-.025em;
   white-space:nowrap;
 }
+.leader-value[data-value="—"] {color:var(--infographic-caption,inherit)}
 @keyframes leader-appear {from{opacity:0}to{opacity:1}}
 .leader-fraction {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)}
 .leader-fraction-part:first-child {text-align:right}

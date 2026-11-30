@@ -117,7 +117,7 @@ try {
     await page.goto(origin + url);
     const plate = page.locator('#infographics[data-graphic-kind=leaders]');
     await plate.waitFor();
-    assert.equal(await plate.evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(20, 30, 48)');
+    assert.equal(await plate.evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(27, 48, 40)');
     assert.ok(observed.has(path));
     const labels = () => plate.locator('.leader-stat > span').allTextContents();
     const values = () => plate.locator('.leader-stat > strong').allTextContents();
