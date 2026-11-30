@@ -11,17 +11,40 @@ const raw = (left, right) => ({
     metrics:{accuratePasses:0, inaccuratePasses:i+1, blocks:9-i*3, interceptions:0, callahans:null, breaks:0},
   })),
 });
-const render = (left, right) => {
+const render = (left, right, scores = [0, 0], reverse = false) => {
   const node = (tag, text='', className='') => ({
-    tag, text, className, attributes:{}, children:[], style:{},
+    tag, text, className, attributes:{}, children:[], style:{setProperty(key, value) { this[key] = value; }},
     setAttribute(key, value) { this.attributes[key] = value; },
     append(...children) { this.children.push(...children); },
   });
-  return renderPostmatch(node, teams, validatePostmatch(raw(left, right), teams));
+  const fixture = raw(left, right);
+  fixture.teams.forEach((team, i) => { team.score = scores[i]; });
+  const order = reverse ? [...teams].reverse() : teams;
+  if (reverse) fixture.teams.reverse();
+  return renderPostmatch(node, order, validatePostmatch(fixture, order));
 };
 const all = (element, cls) => element.children.flatMap(child =>
   [...(child.className === cls ? [child] : []), ...all(child, cls)]);
 const ringValues = element => all(element, 'postmatch-ring-value').map(ring => ring.text);
+
+test('renders each canonical score with the same team and its rings in either team order', () => {
+  const expected = [['Север', '0', '25.0 %'], ['Юг', '128', '75.0 %']];
+  for (const reverse of [false, true]) {
+    const panel = render(0.25, 0.75, [0, 128], reverse);
+    assert.equal(panel.children[0].text, 'Итоговый счёт');
+    const sides = all(panel, 'postmatch-side');
+    const scores = all(panel, 'postmatch-score');
+    assert.equal(scores.length, 2);
+    sides.forEach((side, index) => {
+      const [name, score, possession] = expected[reverse ? 1 - index : index];
+      assert.equal(all(side, 'postmatch-team')[0].children[0].text, name);
+      assert.equal(all(side, 'postmatch-score')[0], scores[index]);
+      assert.equal(scores[index].text, score);
+      assert.equal(ringValues(side)[1], possession);
+    });
+  }
+  assert.equal(all(render(null, null, [null, 0]), 'postmatch-score')[0].text, '—');
+});
 
 test('renders four rings with ordinary possession labels and unrounded fill', () => {
   const third = render(1/3, 2/3);
@@ -53,6 +76,7 @@ test('rejects foreign postmatch team IDs and makes nonfinite or negative values 
   assert.deepEqual(clean.teams.map(team=>team.possession), [null,null]);
   assert.equal(clean.teams[0].metrics.breaks, null);
   assert.equal(clean.teams[1].metrics.interceptions, null);
+  assert.throws(() => validatePostmatch({...invalid, teams: [...invalid.teams].reverse()}, teams), /инфографики/);
   invalid.teams[0].teamId = 'stale';
   assert.throws(() => validatePostmatch(invalid, teams), /инфографики/);
 });
