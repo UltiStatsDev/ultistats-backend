@@ -1,5 +1,6 @@
 package com.github.mihanizzm.ultistats.service.statistics
 
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.github.mihanizzm.ultistats.MatchAbstractTest
 import com.github.mihanizzm.ultistats.dto.request.PointCompletionActionType
@@ -7,6 +8,8 @@ import com.github.mihanizzm.ultistats.dto.request.PointCompletionInsertion
 import com.github.mihanizzm.ultistats.model.Match
 import com.github.mihanizzm.ultistats.model.MatchStatus
 import com.github.mihanizzm.ultistats.model.events.PointTimeline
+import com.github.mihanizzm.ultistats.obs.ObsInfographicsLeadersService
+import com.github.mihanizzm.ultistats.obs.ObsLeader
 import com.github.mihanizzm.ultistats.obs.ObsScoreboardService
 import com.github.mihanizzm.ultistats.service.PointCompletionHistoryRejected
 import com.github.mihanizzm.ultistats.service.PointCompletionHistoryService
@@ -31,6 +34,7 @@ class CompletedPointStatisticsTest : MatchAbstractTest() {
     @Autowired private lateinit var json: ObjectMapper
     @Autowired private lateinit var history: PointCompletionHistoryService
     @Autowired private lateinit var scoreboard: ObsScoreboardService
+    @Autowired private lateinit var leaders: ObsInfographicsLeadersService
 
     private val matchId = UUID.randomUUID()
     private val a = PLAYERS_1.map { it.id }
@@ -167,6 +171,80 @@ class CompletedPointStatisticsTest : MatchAbstractTest() {
         assertEquals(code, assertFailsWith<PointCompletionHistoryRejected> {
             history.read(matchId, PointLineupClient.POINT_RESULTS)
         }.problem.code)
+    }
+
+    @Test
+    fun `ordinary attempts count every throw outcome on the outgoing player without changing tied leaders`() {
+        event("PULL", 1, b[0])
+        event("PICKUP", 2, a[1])
+        event("PASS", 3, a[1], a[0])
+        event("PASS", 4, a[0], a[2])
+        event("PASS", 5, a[2], a[0])
+        event("INCOMPLETE_PASS", 6, a[0])
+        event("PICKUP", 7, a[0])
+        event("BLOCK", 8, a[0], b[0])
+        event("PICKUP", 9, a[0])
+        event("BLOCK_MARKER", 10, a[0], b[0])
+        event("PICKUP", 11, a[0])
+        event("BLOCK_FIELD", 12, a[0], b[0])
+        event("PICKUP", 13, a[0])
+        event("INTERCEPTION", 14, a[0], b[0])
+        event("INTERCEPTION", 15, b[0], a[0])
+        event("CALLAHAN", 16, a[0], b[0])
+
+        val (home, away) = leaders.exact(matchId).teams
+        assertEquals(a.take(3), home.attack.map { it.participantId })
+        assertEquals(listOf(1L, 1L, 1L), home.attack.map { it.ratingTenths })
+        assertEquals(listOf(1L, 1L, 1L), home.attack.map { it.components.ordinaryAccuratePasses })
+        assertEquals(listOf(7L, 1L, 1L), home.attack.map(::ordinaryAttempts))
+        assertEquals(a[0], home.defense.single().participantId)
+        assertEquals(7L, ordinaryAttempts(home.defense.single()))
+        assertEquals(b[0], away.defense.single().participantId)
+        assertEquals(1L, ordinaryAttempts(away.defense.single()))
+        assertEquals(0L, away.defense.single().components.ratedGoals)
+    }
+
+    @Test
+    fun `approved throws by an incoming temporary slot follow its confirmed identity`() {
+        event("PULL", 1, b[0])
+        event("PICKUP", 2, a[0])
+        event("PASS", 3, a[0], a[1])
+        val slot = UUID.randomUUID()
+        val point = PointTimeline.from(matchId, MatchStatus.IN_PROGRESS, emptyList()).single().pointId
+        jdbc.update("INSERT INTO match_point_lineups (match_id, point_id, revision) VALUES (?, ?, 1)", matchId, point)
+        jdbc.update(
+            """INSERT INTO match_point_lineup_entries
+               (match_id, point_id, team_id, position, slot_id, slot_number, resolved_participant_id)
+               VALUES (?, ?, ?, 0, ?, 9, ?)""",
+            matchId, point, TEAM_1.id, slot, a[2],
+        )
+        val substitution = event("PLAYER_SUBSTITUTION", 4, a[1], toSlot = slot)
+        jdbc.update("UPDATE match_point_lineup_entries SET introduced_by_event_id = ? WHERE slot_id = ?", substitution, slot)
+        val marker = event("POINT_RESULT", 7, team = TEAM_1.id)
+        finish(1, 0)
+
+        val before = leaders.exact(matchId).teams.first().attack.single()
+        assertEquals(a[0], before.participantId)
+        assertEquals(1L, before.ratingTenths)
+        assertEquals(1L, ordinaryAttempts(before))
+
+        approve(marker, listOf(
+            action("PASS", slot, a[0], substitution),
+            action("GOAL", a[0], slot, substitution),
+        ))
+        val approved = leaders.exact(matchId).teams.first().attack
+        assertEquals(listOf(a[0], a[2]), approved.map { it.participantId })
+        assertEquals(listOf(16L, 16L), approved.map { it.ratingTenths })
+        assertEquals(listOf(1L, 1L), approved.map { it.components.ordinaryAccuratePasses })
+        assertEquals(listOf(1L, 1L), approved.map(::ordinaryAttempts))
+        assertEquals(listOf(1L, 0L), approved.map { it.components.assists })
+        assertEquals(listOf(0L, 1L), approved.map { it.components.ratedGoals })
+    }
+
+    private fun ordinaryAttempts(leader: ObsLeader): Long {
+        val attempts = json.valueToTree<JsonNode>(leader).path("components").path("ordinaryPassAttempts")
+        assertTrue(attempts.isIntegralNumber, "Expected a numeric ordinaryPassAttempts, got $attempts")
+        return attempts.longValue()
     }
 
     private fun stats() = statisticsService.recalculateMatchStatistics(matchService.getOrThrow(matchId))

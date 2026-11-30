@@ -31,10 +31,11 @@ class ObsInfographicsLeadersService(
 ) {
     fun exact(matchId: UUID): ObsLeadersSnapshot {
         val match = matches.findByIdAndDeletedAtIsNull(matchId) ?: throw AuthProblem(404, "OBS_SOURCE_MATCH_NOT_FOUND")
-        val stats = statistics.get(matchId) ?: throw AuthProblem(404, "OBS_SOURCE_MATCH_NOT_FOUND")
-        val teams = stats.teams.map { ObsInfographicsRatings.team(it.teamId, it.teamName, it.participants) }
-        // Include ALL selected roster identity/counter facts, including non-winning and unknown entries.
-        // A name/identification correction or undo changes this input; polling time never does.
+        val (stats, ordinaryAttempts) = statistics.getWithOrdinaryPassAttempts(matchId)
+            ?: throw AuthProblem(404, "OBS_SOURCE_MATCH_NOT_FOUND")
+        val teams = stats.teams.map { ObsInfographicsRatings.team(it.teamId, it.teamName, it.participants, ordinaryAttempts) }
+        // Keep the hash compatible with frozen generations. Journal and lineup revisions
+        // already capture changes to attempts, including approved actions and actor corrections.
         val inputs = stats.teams.map { team ->
             listOf(team.teamId, team.teamName, team.participants.sortedBy { it.participantId.toString() }.map {
                 listOf(it.participantId, it.kind, it.unknownSlot, it.firstName, it.lastName, it.displayName, it.number, it.attack, it.defense)
