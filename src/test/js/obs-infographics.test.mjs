@@ -295,3 +295,25 @@ test('automatic handoff respects the exit and the confirmed lineup reading deadl
   assert.equal(infographicsPage({...snapshot,playerPresentation:null},at(6750)),null);
   assert.throws(() => validateInfographics({...v,playerPresentation:{...v.playerPresentation,expiresAt:iso(6399)}},id(1)));
 });
+
+test('leader pass attempts distinguish missing denominators from a supplied zero and reject invalid counts', () => {
+  const value = fixture();
+  const stats = {ordinaryAccuratePasses:0,ratedGoals:1,assists:0,blocks:0,
+    blocksAsMarker:0,blocksAsFieldPlayer:0,interceptions:0,callahans:0};
+  value.leaderPresentation = {
+    generation:id(500),startedAt:started,expiresAt:'2026-01-01T00:00:05Z',pageSeconds:5,
+    teams:value.teams.map(({teamId}, index) => ({teamId,state:'READY',defense:[],attack:index ? [] : [{
+      ...value.teams[0].roster[0],ratingTenths:15,components:stats,
+    }]})),
+  };
+  const attempts = () => validateInfographics(value,id(1)).leaderPresentation.teams[0].attack[0].components.ordinaryPassAttempts;
+  assert.equal(attempts(), undefined);
+  stats.ordinaryPassAttempts = null;
+  assert.equal(attempts(), null);
+  stats.ordinaryPassAttempts = 0;
+  assert.equal(attempts(), 0);
+  for (const invalid of [-1,0.5,'2',Number.MAX_SAFE_INTEGER + 1]) {
+    stats.ordinaryPassAttempts = invalid;
+    assert.throws(attempts, /Некорректные данные инфографики/);
+  }
+});

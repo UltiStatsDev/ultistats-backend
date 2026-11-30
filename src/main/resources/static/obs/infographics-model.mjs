@@ -99,6 +99,7 @@ function validatePlayerPresentation(value, teams) {
 }
 const categories = ['attack','defense'];
 const slotCount = (teams, category) => Math.max(...teams.map(team => team[category].length));
+const isCount = value => Number.isSafeInteger(value) && value >= 0;
 const components = ['ordinaryAccuratePasses','ratedGoals','assists','blocks','blocksAsMarker','blocksAsFieldPlayer','interceptions','callahans'];
 function validatePresentation(command, teams, origin) {
   if (command == null) return command;
@@ -115,7 +116,8 @@ function validatePresentation(command, teams, origin) {
         if (!uuid.test(player.participantId) || typeof player.name !== 'string' ||
             (player.number != null && (!Number.isSafeInteger(player.number) || player.number < 0)) ||
             !Number.isSafeInteger(player.ratingTenths) || player.ratingTenths <= 0 ||
-            !player.components || components.some(key => !Number.isSafeInteger(player.components[key]) || player.components[key] < 0)) invalid();
+            !player.components || components.some(key => !isCount(player.components[key])) ||
+            (player.components.ordinaryPassAttempts != null && !isCount(player.components.ordinaryPassAttempts))) invalid();
       }
     }
   });
