@@ -81,6 +81,36 @@ class ObsSourceKeysIntegrationTest {
     private fun source(matchId: UUID) = "/api/v1/obs/sources/scoreboard/$matchId"
 
     @Test
+    fun `approved Manrope font is available as a single public read only asset`() {
+        val path = "/obs/Manrope-Variable.woff2"
+        val font = mvc.perform(request(HttpMethod.GET, path)).andReturn().response
+        assertEquals(200, font.status)
+        assertEquals("font/woff2", font.contentType)
+        assertEquals(53_792, font.contentAsByteArray.size)
+        assertEquals(
+            "01506598f0f453400a7fb8296387c391f66927f721561610d6c6055fcb749755",
+            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(font.contentAsByteArray)),
+        )
+        val metadata = mvc.perform(request(HttpMethod.HEAD, path)).andReturn().response
+        assertEquals(200, metadata.status)
+        assertEquals(font.contentType, metadata.contentType)
+        assertEquals(0, metadata.contentAsByteArray.size)
+
+        assertEquals(403, mvc.perform(request(HttpMethod.POST, path)).andReturn().response.status)
+        for (otherPath in listOf("/obs/manrope-variable.woff2", "/obs/Manrope-OFL.txt", "$path/")) {
+            assertEquals(403, mvc.perform(request(HttpMethod.GET, otherPath)).andReturn().response.status, otherPath)
+        }
+
+        val protectedSource = mvc.perform(request(HttpMethod.GET, "/api/v1/obs/sources/infographics/auto"))
+            .andReturn().response
+        assertEquals(401, protectedSource.status)
+        assertEquals("Bearer", protectedSource.getHeader("WWW-Authenticate"))
+        for (staffPath in listOf("/obs/leaders.css", "/api/v1/obs/infographics/leaders/auto", keys)) {
+            assertEquals(401, mvc.perform(request(HttpMethod.GET, staffPath)).andReturn().response.status, staffPath)
+        }
+    }
+
+    @Test
     fun `exact scoreboard exposes committed pauses while public scoreboard keeps its shape`() {
         val match = UUID.randomUUID()
         val team = UUID.randomUUID()

@@ -936,6 +936,10 @@
       "policy": "API_DOCS"
     },
     {
+      "path": "/obs/Manrope-Variable.woff2",
+      "policy": "PUBLIC"
+    },
+    {
       "path": "/obs/active-links-admin.mjs",
       "policy": "OBS_ADMIN"
     },
