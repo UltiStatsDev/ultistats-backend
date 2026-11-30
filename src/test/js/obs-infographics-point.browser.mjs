@@ -97,9 +97,10 @@ try {
   page.on('pageerror',e=>errors.push(e.message));
   await page.goto(key.url);await page.waitForSelector('#infographics[data-roster-motion=reading] .person');
   assert.equal(await page.locator('h2').textContent(),'Состав розыгрыша');
-  assert.deepEqual(await page.locator('.team-grid').evaluateAll(ns=>ns.map(n=>n.children.length)),[5,4]);
+  assert.deepEqual(await page.locator('.team-grid').evaluateAll(ns=>ns.map(n=>n.children.length)),[7,4]);
   const bounds=await page.locator('#infographics').boundingBox();
-  await page.waitForFunction(()=>document.querySelector('.team-strip p')?.textContent==='6–7 из 7');
+  await page.waitForTimeout(2200);
+  assert.equal(await page.locator('.team-strip p').first().textContent(),'1–7 из 7');
   assert.deepEqual(await page.locator('#infographics').boundingBox(),bounds);
   const card=page.locator(`[data-participant-id="${slot}"]`);
   assert.equal(await card.locator('.photo').textContent(),'?');assert.equal(await card.locator('.number').count(),0);
@@ -139,7 +140,7 @@ try {
   await page.waitForFunction(()=>document.querySelector('#infographics').hidden);
   assert.equal((await read()).phase.kind,'HIDDEN');assert.equal((await read()).playerPresentation,null);
   assert.deepEqual(errors,[]);
-  results.push('real served renderer: five-card pages/short side hold, TEMP exact label/no jersey, stable frame, reload, narrow/reduced motion, empty state, first roster pass, legacy NULL metadata without an automatic replay');
+  results.push('real served renderer: seven selected players fit a single page, TEMP exact label/no jersey, stable frame, reload, narrow/reduced motion, empty state, first roster pass, legacy NULL metadata without an automatic replay');
 } finally {await browser.close();}
 // Original RR snapshot includes lineup metadata, roster and canonical current point.
 const lock=spawn('docker',['exec','-i',pg,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','obs255','-d','obs255']);

@@ -126,14 +126,16 @@ internal data class ObsInfographicsBase(
     }
 
     fun playerPages(kind: ObsPresentationKind): Long = when (kind) {
-        ObsPresentationKind.ROSTER -> teams.maxOfOrNull { pages(it.roster) } ?: 0
+        ObsPresentationKind.ROSTER -> teams.maxOfOrNull { playerPageCount(it.roster) } ?: 0
         ObsPresentationKind.POINT -> if (canShowManualPoint)
-            teams.maxOfOrNull { pages(it.places) } ?: 0 else 0
+            teams.maxOfOrNull { playerPageCount(it.places) } ?: 0 else 0
         else -> error("Expected a player presentation kind")
     }
-
-    private fun pages(players: List<ObsInfographicsPlayer>) = (players.size + 4L) / 5
 }
+
+private const val PLAYERS_PER_PAGE = 10
+private fun playerPageCount(players: List<ObsInfographicsPlayer>) =
+    (players.size + PLAYERS_PER_PAGE - 1L) / PLAYERS_PER_PAGE
 
 // Admission, on-air and staff status share the canonical roster and confirmed NEXT projection.
 @Service
@@ -177,7 +179,7 @@ class ObsInfographicsBaseService(
         val openingAt = if (point?.number == 1) startedAt else journal
             .firstOrNull { it.id == points.getOrNull(points.lastIndex - 1)?.closingEventId }?.effectiveOccurredAt
         val rosterSeconds = settingsService.at(startedAt).rosterPageSeconds
-        val rosterPages = teams.maxOfOrNull { (it.roster.size + 4) / 5 } ?: 0
+        val rosterPages = teams.maxOfOrNull { playerPageCount(it.roster) } ?: 0
         val automatic = if (live) automaticPlayers(matchId, checkNotNull(startedAt), now,
             rosterSeconds.toLong() * rosterPages, points, confirmations, journal) else ObsAutomaticPlayers()
         val current = automatic.current

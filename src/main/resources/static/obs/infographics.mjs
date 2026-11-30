@@ -7,7 +7,7 @@ let statsOnly=false, snapshot=null, disposed=false, viewKey='', stop=()=>{};
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const offstage = 'translateY(calc(100% + 5vh + 30px))';
 const easing = 'cubic-bezier(0.22, 0.75, 0.25, 1)';
-let viewGeneration, motionKey, animation, boundary;
+let viewGeneration, motionKey, animation, boundary, playerView;
 const photos = new Map();
 const photoTypes = new Set(['image/jpeg','image/png','image/webp']);
 const maxPhotoBytes = 10 * 1024 * 1024;
@@ -24,7 +24,7 @@ function forgetPhoto(source) {
   photo.bytes = 0;
 }
 
-// A page can show up to ten valid uploads. Preserve those while bounding earlier pages separately.
+// Active grids can share the clip during a swipe. Bound the cache for earlier pages separately.
 function trimInactivePhotos() {
   let count = 0, bytes = 0;
   for (const [source, photo] of [...photos].reverse()) {
@@ -127,7 +127,7 @@ function applyMotion(motion, now) {
 
 function clear() {
   clearMotion();
-  viewGeneration = undefined;
+  viewGeneration = playerView = undefined;
   if (!viewKey) return;
   root.hidden=true;root.replaceChildren();viewKey='';
   visiblePhotos.clear();
@@ -189,49 +189,111 @@ function renderLeaders(page) {
 function render() {
   clearTimeout(boundary);
   const now = clock.current(), motion = !statsOnly && rosterMotion(snapshot,now);
-  if (motion) boundary = setTimeout(render, Math.max(1,motion.endsAt-now));
-  if (motion?.phase === 'exiting') {
-    if (motion.generation !== viewGeneration || reducedMotion.matches) clear();
-    else applyMotion(motion,now);
+  if (motion?.phase === 'pending' || motion?.phase === 'exiting') {
+    boundary = setTimeout(render,Math.max(1,motion.endsAt-now));
+    if (motion.phase === 'exiting' && motion.generation === viewGeneration && !reducedMotion.matches) {
+      playerView?.sides.forEach(settleSwipe);
+      applyMotion(motion,now);
+    } else clear();
     return;
   }
   const page=statsOnly
     ? snapshot?.postmatch && {...snapshot,phase:{kind:'POSTMATCH'}}
     : infographicsPage(snapshot,now);
   if (disposed || !page) {clear();return;}
-  renderPage(page);
+  const swipe = reducedMotion.matches ? null : page.swipe;
+  const next = Math.min(motion?.endsAt ?? Infinity,page.nextPageChangeAt ?? Infinity,swipe?.endsAt ?? Infinity);
+  if (Number.isFinite(next)) boundary = setTimeout(render,Math.max(1,next-now));
+  renderPage(page,swipe,now);
   viewGeneration = motion?.generation;
   applyMotion(motion,now);
 }
 
-function renderPage(page) {
+function renderPage(page,swipe,now) {
   const key = page.generation
     ? JSON.stringify([page.generation,page.category,page.page,page.teams.map(team=>team.leader?.photoUrl)])
     : JSON.stringify([page.matchId,page.playerGeneration ?? page.presentationRevision,page.phase.kind,
-      page.statsPresentation?.generation,page.page,page.teams]);
+      page.statsPresentation?.generation,page.page,page.teams,swipe]);
   if (key===viewKey) return;
   viewKey=key;
   const visiblePlayers = page.generation ? page.teams.map(team => team.leader)
     : page.phase.kind === 'POSTMATCH' ? [] : page.teams.flatMap(team => team.roster);
-  visiblePhotos = new Set(visiblePlayers.map(player => player?.photoUrl).filter(Boolean));
+  const outgoingPlayers = swipe?.outgoing.filter(Boolean).flat() ?? [];
+  visiblePhotos = new Set([...visiblePlayers,...outgoingPlayers].map(player => player?.photoUrl).filter(Boolean));
   trimInactivePhotos();
-  if (page.generation) {renderLeaders(page);return;}
+  if (page.generation) {playerView=undefined;renderLeaders(page);return;}
   delete root.dataset.category;
   root.dataset.graphicKind = page.phase.kind.toLowerCase();
   if (page.phase.kind === 'POSTMATCH') {
+    playerView=undefined;
     root.replaceChildren(renderPostmatch(node,page.teams,page.postmatch));
     root.hidden = false;
     return;
   }
-  const pair=node('div','','team-pair');
-  for (const team of page.teams) {
-    const side=node('section','','team-side'), strip=node('header','','team-strip'), grid=node('div','','team-grid');
-    strip.append(node('h3',team.name),node('p',team.total ? `${team.first+1}–${team.first+team.roster.length} из ${team.total}` : 'Нет игроков'));
-    grid.setAttribute('aria-label',`${page.phase.kind === 'LINEUP' ? 'Состав розыгрыша' : 'Ростер'} · ${team.name}`);
-    for (const player of team.roster) grid.append(playerCard(player));
-    side.append(strip,grid);pair.append(side);
+  renderPlayerPage(page,swipe,now);
+}
+
+function renderPlayerPage(page, swipe, now) {
+  const {kind} = page.phase;
+  const identity = JSON.stringify([page.matchId,kind,page.playerGeneration,page.teams.map(team=>team.teamId)]);
+  if (playerView?.identity !== identity) {
+    const pair = node('div','','team-pair player-pair');
+    const sides = page.teams.map(() => {
+      const side = node('section','','team-side'), strip = node('header','','team-strip');
+      const name = node('h3'), range = node('p'), clip = node('div','','team-grid-clip');
+      strip.append(name,range);
+      side.append(strip,clip);
+      pair.append(side);
+      return {name,range,clip};
+    });
+    playerView = {identity,sides};
+    root.replaceChildren(node('h2',kind === 'LINEUP' ? 'Состав розыгрыша' : 'Ростер команд'),pair);
   }
-  root.replaceChildren(node('h2',page.phase.kind === 'LINEUP' ? 'Состав розыгрыша' : 'Ростер команд'),pair);root.hidden=false;
+  page.teams.forEach((team,i) => {
+    const view = playerView.sides[i];
+    if (view.name.textContent !== team.name) view.name.textContent = team.name;
+    const range = team.total ? `${team.first+1}–${team.first+team.roster.length} из ${team.total}` : 'Нет игроков';
+    if (view.range.textContent !== range) view.range.textContent = range;
+    view.clip.setAttribute('aria-label',`${kind === 'LINEUP' ? 'Состав розыгрыша' : 'Ростер'} · ${team.name}`);
+    view.clip.setAttribute('role','group');
+    const key = JSON.stringify(team.roster);
+    const previous = swipe?.outgoing[i];
+    if (key === view.key) {
+      if (!previous) settleSwipe(view);
+      return;
+    }
+    settleSwipe(view);
+    view.key = key;
+    const incoming = playerGrid(team.roster);
+    view.clip.replaceChildren(incoming);
+    if (previous) {
+      const outgoing = playerGrid(previous);
+      outgoing.setAttribute('aria-hidden','true');
+      view.clip.prepend(outgoing);
+      view.outgoing = outgoing;
+      view.slide = [outgoing,incoming].map((grid,index) => {
+        const slide = grid.animate([
+          {transform:`translateY(${index*100}%)`},
+          {transform:`translateY(${(index-1)*100}%)`},
+        ],{duration:swipe.endsAt-swipe.startsAt,easing,fill:'both'});
+        slide.startTime = document.timeline.currentTime-(now-swipe.startsAt);
+        return slide;
+      });
+    }
+  });
+  root.hidden = false;
+}
+
+function playerGrid(players) {
+  const grid = node('div','','team-grid');
+  grid.append(...players.map(playerCard));
+  return grid;
+}
+
+function settleSwipe(view) {
+  view.outgoing?.remove();
+  view.slide?.forEach(slide => slide.cancel());
+  view.outgoing = view.slide = undefined;
 }
 function accept(value) {
   if (disposed) return;

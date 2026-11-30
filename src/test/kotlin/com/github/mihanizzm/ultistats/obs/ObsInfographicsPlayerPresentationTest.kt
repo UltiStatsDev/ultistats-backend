@@ -121,6 +121,32 @@ class ObsInfographicsPlayerPresentationTest : MatchAbstractTest() {
         assertNull(preview.infographics(matchId).rosterExit)
     }
 
+    @Test fun `roster budgets match ten player pages for automatic and manual shows`() {
+        time.now = Instant.parse(START_DATE).plusMillis(500)
+        fun addPlayer() = jdbc.update(
+            "INSERT INTO match_participants (match_id, participant_id, team_id, kind, first_name, last_name) " +
+                "VALUES (?, ?, ?, 'PLAYER', 'Synthetic', 'Player')",
+            matchId, UUID.randomUUID(), TEAM_1.id,
+        )
+        repeat(5) { addPlayer() }
+        val one = assertNotNull(preview.infographics(matchId).playerPresentation)
+        assertEquals(one.startedAt.plusSeconds(one.pageSeconds.toLong()), one.expiresAt)
+        addPlayer()
+        val two = assertNotNull(preview.infographics(matchId).playerPresentation)
+        assertEquals(two.startedAt.plusSeconds(two.pageSeconds * 2L), two.expiresAt)
+        assertEquals(two, preview.autoInfographics().snapshot!!.playerPresentation)
+
+        val request = exact().show(ObsPresentationKind.ROSTER)
+        val manual = commands.show(request)
+        assertEquals(manual.startedAt.plusSeconds(manual.pageSeconds * 2L), manual.expiresAt)
+        assertEquals(manual, preview.infographics(matchId).playerPresentation)
+        val legacy = manual.copy(expiresAt = manual.startedAt.plusSeconds(manual.pageSeconds * 3L))
+        jdbc.update("UPDATE obs_infographics_presentations SET expires_at = ? WHERE generation = ?",
+            Timestamp.from(legacy.expiresAt), legacy.generation)
+        assertEquals(legacy, commands.show(request))
+        assertEquals(legacy, preview.infographics(matchId).playerPresentation)
+    }
+
     @ParameterizedTest
     @ValueSource(longs = [4999, 5000, 5001, 9999, 10000, 10001])
     fun `pull deadline is clamped to the closed five through ten second window`(pullOffset: Long) {
