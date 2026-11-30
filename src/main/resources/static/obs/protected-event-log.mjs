@@ -1,6 +1,6 @@
 import { parseSource, watchProtectedSource } from "./protected-source-client.mjs";
 import { validateEventLog, eventLogMatch } from "./protected-event-log-model.mjs";
-import { Feed } from "./feed.mjs";
+import { Feed, maxPhysicalRows } from "./feed.mjs";
 import { dominantColor } from "./colors.mjs";
 import { Renderer } from "./renderer.mjs";
 const root = document.getElementById("feed"),
@@ -9,32 +9,39 @@ const photos = new Map(),
   autoColors = {};
 const editor = location.pathname === '/obs-editor/event-log.html';
 let editorCurrent = () => false, testUntil = 0;
-let generation = 0;
+let generation = 0, tick;
 let feed = new Feed(undefined, () => performance.now(), { protected: true }),
-  renderer = new Renderer(root),
+  renderer = new Renderer(root, { motion: true }),
   match = null,
   disposed = false,
   stop = () => {};
 function reset() {
   testUntil = 0;
+  clearTimeout(tick);
   generation++;
   for (const photo of photos.values()) photo.controller.abort();
   photos.clear();
   for (const id of Object.keys(autoColors)) delete autoColors[id];
   renderer.dispose();
   feed = new Feed(undefined, () => performance.now(), { protected: true });
-  renderer = new Renderer(root);
+  renderer = new Renderer(root, { motion: true });
   match = null;
   delete root.dataset.corner;
 }
-function render() {
+function render(initial = false, evicted) {
+  clearTimeout(tick);
   if (match && !disposed) {
     const test = editor && editorCurrent() && Date.now() < testUntil;
     const rows = test ? [{event:{id:'preview-test',type:'GOAL',fromParticipantId:'preview-a',toParticipantId:'preview-b'}}] : [];
     const display = test ? {...match,teams:[...match.teams,{teamId:'preview-team',participants:[
       {participantId:'preview-a',kind:'PLAYER',number:22,lastName:'Сартаков',firstName:'Михаил'},
       {participantId:'preview-b',kind:'PLAYER',number:44,lastName:'Братчиков',firstName:'Денис'}]}]} : match;
-    renderer.render(test ? [...rows,...feed.rows()].slice(0,feed.config.maxRows) : feed.rows(), display, feed.config, autoColors);
+    const now = feed.serverNow();
+    const active = feed.rows(now);
+    const shown = test ? [...rows,...active].slice(0,Math.min(maxPhysicalRows,feed.config.maxRows)) : active;
+    renderer.render(shown, display, feed.config, autoColors, {now, initial, evicted});
+    const next = Math.min(...active.map(row => row.deadline - now), test ? testUntil - Date.now() : Infinity);
+    if (Number.isFinite(next)) tick = setTimeout(render, Math.max(1, Math.ceil(next)));
   }
 }
 function photoSource(value) {
@@ -89,6 +96,7 @@ function accept(snapshot) {
   if (!snapshot || snapshot.matchId !== match?.matchId) reset();
   if (!snapshot) return;
   if (snapshot.logRevision < feed.revision) return;
+  const initial = match === null;
   match = { ...eventLogMatch(snapshot), matchId: snapshot.matchId };
   for (const team of snapshot.teams) {
     const source = photoSource(team.photoUrl),
@@ -101,12 +109,12 @@ function accept(snapshot) {
   }
   feed.configure(snapshot.config);
   // Work on copies only; original event identities and canonical payloads remain intact.
-  feed.reconcile({
+  const evicted = feed.reconcile({
     ...snapshot,
     events: snapshot.events.map(displayEvent),
     retractions: snapshot.retractions.map((r) => ({ ...r, event: displayEvent(r.event) })),
   });
-  render();
+  render(initial, evicted);
 }
 function displayEvent(event) {
   return {
@@ -115,14 +123,12 @@ function displayEvent(event) {
       toParticipantId: event.toSlotId ?? event.toParticipantId,
   };
 }
-const tick = setInterval(render, 100);
 addEventListener(
   "pagehide",
   () => {
     disposed = true;
     status.textContent = "";
     stop();
-    clearInterval(tick);
     reset();
   },
   { once: true },

@@ -1,5 +1,6 @@
 export const defaults = Object.freeze({categories:['GOAL','BLOCK','INTERCEPTION','CALLAHAN'],maxRows:5,ttlSeconds:8,
     corner:'TOP_RIGHT',backgroundColor:'#17202e',textColor:'#ffffff',teamColors:{}});
+export const maxPhysicalRows = 5;
 export const category = type => ['BLOCK','BLOCK_MARKER','BLOCK_FIELD'].includes(type) ? 'BLOCK' :
     ['GOAL','INTERCEPTION','CALLAHAN'].includes(type) ? type : null;
 
@@ -10,8 +11,8 @@ export class Feed {
     }
     configure(config) { this.config=config; this.rows(); }
     eligible(event) { return this.config.categories.includes(category(event.type)); }
-    rows() {
-        if (this.protected) return this.protectedRows();
+    rows(serverNow) {
+        if (this.protected) return this.protectedRows(serverNow);
         const now=this.clock();
         this.visible=this.visible.filter(row=>now-row.shownAt<this.config.ttlSeconds*1000 && this.eligible(row.event))
             .slice(0,this.config.maxRows);
@@ -36,12 +37,16 @@ export class Feed {
     serverNow() {
         return this.serverTime===null ? 0 : this.serverTime+Math.max(0,this.clock()-this.syncedAt);
     }
-    protectedRows() {
-        const now=this.serverNow(), groups=new Set();
+    protectedRows(now=this.serverNow(), evicted) {
+        const groups=new Set();
         this.visible=this.visible.filter(row=>now<row.deadline && this.eligible(row.event)).filter(row=>{
-            if (!groups.has(row.event.id) && groups.size>=this.config.maxRows) return false;
-            groups.add(row.event.id); return true;
+            // Preserve the saved logical-event limit, then enforce the physical row ceiling.
+            const allowed=groups.has(row.event.id) || groups.size<this.config.maxRows;
+            if (!allowed) evicted?.add(row.key);
+            else groups.add(row.event.id);
+            return allowed;
         });
+        for (const row of this.visible.splice(maxPhysicalRows)) evicted?.add(row.key);
         return this.visible;
     }
     reconcileProtected(snapshot) {
@@ -78,7 +83,9 @@ export class Feed {
             add(r.event,'cancellation',Date.parse(r.cancelledAt)+this.config.ttlSeconds*1000);
         }
         this.baseline=true;
-        this.protectedRows();
+        const evicted=new Set();
+        this.protectedRows(now,evicted);
+        return evicted;
     }
 
 }

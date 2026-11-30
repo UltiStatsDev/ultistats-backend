@@ -38,3 +38,41 @@
   background:currentColor;
   pointer-events:none;
 }
+
+/* A fixed transfer area below the last opaque row. The bottom corners use
+   the lower screen inset for their transfer area. */
+#feed[data-motion] {
+  --opaque: 282px; /* five 50px rows with four 8px gaps */
+  --fade: 40px;
+  display: block;
+  left: 0;
+  right: 0;
+  max-width: none;
+  height: calc(var(--opaque) + var(--fade));
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, black var(--opaque), transparent 100%);
+}
+#feed[data-motion][data-corner^=BOTTOM] {
+  --fade: 24px;
+  bottom: 0;
+}
+#feed[data-motion] .feed-row {
+  position: absolute;
+  top: 0;
+  right: 24px;
+  height: 50px;
+  max-width: calc(100% - 48px);
+  animation: none;
+}
+#feed[data-motion][data-corner$=LEFT] .feed-row {
+  right: auto;
+  left: 24px;
+}
+#feed[data-motion][data-corner^=BOTTOM] .feed-row {
+  top: auto;
+  bottom: var(--fade);
+}
+#feed[data-motion] .feed-row.leaving {
+  opacity: 1;
+  transition: none;
+}
