@@ -7,7 +7,7 @@ let statsOnly=false, snapshot=null, disposed=false, viewKey='', stop=()=>{};
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const offstage = 'translateY(calc(100% + 5vh + 30px))';
 const easing = 'cubic-bezier(0.22, 0.75, 0.25, 1)';
-let viewGeneration, motionKey, animation, boundary, playerView;
+let viewGeneration, viewCategory, motionKey, animation, boundary, playerView;
 const photos = new Map();
 const photoTypes = new Set(['image/jpeg','image/png','image/webp']);
 const maxPhotoBytes = 10 * 1024 * 1024;
@@ -39,7 +39,7 @@ function trimInactivePhotos() {
 }
 
 function keepPhotos(value) {
-  const urls = new Set(root.dataset.rosterMotion === 'exiting' ? visiblePhotos : []);
+  const urls = new Set(panelExiting() ? visiblePhotos : []);
   if (!statsOnly && value) {
     for (const team of value.teams) for (const player of team.roster) urls.add(player.photoUrl);
   }
@@ -99,6 +99,7 @@ function photoFor(source) {
 function node(tag,text='',className='') {
   const element=document.createElement(tag);element.textContent=text;element.className=className;return element;
 }
+const panelExiting = () => root.dataset.rosterMotion === 'exiting' || root.dataset.leaderMotion === 'exiting';
 function clearMotion() {
   animation?.cancel();
   animation = motionKey = undefined;
@@ -106,11 +107,12 @@ function clearMotion() {
   delete root.dataset.rosterGeneration;
   delete root.dataset.statsMotion;
   delete root.dataset.statsGeneration;
+  delete root.dataset.leaderMotion;
 }
 
 function applyMotion(motion, now) {
   if (!motion) {clearMotion();return;}
-  const key = `${motion.generation}:${motion.phase}:${reducedMotion.matches}`;
+  const key = `${motion.generation}:${motion.category}:${motion.phase}:${reducedMotion.matches}`;
   if (key === motionKey) return;
   const current = motion.phase === 'exiting' ? getComputedStyle(root).transform : null;
   clearMotion();
@@ -118,13 +120,18 @@ function applyMotion(motion, now) {
   if (motion.kind === 'STATS') {
     root.dataset.statsMotion = motion.phase;
     root.dataset.statsGeneration = motion.generation;
+  } else if (motion.kind === 'LEADERS') {
+    root.dataset.leaderMotion = motion.phase;
   } else {
     root.dataset.rosterMotion = motion.phase;
     root.dataset.rosterGeneration = motion.generation;
   }
   if (reducedMotion.matches || motion.phase === 'reading') return;
   const exiting = motion.phase === 'exiting';
-  const transforms = exiting ? [current === 'none' ? 'translateY(0)' : current, offstage] : [offstage, 'translateY(0)'];
+  const leader = motion.kind === 'LEADERS';
+  const resting = leader ? 'translate(-50%, -50%) translateY(0)' : 'translateY(0)';
+  const outside = leader ? 'translate(-50%, -50%) translateY(calc(50vh + 50% + 30px))' : offstage;
+  const transforms = exiting ? [current === 'none' ? resting : current, outside] : [outside, resting];
   animation = root.animate(transforms.map(transform => ({transform})), {
     duration:motion.endsAt - (exiting ? now : motion.startsAt), easing, fill:'both',
   });
@@ -134,7 +141,7 @@ function applyMotion(motion, now) {
 
 function clear() {
   clearMotion();
-  viewGeneration = playerView = undefined;
+  viewGeneration = viewCategory = playerView = undefined;
   if (!viewKey) return;
   root.hidden=true;root.replaceChildren();viewKey='';
   visiblePhotos.clear();
@@ -152,7 +159,7 @@ function playerCard(player) {
   if (player.photoUrl) {
     const entry = photoFor(player.photoUrl);
     void entry.ready.then(url => {
-      if (!url || entry.url !== url || !photo.isConnected || root.dataset.rosterMotion === 'exiting') return;
+      if (!url || entry.url !== url || !photo.isConnected || panelExiting()) return;
       const image = document.createElement('img');
       image.alt = '';
       image.src = url;
@@ -217,7 +224,7 @@ function render() {
   const now = clock.current(), motion = !statsOnly && infographicMotion(snapshot,now);
   if (motion?.phase === 'pending' || motion?.phase === 'exiting') {
     boundary = setTimeout(render,Math.max(1,motion.endsAt-now));
-    if (motion.phase === 'exiting' && motion.generation === viewGeneration && !reducedMotion.matches) {
+    if (motion.phase === 'exiting' && motion.generation === viewGeneration && motion.category === viewCategory && !reducedMotion.matches) {
       playerView?.sides.forEach(settleSwipe);
       applyMotion(motion,now);
     } else clear();
@@ -234,6 +241,7 @@ function render() {
   if (Number.isFinite(next)) boundary = setTimeout(render,Math.max(1,next-now));
   renderPage(page,swipe,now);
   viewGeneration = motion?.generation;
+  viewCategory = motion?.category;
   applyMotion(motion,now);
 }
 

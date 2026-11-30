@@ -12,8 +12,10 @@ import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.jdbc.core.JdbcTemplate
 import java.time.Instant
+import java.sql.Timestamp
 import java.util.UUID
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -57,15 +59,22 @@ class ObsLeaderPassAttemptsPresentationTest : MatchAbstractTest() {
 
         val stored = json.readTree(jdbc.queryForObject(
             "SELECT teams_json FROM obs_infographics_presentations WHERE generation = ?", String::class.java, receipt.generation,
-        ))
+        )).path("leaders")
+        assertTrue(stored.isArray)
         for (team in stored) {
             for (category in listOf("attack", "defense")) {
                 for (leader in team.path(category)) (leader.path("components") as ObjectNode).remove("ordinaryPassAttempts")
             }
         }
-        jdbc.update("UPDATE obs_infographics_presentations SET teams_json = ? WHERE generation = ?", stored.toString(), receipt.generation)
+        val legacyStart = assertNotNull(receipt.enterStartedAt).minusMillis(1100)
+        val legacyEnd = legacyStart.plusSeconds(receipt.pageSeconds * 2L)
+        jdbc.update("UPDATE obs_infographics_presentations SET teams_json = ?, started_at = ?, expires_at = ? WHERE generation = ?",
+            stored.toString(), Timestamp.from(legacyStart), Timestamp.from(legacyEnd), receipt.generation)
 
         val legacy = onAir()
+        assertNull(legacy.categoryCycles)
+        assertEquals(legacyStart, legacy.startedAt)
+        assertEquals(legacyEnd, legacy.expiresAt)
         assertEquals(receipt.generation, legacy.generation)
         assertEquals(current.teams.first().attack.map { it.ratingTenths }, legacy.teams.first().attack.map { it.ratingTenths })
         assertTrue(components(legacy.teams).all { !it.hasNonNull("ordinaryPassAttempts") })

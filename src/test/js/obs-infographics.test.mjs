@@ -317,3 +317,40 @@ test('leader pass attempts distinguish missing denominators from a supplied zero
     assert.throws(attempts, /Некорректные данные инфографики/);
   }
 });
+
+test('scheduled leader categories read on separate clocks with no overlap or skipped ties', async () => {
+  const {infographicMotion} = await import('../../main/resources/static/obs/infographics-model.mjs');
+  const value = {...fixture(),phase:{kind:'HIDDEN',startedAt:null}};
+  const epoch = Date.parse(started);
+  const iso = ms => new Date(epoch+ms).toISOString();
+  const leader = number => ({participantId:id(500+number),name:'Leader',number,ratingTenths:15,
+    components:{ordinaryAccuratePasses:0,ratedGoals:1,assists:0,blocks:1,blocksAsMarker:0,blocksAsFieldPlayer:0,interceptions:0,callahans:0}});
+  const cycle = (category, entry, pages) => ({category,enterStartedAt:iso(entry),startedAt:iso(entry+350),
+    expiresAt:iso(entry+350+pages*2000),exitEndsAt:iso(entry+700+pages*2000)});
+  const attack = cycle('attack',1100,2), defense = cycle('defense',5800,1);
+  value.leaderPresentation = {generation:id(900),startedAt:attack.startedAt,expiresAt:defense.expiresAt,pageSeconds:2,
+    categoryCycles:[attack,defense],
+    teams:value.teams.map(({teamId}, i) => ({teamId,state:'READY',
+      attack:(i ? [3] : [1,2]).map(leader),defense:i ? [leader(4)] : []}))};
+  const parsed = validateInfographics(value,id(1));
+  const motion = ms => infographicMotion(parsed,epoch+ms);
+  const page = ms => infographicsPage(parsed,epoch+ms);
+  assert.equal(motion(1099).phase,'pending');
+  assert.deepEqual([1100,1449,1450,5449,5450,5799,5800,6149,6150,8150,8500].map(ms => motion(ms)?.phase),
+    ['entering','entering','reading','reading','exiting','exiting','entering','entering','reading','exiting',undefined]);
+  assert.deepEqual([1100,3449,3450,5449,5800].map(ms => page(ms).teams.map(t=>t.leader?.number)),
+    [[1,3],[1,3],[2,3],[2,3],[undefined,4]]);
+  assert.equal(page(1450).nextPageChangeAt,epoch+3450);
+  assert.equal(motion(5799).category,'attack');
+  assert.equal(motion(5800).category,'defense');
+  assert.equal(page(5450),null);
+  assert.equal(page(8500),null);
+
+  value.leaderPresentation.categoryCycles = [attack,{...defense,enterStartedAt:iso(5799)}];
+  assert.throws(()=>validateInfographics(value,id(1)));
+  value.leaderPresentation.categoryCycles = [defense];
+  value.leaderPresentation.startedAt = defense.startedAt;
+  value.leaderPresentation.teams.forEach(team=>team.attack=[]);
+  const defenseOnly = validateInfographics(value,id(1));
+  assert.equal(infographicMotion(defenseOnly,epoch+5800).category,'defense');
+});

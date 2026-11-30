@@ -127,7 +127,7 @@ h3{font-size:.85em;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:n
 }
 @media(prefers-reduced-motion:reduce) {#infographics[data-graphic-kind=leaders],.leader-detail {animation:none}}
 
-#infographics[data-roster-motion]{animation:none}
+#infographics[data-roster-motion],#infographics[data-graphic-kind=leaders][data-leader-motion]{animation:none}
 
 #infographics:is([data-graphic-kind=roster],[data-graphic-kind=lineup]) {
   left:6.25%;right:6.25%;bottom:5%;height:29.0625cqw;min-height:0;
