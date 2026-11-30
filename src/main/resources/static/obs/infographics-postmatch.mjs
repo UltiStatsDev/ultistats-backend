@@ -57,12 +57,20 @@ export function renderPostmatch(node, teams, postmatch) {
     return track;
   }
 
-  summary.append(node('strong', postmatch.teams.map(team => display(team.score)).join(' : '), 'postmatch-score'));
   for (const [index, team] of postmatch.teams.entries()) {
     const side = node('section', '', 'postmatch-side');
+    const header = node('div', '', 'postmatch-team');
+    const teamName = teams[index].name;
+    const name = node('h3', teamName);
+    name.title = teamName;
+    const result = display(team.score);
+    const score = node('strong', result, 'postmatch-score');
+    score.style.setProperty('--postmatch-score-digits', result.length);
+    header.append(name, score);
+
     const rings = node('div', '', 'postmatch-rings');
     rings.append(ring('Точность передач', team.accuracy), ring('Время владения', team.possession));
-    side.append(node('h3', teams[index].name), rings);
+    side.append(header, rings);
     summary.append(side);
   }
   const unavailable = postmatch.teams.every(team => team.possession === null);
@@ -84,6 +92,6 @@ export function renderPostmatch(node, teams, postmatch) {
     );
     comparison.append(row);
   }
-  panel.append(node('h2', 'Матч завершён'), summary, comparison);
+  panel.append(node('h2', 'Итоговый счёт'), summary, comparison);
   return panel;
 }
