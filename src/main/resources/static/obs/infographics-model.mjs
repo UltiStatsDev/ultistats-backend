@@ -230,7 +230,7 @@ function leaderPage(snapshot, command, category, read, now) {
     const leader = leaders[Math.min(page,leaders.length-1)];
     const previous = leaders[Math.min(page-1,leaders.length-1)];
     outgoing.push(previous !== leader ? previous ?? null : null);
-    return {name:snapshot.teams[i].name,state:team.state,leader};
+    return {teamId:team.teamId,name:snapshot.teams[i].name,state:team.state,leader};
   });
   const swipe = page > 0 && now < endsAt ? {startsAt,endsAt,outgoing} : null;
   return {...snapshot,generation:command.generation,category,page,nextPageChangeAt,swipe,teams};

@@ -157,6 +157,7 @@ function applyPalette(palette) {
   root.style.setProperty('--infographic-text',palette?.text ?? '');
   root.style.setProperty('--infographic-caption',palette?.caption ?? '');
   playerView?.sides.forEach(side=>applyTeamAccent(side,palette));
+  leaderView?.sides.forEach(side=>applyTeamAccent(side,palette));
 }
 
 function reset() {clearTimeout(boundary);snapshot=null;clear();applyPalette(null);keepPhotos(null);}
@@ -283,15 +284,17 @@ function clearLeaderView() {
 
 function renderLeaders(page, swipe, now) {
   const attack = page.category === 'attack';
-  const identity = JSON.stringify([page.matchId,page.generation,page.category]);
+  const identity = JSON.stringify([page.matchId,page.generation,page.category,page.teams.map(team=>team.teamId)]);
   if (leaderView?.identity !== identity) {
     clearLeaderView();
     const pair = node('div','','team-pair leader-pair');
-    const sides = page.teams.map(() => {
+    const sides = page.teams.map(({teamId}) => {
       const side = node('section','','team-side'), name = node('h3'), clip = node('div','','leader-clip');
       side.append(name,clip);
       pair.append(side);
-      return {name,clip,values:[]};
+      const view = {side,teamId,name,clip,values:[]};
+      applyTeamAccent(view,page.palette);
+      return view;
     });
     const labels = attack ? ['Пасы','Голевые пасы','Голы'] : ['Блоки','Перехваты','Кэллаханы'];
     const comparison = node('div','','leader-comparison');

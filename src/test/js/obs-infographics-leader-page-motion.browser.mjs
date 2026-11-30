@@ -14,6 +14,10 @@ const preview = '/api/v1/obs/previews/infographics/';
 const font = '/obs/Manrope-Variable.woff2';
 const root = new URL('../../main/resources/static/',import.meta.url);
 const teams = [{teamId:id(2),name:'Север',roster:[]},{teamId:id(3),name:'Юг',roster:[]}];
+const palette = {
+  background:'#1B3028',text:'#FCF8EA',caption:'#D1DBCB',
+  teamAccents:{[id(3)]:'#E3A97A',[id(2)]:'#A3CA84'},
+};
 const player = (number,name,passes,attempts) => ({participantId:id(10+number),name,number,ratingTenths:15,
   components:{ordinaryAccuratePasses:passes,ordinaryPassAttempts:attempts,ratedGoals:1,assists:0,
     blocks:0,blocksAsMarker:0,blocksAsFieldPlayer:0,interceptions:0,callahans:0}});
@@ -51,6 +55,7 @@ try {
     const errors = [];
     page.on('pageerror',error => errors.push(error.message));
     let server = 350, presentation = scheduled, outgoing, available = true, fontReads = 0, reads = 0;
+    let activePalette, visualTeams = teams;
     await context.route('**/*',route => {
       const request = route.request();
       const {origin:host,pathname} = new URL(request.url());
@@ -70,7 +75,7 @@ try {
       reads++;
       if (!available) return route.fulfill({status:503});
       const snapshot = {matchId:match,serverNow:iso(server),presentationRevision:'leader-page-fixture',
-        status:'IN_PROGRESS',phase:{kind:'HIDDEN',startedAt:null},teams,
+        status:'IN_PROGRESS',phase:{kind:'HIDDEN',startedAt:null},teams:visualTeams,palette:activePalette,
         settings:{rosterPageSeconds:8,pointPageSeconds:8,leaderPageSeconds:2},
         leaderPresentation:presentation,rosterExit:outgoing};
       return route.fulfill({json:mode === 'AUTO' ? {snapshot} : snapshot});
@@ -119,8 +124,52 @@ try {
         task.port2.postMessage(null);
       }));
     };
+    const colors = () => plate.evaluate(element => {
+      const color = (selector, property = 'color') => {
+        const node = element.querySelector(selector);
+        return node && getComputedStyle(node)[property];
+      };
+      return {
+        background:getComputedStyle(element).backgroundColor,
+        title:color('h2'),
+        team:color('h3'),
+        name:color('.name'),
+        label:color('.leader-stat > span'),
+        caption:color('.leader-stat small'),
+        empty:color('.no-leader'),
+        value:color('.leader-value'),
+        missing:color('.leader-value[data-value="—"]'),
+        portrait:color('.photo'),
+        portraitBackground:color('.photo','backgroundColor'),
+        number:color('.number'),
+        numberBackground:color('.number','backgroundColor'),
+        divider:color('.leader-stat','borderTopColor'),
+        accents:[...element.querySelectorAll('.team-side')].map(side=>getComputedStyle(side).borderTopColor),
+      };
+    });
+    const rememberCards = () => plate.evaluate(element => {
+      window.leaderNodes = [...element.querySelectorAll('h2,.leader-detail,.leader-value,.leader-symbol')];
+      window.leaderSlides = element.getAnimations({subtree:true});
+    });
+    const sameCards = () => plate.evaluate(element => {
+      const nodes = [...element.querySelectorAll('h2,.leader-detail,.leader-value,.leader-symbol')];
+      const slides = element.getAnimations({subtree:true});
+      return nodes.length === window.leaderNodes.length && nodes.every((node,i)=>node===window.leaderNodes[i]) &&
+        slides.length === window.leaderSlides.length && slides.every((slide,i)=>slide===window.leaderSlides[i]);
+    });
+    const text = 'rgb(252, 248, 234)', caption = 'rgb(209, 219, 203)', background = 'rgb(27, 48, 40)';
+    const accents = ['rgb(163, 202, 132)','rgb(227, 169, 122)'];
+
     await open();
     assert.deepEqual(await names(),['Анна','Юрий']);
+    const legacy = await colors();
+    assert.deepEqual(legacy,{
+      background:'rgb(20, 30, 48)', title:'rgb(241, 244, 251)', team:'rgb(241, 244, 251)', name:'rgb(241, 244, 251)',
+      label:'rgb(241, 244, 251)', caption:'rgb(167, 181, 202)', empty:null, value:'rgb(241, 244, 251)',
+      missing:'rgb(241, 244, 251)', portrait:'rgb(212, 184, 255)', portraitBackground:'rgb(36, 49, 73)',
+      number:'rgb(241, 244, 251)', numberBackground:'rgb(20, 30, 48)', divider:'rgb(54, 66, 91)',
+      accents:['rgb(83, 199, 237)','rgb(212, 184, 255)'],
+    });
     assert.equal(await page.evaluate(async () => {
       const [face] = await document.fonts.load('700 41px "OBS Manrope"','1!?%@#&');
       return face?.status;
@@ -157,7 +206,17 @@ try {
     }
 
     server = 2350;
+    activePalette = palette;
+    await rememberCards();
     await pollAfter(175);
+    const shared = await colors();
+    assert.deepEqual({...shared,portraitBackground:null,divider:null},{
+      background,title:text,team:text,name:text,label:caption,caption,empty:null,value:text,missing:caption,
+      portrait:text,portraitBackground:null,number:text,numberBackground:background,divider:null,accents,
+    });
+    assert.match(shared.portraitBackground,/^color\(srgb 0\.1965[0-9]* 0\.2909[0-9]* 0\.2181[0-9]*\)$/);
+    assert.match(shared.divider,/^color\(srgb 0\.3441[0-9]* 0\.4[0-9]* 0\.362[0-9]*\)$/);
+    assert.ok(await sameCards());
     assert.notDeepEqual(await digits(),changed);
     assert.deepEqual((await animations()).map(animation=>animation.start),began.map(animation=>animation.start));
     server = 1250; // A stale response with no presentation must not hide or reopen the current page.
@@ -168,6 +227,17 @@ try {
     assert.equal(await plate.locator('.leader-value').first().textContent(),'15 / 29');
 
     presentation = scheduled;
+    server = 2705;
+    activePalette = undefined;
+    await rememberCards();
+    await pollAfter(175);
+    assert.deepEqual(await colors(),legacy);
+    assert.ok(await sameCards());
+    activePalette = palette;
+    await pollAfter(175);
+    assert.deepEqual(await colors(),shared);
+    assert.ok(await sameCards());
+
     server = 2530;
     await open();
     const attached = await animations();
@@ -201,6 +271,21 @@ try {
       await page.locator('[data-leader-motion=entering][data-category=defense]').waitFor();
       assert.deepEqual(await names(),['Вера']);
       assert.equal(await plate.locator('.leader-symbol').count(),0);
+      assert.equal(await plate.getByText('Итог',{exact:true}).count(),0);
+      const defenseColors = await colors();
+      assert.equal(defenseColors.empty,caption);
+      assert.equal(defenseColors.value,text);
+      assert.equal(defenseColors.missing,caption);
+      assert.deepEqual(defenseColors.accents,accents);
+
+      visualTeams = teams.toReversed();
+      presentation = {...scheduled,teams:scheduled.teams.toReversed()};
+      server = 350;
+      await open();
+      assert.deepEqual(await names(),['Юрий','Анна']);
+      assert.deepEqual((await colors()).accents,accents.toReversed());
+      assert.equal(await plate.getByText('Итог',{exact:true}).count(),0);
+      visualTeams = teams;
 
       presentation = structuredClone(scheduled);
       presentation.teams[0].attack[1].components.ordinaryPassAttempts = 129;
