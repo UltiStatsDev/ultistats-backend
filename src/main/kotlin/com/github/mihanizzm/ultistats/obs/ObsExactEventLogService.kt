@@ -34,6 +34,9 @@ data class ObsExactEventLogSnapshot(
     val participants: List<ObsEventLogParticipant>,
     @field:Schema(description = "Referenced temporary actors, including slots with an undone introduction.")
     val temporarySlots: List<ObsEventLogSlot>,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    @field:Schema(description = "Active broadcast palette with accents scoped to the current match teams.")
+    val palette: ObsMatchPalette? = null,
 )
 
 data class ObsEventRetraction(
@@ -78,6 +81,7 @@ class ObsExactEventLogService(
     private val scoreboard: ObsScoreboardService,
     private val clock: Clock,
     private val config: ObsConfigService,
+    private val sharedPalette: ObsSharedPaletteService,
 ) {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun snapshot(matchId: UUID, authorization: List<String>): ObsExactEventLogSnapshot {
@@ -113,7 +117,7 @@ class ObsExactEventLogService(
                 ObsEventLogParticipant(it.participantId, it.teamId, it.kind, it.firstName, it.lastName, it.number, it.unknownSlot)
             }
         val teams = scoreboard.teams(matchId)
-        val teamIds = teams.map { it.teamId }.toSet()
+        val teamIds = teams.map { it.teamId }
         val settings = config.get().let { it.copy(teamColors = it.teamColors.filterKeys(teamIds::contains)) }
         return ObsExactEventLogSnapshot(
             matchId, teams, settings, match.eventLogRevision, now,
@@ -121,6 +125,7 @@ class ObsExactEventLogService(
             removed.map { ObsEventRetraction(it.response(), requireNotNull(it.deletedAt)) },
             actors,
             slots.map { ObsEventLogSlot(it.slotId, it.pointId, it.teamId, it.number, it.resolvedParticipantId) },
+            palette = sharedPalette.get().forTeams(teamIds),
         )
     }
 

@@ -357,6 +357,14 @@ class ObsSourceKeysIntegrationTest {
         assertEquals(cancelledAt, Instant.parse(cancelled["cancelledAt"].asText()))
         assertEquals(cancelled, expect(readJournal(journalToken), 200)["retractions"].single())
 
+        val preview = "/api/v1/obs/previews/event-log/$match"
+        expect(request(HttpMethod.GET, preview).header("Authorization", "Bearer $journalToken"), 401)
+        checkEventLogPalette(match) {
+            val exact = expect(readJournal(journalToken), 200)
+            val staffPreview = expect(request(HttpMethod.GET, preview).cookie(staff), 200)
+            listOf(exact, staffPreview)
+        }
+
         val freshJournal = expect(rotateJournal(UUID.randomUUID()), 201)
         val freshJournalToken = freshJournal["url"].asText().substringAfter("#key=")
         expect(readJournal(journalToken), 401)
@@ -401,6 +409,7 @@ class ObsSourceKeysIntegrationTest {
             assertEquals(id.toString(), read("event-log", logSecret)["snapshot"]["matchId"].asText())
         }
         selected(low)
+        checkEventLogPalette(low) { listOf(read("event-log", logSecret)["snapshot"]) }
         jdbc.update("UPDATE matches SET original_started_at_nano = ? WHERE id = ?", started.nano + 1, high)
         selected(high)
         jdbc.update("UPDATE matches SET ended_at = CURRENT_TIMESTAMP WHERE id = ?", high)
@@ -411,6 +420,52 @@ class ObsSourceKeysIntegrationTest {
         selected(low)
         jdbc.update("UPDATE matches SET started_at = NULL WHERE id = ?", low)
         assertTrue(read("scoreboard", secret)["snapshot"].isNull)
+    }
+
+    @Autowired private lateinit var sharedPalette: ObsSharedPaletteService
+    @Autowired private lateinit var eventLogConfig: ObsConfigService
+
+    private fun checkEventLogPalette(match: UUID, snapshots: () -> List<JsonNode>) {
+        val first = UUID.fromString("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee")
+        val second = UUID.fromString("00000000-0000-0000-0000-000000000010")
+        val outside = UUID.randomUUID()
+        val previousPalette = sharedPalette.get()
+        val previousConfig = eventLogConfig.get()
+        val colors = ObsPaletteColors("#ABCDEF", "#012345", "#654321", "#FF8000", "#12CCDD")
+        val legacy = ObsConfig(backgroundColor = "#123456", textColor = "#F0F0F0", ttlSeconds = 13,
+            teamColors = mapOf(first to "#EE7788", outside to "#AABBCC"))
+        try {
+            // Insert in reverse order. UUID text also sorts opposite to match_teams.position.
+            listOf(second to 2, first to 1).forEach { (id, position) ->
+                jdbc.update("INSERT INTO teams(id, name) VALUES (?, 'Synthetic')", id)
+                jdbc.update("INSERT INTO match_teams(match_id, team_id, position, score, team_name) VALUES (?, ?, ?, 0, 'Synthetic')",
+                    match, id, position)
+            }
+            eventLogConfig.save(legacy)
+            val expectedConfig = legacy.copy(teamColors = mapOf(first to "#EE7788"))
+            fun verify(active: Boolean, expected: ObsMatchPalette?) {
+                sharedPalette.save(json.valueToTree(ObsSharedPalette(active, colors)))
+                snapshots().forEach { snapshot ->
+                    assertEquals(expectedConfig, json.treeToValue(snapshot["config"], ObsConfig::class.java))
+                    assertEquals(listOf(first.toString(), second.toString()), snapshot["teams"].map { it["teamId"].asText() })
+                    if (expected == null) {
+                        assertFalse(snapshot.has("palette"))
+                    } else {
+                        assertEquals(json.valueToTree<JsonNode>(expected), snapshot["palette"])
+                    }
+                }
+            }
+            val expected = ObsMatchPalette("#ABCDEF", "#012345", "#654321", mapOf(first to "#FF8000", second to "#12CCDD"))
+            verify(false, null)
+            verify(true, expected)
+            verify(false, null)
+            assertEquals(legacy, eventLogConfig.get())
+        } finally {
+            eventLogConfig.save(previousConfig)
+            sharedPalette.save(json.valueToTree(previousPalette))
+            jdbc.update("DELETE FROM match_teams WHERE match_id = ? AND team_id IN (?, ?)", match, first, second)
+            jdbc.update("DELETE FROM teams WHERE id IN (?, ?)", first, second)
+        }
     }
 
     @Autowired private lateinit var sourceKeys: ObsSourceKeyService
