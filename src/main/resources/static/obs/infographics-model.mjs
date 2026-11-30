@@ -12,6 +12,7 @@ export function validateInfographics(value, matchId, origin = globalThis.locatio
       !value.settings || ['rosterPageSeconds','pointPageSeconds','leaderPageSeconds'].some(k => !Number.isInteger(value.settings[k]) || value.settings[k] < 2 || value.settings[k] > 15) ||
       !Array.isArray(value.teams) || value.teams.length !== 2 || new Set(value.teams.map(t=>t.teamId)).size !== 2) invalid();
   const kind = value.phase.kind;
+  if (value.phase.scheduled != null && typeof value.phase.scheduled !== 'boolean') invalid();
   if (kind === 'HIDDEN') {
     if (value.phase.startedAt !== null) invalid();
   } else if (value.status !== 'IN_PROGRESS' || !Number.isFinite(Date.parse(value.phase.startedAt))) invalid();
@@ -65,15 +66,25 @@ function validatePlayerPresentation(value, teams) {
   const command = value.playerPresentation;
   if (command == null) return;
   const lineup = command.kind === 'POINT';
-  if ((!lineup && command.kind !== 'ROSTER') || command.origin !== 'MANUAL' ||
+  const automatic = command.origin === 'AUTO';
+  if ((!lineup && command.kind !== 'ROSTER') || (!automatic && command.origin !== 'MANUAL') ||
       command.matchId !== value.matchId || !uuid.test(command.generation) ||
       !Number.isInteger(command.pageSeconds) || command.pageSeconds < 2 || command.pageSeconds > 15) invalid();
-  if (command.enterStartedAt != null && (lineup ||
-      Date.parse(command.startedAt) - Date.parse(command.enterStartedAt) !== rosterMotionMs)) invalid();
+  const enter = Date.parse(command.enterStartedAt);
+  const read = Date.parse(command.startedAt);
+  const expires = Date.parse(command.expiresAt);
+  if (automatic && (!value.phase.scheduled || value.phase.kind !== (lineup ? 'LINEUP' : 'ROSTER') ||
+      read !== Date.parse(value.phase.startedAt) || value.status !== 'IN_PROGRESS' || !Number.isFinite(enter))) invalid();
+  if (command.enterStartedAt != null && ((!automatic && lineup) || read - enter !== rosterMotionMs)) invalid();
   if (lineup && (value.status !== 'IN_PROGRESS' || !uuid.test(value.phase.pointId) ||
       !Number.isSafeInteger(value.phase.lineupRevision) || value.phase.lineupRevision <= 0)) invalid();
   const pages = Math.max(...teams.map(team=>pageCount(lineup ? team.places : team.roster)));
-  if (!pages || Date.parse(command.expiresAt) - Date.parse(command.startedAt) !== pages * command.pageSeconds * 1000) invalid();
+  const duration = expires - read;
+  const pageDuration = pages * command.pageSeconds * 1000;
+  const validDuration = !automatic ? duration === pageDuration
+    : lineup ? value.phase.anchorKind === 'CONFIRMED' && duration >= 5000 && duration <= 10000
+    : expires > enter && duration <= pageDuration;
+  if ((!pages && (!automatic || !lineup)) || !validDuration) invalid();
 }
 const categories = ['attack','defense'];
 const slotCount = (teams, category) => Math.max(...teams.map(team => team[category].length));
@@ -119,7 +130,7 @@ export function rosterMotion(snapshot, now) {
   const reading = Date.parse(command.startedAt);
   const leave = Date.parse(command.expiresAt);
   if (now < enter) return {phase:'pending', generation, endsAt:enter};
-  if (now < reading) return {phase:'entering', generation, startsAt:enter, endsAt:reading};
+  if (now < reading && now < leave) return {phase:'entering', generation, startsAt:enter, endsAt:reading};
   if (now < leave) return {phase:'reading', generation, endsAt:leave};
   if (now < leave + rosterMotionMs) return {phase:'exiting', generation, startsAt:leave, endsAt:leave+rosterMotionMs};
   return null;
@@ -158,7 +169,7 @@ export function infographicsPage(snapshot, serverNow) {
 
 // Stable phase epochs govern both polls and reconnects; each team holds its last page within a cycle.
 export function rosterPage(snapshot, serverNow) {
-  if (!snapshot || !['ROSTER','LINEUP'].includes(snapshot.phase.kind)) return null;
+  if (!snapshot || snapshot.phase.scheduled || !['ROSTER','LINEUP'].includes(snapshot.phase.kind)) return null;
   const lineup = snapshot.phase.lineupStartedAt != null && serverNow >= Date.parse(snapshot.phase.lineupStartedAt);
   const kind = lineup ? 'LINEUP' : snapshot.phase.kind;
   const startedAt = lineup ? snapshot.phase.lineupStartedAt : snapshot.phase.startedAt;

@@ -207,7 +207,8 @@ function render() {
 function renderPage(page) {
   const key = page.generation
     ? JSON.stringify([page.generation,page.category,page.page,page.teams.map(team=>team.leader?.photoUrl)])
-    : JSON.stringify([page.matchId,page.presentationRevision,page.phase.kind,page.statsPresentation?.generation,page.playerGeneration,page.page,page.teams]);
+    : JSON.stringify([page.matchId,page.playerGeneration ?? page.presentationRevision,page.phase.kind,
+      page.statsPresentation?.generation,page.page,page.teams]);
   if (key===viewKey) return;
   viewKey=key;
   const visiblePlayers = page.generation ? page.teams.map(team => team.leader)

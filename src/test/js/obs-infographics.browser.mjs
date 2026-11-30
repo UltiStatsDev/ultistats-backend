@@ -118,7 +118,7 @@ try {
   const start=()=>sql(`UPDATE matches SET started_at=now(),ended_at=NULL WHERE id='${match}';`);
   start();
   await page.goto(exact.url);
-  await page.waitForSelector('.person');
+  await page.waitForSelector('#infographics[data-roster-motion=reading] .person');
   assert.deepEqual(await page.locator('.team-grid').evaluateAll(nodes=>nodes.map(n=>n.children.length)),[5,2]);
   assert.equal((await read(exact)).data.teams[0].roster.length,12);
   assert.equal(await page.locator('body').innerText().then(t=>t.includes('Неизвестный')),false);

@@ -8,7 +8,6 @@ import com.github.mihanizzm.ultistats.model.PointLineupPlayer
 import com.github.mihanizzm.ultistats.model.PointLineupTemporary
 import com.github.mihanizzm.ultistats.model.events.PointStatus
 import com.github.mihanizzm.ultistats.service.PointLineupService
-import com.github.mihanizzm.ultistats.repository.jpa.PointLineupRepository
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataMatchRepository
 import io.swagger.v3.oas.annotations.media.Schema
@@ -30,6 +29,7 @@ data class ObsInfographicsPhase(
     val kind: String, val startedAt: Instant?, val pointId: UUID? = null,
     val lineupRevision: Long? = null, val lineupStartedAt: Instant? = null, val anchorKind: String? = null,
     val pageSeconds: Int = 5, val lineupPageSeconds: Int? = null,
+    val scheduled: Boolean = false,
 )
 data class ObsInfographicsSettings(
     val rosterPageSeconds: Int = 5, val pointPageSeconds: Int = 5, val leaderPageSeconds: Int = 5,
@@ -95,9 +95,14 @@ class ObsInfographicsService(
         val input = "${base.match.eventLogRevision}:${base.match.status}:${base.match.effectiveStartedAt}:${base.phase}:${base.teams}:${base.settings.revision}:$postmatch"
         val revision = obsInfographicsDigest(input)
         val presentation = presentations.effective(base, isAuto, now)
+        val timed = presentation?.leaders != null || presentation?.stats != null || presentation?.players != null
+        val exit = presentation?.rosterExit ?: base.automatic.exit.takeUnless { timed }
+        val automatic = base.automatic.current?.takeUnless {
+            timed || presentation?.suppressedPhase != null || (exit != null && it.enterAt < exit.endsAt)
+        }?.receipt(matchId, base.phase.pageSeconds)
         return ObsInfographicsSnapshot(matchId, now, revision, base.match.status, base.phase, base.teams, base.settings,
-            presentation?.leaders, postmatch, presentation?.stats, presentation?.players, presentation?.suppressedPhase,
-            presentation?.rosterExit)
+            presentation?.leaders, postmatch, presentation?.stats, presentation?.players ?: automatic,
+            presentation?.suppressedPhase, exit)
     }
 }
 
@@ -106,6 +111,8 @@ internal data class ObsInfographicsBase(
     val phase: ObsInfographicsPhase,
     val teams: List<ObsInfographicsTeam>,
     val settings: ObsInfographicsSettings,
+    val automatic: ObsAutomaticPlayers,
+    val canShowManualPoint: Boolean,
 ) {
     fun withCurrentLeaderPhotos(leaderTeams: List<ObsTeamLeaders>): List<ObsTeamLeaders> {
         val roster = teams.associate { team -> team.teamId to team.roster.associateBy { it.participantId } }
@@ -120,7 +127,7 @@ internal data class ObsInfographicsBase(
 
     fun playerPages(kind: ObsPresentationKind): Long = when (kind) {
         ObsPresentationKind.ROSTER -> teams.maxOfOrNull { pages(it.roster) } ?: 0
-        ObsPresentationKind.POINT -> if (match.status == MatchStatus.IN_PROGRESS && phase.lineupRevision != null)
+        ObsPresentationKind.POINT -> if (canShowManualPoint)
             teams.maxOfOrNull { pages(it.places) } ?: 0 else 0
         else -> error("Expected a player presentation kind")
     }
@@ -135,7 +142,6 @@ class ObsInfographicsBaseService(
     private val matches: SpringDataMatchRepository,
     private val jdbc: JdbcTemplate,
     private val lineups: PointLineupService,
-    private val lineupRepository: PointLineupRepository,
     private val events: SpringDataEventRepository,
 ) {
     internal fun read(matchId: UUID, now: Instant): ObsInfographicsBase {
@@ -159,35 +165,34 @@ class ObsInfographicsBaseService(
             { rs, _ -> rs.getObject("team_id", UUID::class.java).let { ObsInfographicsTeam(it, rs.getString("team_name"), roster[it].orEmpty()) } },
             matchId,
         )
-        val points = lineups.read(matchId)?.points.orEmpty()
-        val next = points.firstOrNull { it.status == PointStatus.NEXT }
-        val selected = next?.lineup
-        val confirmedAt = selected?.let { lineupRepository.confirmedAt(matchId, next.pointId) }
-        // Old rows have no confirmation history. Their canonical opening boundary is only a paging anchor.
-        val openingAt = selected?.let {
-            if (next.number == 1) match.effectiveStartedAt else events.findAllByMatchIdAndDeletedAtIsNullOrderBySequenceNumber(matchId)
-                .firstOrNull { it.id == points.getOrNull(next.number - 2)?.closingEventId }?.effectiveOccurredAt
-        }
         val settings = settingsService.get()
-        val rosterSeconds = settingsService.at(match.effectiveStartedAt).rosterPageSeconds
-        val firstPassEnd = match.effectiveStartedAt?.plusSeconds(
-            rosterSeconds.toLong() * maxOf(1, teams.maxOfOrNull { (it.roster.size + 4) / 5 } ?: 0),
-        )
-        val anchor = confirmedAt ?: openingAt
-        val lineupStart = anchor?.let { if (next?.number == 1 && firstPassEnd != null) maxOf(it, firstPassEnd) else it }
-        val pointSeconds = lineupStart?.let { settingsService.at(it).pointPageSeconds }
-        val active = match.status == MatchStatus.IN_PROGRESS && next != null
-        val kind = when {
-            !active -> "HIDDEN"
-            selected != null && lineupStart != null && !now.isBefore(lineupStart) -> "LINEUP"
-            next?.number == 1 -> "ROSTER"
+        val startedAt = match.effectiveStartedAt
+        val live = match.status == MatchStatus.IN_PROGRESS && startedAt != null
+        val points = if (live) lineups.read(matchId)?.points.orEmpty() else emptyList()
+        val point = points.lastOrNull()
+        val selected = point?.lineup
+        val journal = if (live) events.findAllByMatchIdAndDeletedAtIsNullOrderBySequenceNumber(matchId) else emptyList()
+        val confirmations = if (points.any { it.lineup != null }) confirmationTimes(matchId) else emptyMap()
+        val confirmation = confirmations[point?.pointId]
+        val openingAt = if (point?.number == 1) startedAt else journal
+            .firstOrNull { it.id == points.getOrNull(points.lastIndex - 1)?.closingEventId }?.effectiveOccurredAt
+        val rosterSeconds = settingsService.at(startedAt).rosterPageSeconds
+        val rosterPages = teams.maxOfOrNull { (it.roster.size + 4) / 5 } ?: 0
+        val automatic = if (live) automaticPlayers(matchId, checkNotNull(startedAt), now,
+            rosterSeconds.toLong() * rosterPages, points, confirmations, journal) else ObsAutomaticPlayers()
+        val current = automatic.current
+        val lineupStart = selected?.let {
+            current?.takeIf { it.kind == ObsPresentationKind.POINT }?.readingAt ?: confirmation ?: openingAt
+        }
+        val pointSeconds = (confirmation ?: openingAt)?.takeIf { selected != null }?.let { settingsService.at(it).pointPageSeconds }
+        val kind = when (current?.kind) {
+            ObsPresentationKind.ROSTER -> "ROSTER"
+            ObsPresentationKind.POINT -> "LINEUP"
             else -> "HIDDEN"
         }
-        val phase = ObsInfographicsPhase(
-            kind, when (kind) { "ROSTER" -> match.effectiveStartedAt; "LINEUP" -> lineupStart; else -> null },
-            next?.pointId, selected?.revision, lineupStart,
-            selected?.let { if (confirmedAt != null) "CONFIRMED" else "LEGACY_POINT_OPEN" },
-            if (kind == "LINEUP") pointSeconds ?: 5 else rosterSeconds, pointSeconds,
+        val phase = ObsInfographicsPhase(kind, current?.readingAt, point?.pointId, selected?.revision, lineupStart,
+            selected?.let { if (confirmation != null) "CONFIRMED" else "LEGACY_POINT_OPEN" },
+            if (kind == "LINEUP") pointSeconds ?: settings.pointPageSeconds else rosterSeconds, pointSeconds, scheduled = true,
         )
         val projected = teams.map { team ->
             val players = team.roster.associateBy { it.participantId }
@@ -198,8 +203,14 @@ class ObsInfographicsBaseService(
                 }
             })
         }
-        return ObsInfographicsBase(match, phase, projected, settings)
+        return ObsInfographicsBase(match, phase, projected, settings, automatic,
+            selected != null && point.status == PointStatus.NEXT)
     }
+
+    private fun confirmationTimes(matchId: UUID): Map<UUID, Instant> = jdbc.query(
+        "SELECT point_id, confirmed_at FROM match_point_lineups WHERE match_id = ? AND confirmed_at IS NOT NULL",
+        { row, _ -> row.getObject("point_id", UUID::class.java) to row.getTimestamp("confirmed_at").toInstant() }, matchId,
+    ).toMap()
 }
 
 // LocalFileStorageService creates a new UUID and one of these three suffixes on every upload.
