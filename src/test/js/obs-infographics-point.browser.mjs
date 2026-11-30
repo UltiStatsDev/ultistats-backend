@@ -63,7 +63,7 @@ const pointRead=async()=>(await call(path+'/point-lineups',{headers:capability})
 const point=(await pointRead()).points[0];
 const key=(await call('/api/v1/obs/source-keys',{method:'POST',expected:201,body:{scope:'EXACT_INFOGRAPHICS',matchId:match,operationId:randomUUID()}})).data;
 const read=async()=>(await call(`/api/v1/obs/sources/infographics/${match}`,{staff:false,token:key.url.split('#key=')[1]})).data;
-const initial=await read();assert.equal(initial.phase.kind,'ROSTER');assert.deepEqual(initial.teams.map(t=>t.roster.length),[12,9]);
+const initial=await read();assert.equal(initial.phase.kind,'HIDDEN');assert.deepEqual(initial.teams.map(t=>t.roster.length),[12,9]);
 const selection={expectedLogRevision:0,teams:teams.map((teamId,side)=>({teamId,entries:[...players[side].slice(0,side?4:6).map(participantId=>({kind:'PLAYER',participantId})),...(!side?[{kind:'TEMPORARY',slotId:slot,number:7}]:[])]}))};
 const confirm=async(pointId,body)=>(await call(path+'/point-lineups/'+pointId,{method:'PUT',headers:capability,body})).data;
 await confirm(point.pointId,selection);
@@ -95,18 +95,19 @@ const browser=await chromium.launch({executablePath:launcher,headless:true});
 try {
   const context=await browser.newContext({viewport:{width:1920,height:1080}}), page=await context.newPage(), errors=[];
   page.on('pageerror',e=>errors.push(e.message));
-  await page.goto(key.url);await page.waitForSelector('.person');
-  assert.equal(await page.locator('h2').textContent(),'Состав поинта');
-  assert.deepEqual(await page.locator('.team-grid').evaluateAll(ns=>ns.map(n=>n.children.length)),[5,4]);
+  await page.goto(key.url);await page.waitForSelector('#infographics[data-roster-motion=reading] .person');
+  assert.equal(await page.locator('h2').textContent(),'Состав розыгрыша');
+  assert.deepEqual(await page.locator('.team-grid').evaluateAll(ns=>ns.map(n=>n.children.length)),[7,4]);
   const bounds=await page.locator('#infographics').boundingBox();
-  await page.waitForFunction(()=>document.querySelector('.team-strip p')?.textContent==='6–7 из 7');
+  await page.waitForTimeout(2200);
+  assert.equal(await page.locator('.team-strip p').first().textContent(),'1–7 из 7');
   assert.deepEqual(await page.locator('#infographics').boundingBox(),bounds);
   const card=page.locator(`[data-participant-id="${slot}"]`);
   assert.equal(await card.locator('.photo').textContent(),'?');assert.equal(await card.locator('.number').count(),0);
   assert.equal(await card.locator('.name').textContent(),'Игрок неизвестен');
   await page.waitForTimeout(250);await page.screenshot({path:`${evidence}/lineup-1920.png`});
   await page.reload();await page.waitForSelector('.person');
-  assert.equal(await page.locator('h2').textContent(),'Состав поинта');
+  assert.equal(await page.locator('h2').textContent(),'Состав розыгрыша');
   await page.setViewportSize({width:320,height:180});await page.emulateMedia({reducedMotion:'reduce'});
   const small=await page.locator('#infographics').boundingBox();assert.ok(small.x>=0&&small.y>=0&&small.x+small.width<=320&&small.y+small.height<=180);
   assert.equal(await page.locator('.team-grid').first().evaluate(n=>getComputedStyle(n).animationName),'none');
@@ -120,26 +121,26 @@ try {
   const empty={expectedLogRevision:4,teams:teams.map(teamId=>({teamId,entries:[]}))};
   await confirm(next.pointId,empty);snapshot=await read();assert.equal(snapshot.phase.kind,'LINEUP');
   assert.deepEqual(snapshot.teams.map(t=>t.places),[[],[]]);
-  await page.waitForFunction(()=>document.querySelector('h2')?.textContent==='Состав поинта'&&document.querySelectorAll('.person').length===0);
+  await page.waitForFunction(()=>document.querySelector('h2')?.textContent==='Состав розыгрыша'&&document.querySelectorAll('.person').length===0);
   await call(`${path}/point-lineups/${point.pointId}/slots/${slot}`,{method:'PATCH',headers:capability,body:{participantId:players[0][6],expectedLineupRevision:1,expectedClosingEventId:goal.id}});
   await undo();assert.equal((await read()).phase.kind,'HIDDEN');
   for(let i=0;i<3;i++) await undo();
   snapshot=await read();assert.equal(snapshot.phase.pointId,point.pointId);assert.equal(snapshot.phase.lineupRevision,2);
-  assert.equal(snapshot.phase.kind,'LINEUP');assert.equal(snapshot.teams[0].places[6].name,'Игрок неизвестен');assert.equal(snapshot.teams[0].places[6].number,null);
+  assert.equal(snapshot.teams[0].places[6].name,'Игрок неизвестен');assert.equal(snapshot.teams[0].places[6].number,null);
   assert.notEqual(snapshot.presentationRevision,initial.presentationRevision);
   results.push('actual domain events: PULL hides, GOAL creates canonical NEXT, confirmed empty state; identification + undo restores only canonical point, resolved TEMP still anonymous');
   // Explicit legacy fixture is a NULL writer, not a manufactured historic confirmation.
   sql(`UPDATE match_point_lineups SET confirmed_at=NULL WHERE match_id='${match}' AND point_id='${point.pointId}';`);
   snapshot=await read();assert.equal(snapshot.phase.anchorKind,'LEGACY_POINT_OPEN');
-  const fallback=snapshot.phase.startedAt;assert.equal((await read()).phase.startedAt,fallback);
+  const fallback=snapshot.phase.lineupStartedAt;assert.ok(fallback);assert.equal((await read()).phase.lineupStartedAt,fallback);
   sql(`UPDATE matches SET started_at=now() WHERE id='${match}';`);
   snapshot=await read();assert.equal(snapshot.phase.kind,'ROSTER');
   await page.waitForFunction(()=>document.querySelector('h2')?.textContent==='Ростер команд');
   sql(`UPDATE matches SET started_at=now()-interval '16 seconds' WHERE id='${match}';`);
-  await page.waitForFunction(()=>document.querySelector('h2')?.textContent==='Состав поинта');
-  assert.equal((await read()).phase.kind,'LINEUP');
+  await page.waitForFunction(()=>document.querySelector('#infographics').hidden);
+  assert.equal((await read()).phase.kind,'HIDDEN');assert.equal((await read()).playerPresentation,null);
   assert.deepEqual(errors,[]);
-  results.push('real served renderer: five-card pages/short side hold, TEMP exact label/no jersey, stable frame, reload, narrow/reduced motion, empty state, first roster pass, legacy NULL stable fallback');
+  results.push('real served renderer: seven selected players fit a single page, TEMP exact label/no jersey, stable frame, reload, narrow/reduced motion, empty state, first roster pass, legacy NULL metadata without an automatic replay');
 } finally {await browser.close();}
 // Original RR snapshot includes lineup metadata, roster and canonical current point.
 const lock=spawn('docker',['exec','-i',pg,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','obs255','-d','obs255']);

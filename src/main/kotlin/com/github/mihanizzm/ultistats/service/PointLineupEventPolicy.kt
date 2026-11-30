@@ -209,6 +209,11 @@ class ConfirmedJournal(
         }
     }
 
+    internal fun effectiveTeamsBefore(pointId: UUID, prefix: List<StoredEvent>): List<PointLineupTeam> =
+        prefix.substitutions().fold(lineups.getValue(pointId).teams) { teams, replacement ->
+            teams.applyReplacement(replacement)
+        }
+
     /** Replay a point affected by a substitution using the original confirmed lineup. */
     internal fun validateSubstitutionPoint(pointId: UUID, journal: List<StoredEvent>) {
         val initial = lineups[pointId]?.teams ?: substitutionConflict("Substitutions require a confirmed point")

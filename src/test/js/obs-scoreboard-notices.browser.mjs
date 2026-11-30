@@ -46,13 +46,14 @@ try {
     const types = kind === 'HALFTIME' ? ['PULL', 'PICKUP', 'GOAL', 'HALFTIME_START'] : ['TIMEOUT_START'];
     types.forEach((type, index) => sql(`INSERT INTO events(id,match_id,sequence_number,event_type,occurred_at,team_id,from_participant_id,to_participant_id) VALUES ('${randomUUID()}','${match}',${index + 1},'${type}',now()-interval '${10 - index} seconds','${team_a}',${['PULL','PICKUP','GOAL'].includes(type) ? `'${participant}'` : 'NULL'},${type === 'GOAL' ? `'${receiver}'` : 'NULL'});`));
   };
+  const timeoutLabel = `Таймаут «${sql(`SELECT team_name FROM match_teams WHERE match_id='${match}' AND team_id='${team_a}'`).trim()}»`;
   const announce = () => sql(`INSERT INTO match_announcements(match_id,id,started_second,started_nano) VALUES ('${match}','${randomUUID()}',extract(epoch from now())::bigint,0);`);
   sql(`UPDATE matches SET started_at=NULL,ended_at=NULL; DELETE FROM obs_scoreboard_profiles; UPDATE match_teams SET score=3 WHERE match_id='${match}' AND team_id='${team_a}'; UPDATE match_teams SET score=8 WHERE match_id='${other}' AND team_id='${team_a}';`);
   await page.goto(exactUrl);
   await page.waitForFunction(() => document.querySelector('.scoreboard-clock')?.textContent === '00:00');
   assert.deepEqual(await labels(), []); results.push('EXACT PLANNED 00:00 without notices');
   sql(`UPDATE matches SET started_at=now()-interval '120 seconds' WHERE id='${match}';`);
-  for (const [kind, text] of [['TIMEOUT', 'Таймаут'], ['HALFTIME', 'Халфтайм']]) {
+  for (const [kind, text] of [['TIMEOUT', timeoutLabel], ['HALFTIME', 'Халфтайм']]) {
     eventPause(kind); await waitLabels([text]);
     announce(); await waitLabels([text, 'Объявление']);
     assert.equal(await page.locator('.scoreboard-score').textContent(), '3 : 0');
@@ -79,7 +80,7 @@ try {
   clear(); announce(); await waitLabels(['Объявление']);
   await context.setOffline(true); await page.waitForFunction(() => document.querySelector('#status').textContent.includes('переподключение'));
   assert.deepEqual(await labels(), ['Объявление']);
-  eventPause('TIMEOUT'); await context.setOffline(false); await waitLabels(['Таймаут']);
+  eventPause('TIMEOUT'); await context.setOffline(false); await waitLabels([timeoutLabel]);
   clear(); await waitLabels([]); results.push('announcement only, offline retains confirmed notice; reconnect correction and resume clear it');
   sql(`UPDATE matches SET ended_at=started_at+interval '90 seconds' WHERE id='${match}';`);
   await waitLabels(['Матч завершён']);
@@ -94,7 +95,7 @@ try {
   sql('UPDATE matches SET started_at=NULL,ended_at=NULL;');
   await page.waitForFunction(() => document.querySelector('#scoreboard').hidden && document.querySelector('#status').textContent === 'Нет матча для трансляции');
   assert.deepEqual(await labels(), []); results.push('AUTO switch and null clear previous finished state');
-  sql(`UPDATE matches SET started_at=now() WHERE id='${match}';`); eventPause('TIMEOUT'); await waitLabels(['Таймаут']);
+  sql(`UPDATE matches SET started_at=now() WHERE id='${match}';`); eventPause('TIMEOUT'); await waitLabels([timeoutLabel]);
   sql("UPDATE obs_source_keys SET revoked_at=now() WHERE scope='AUTO_SCOREBOARD';");
   await page.waitForFunction(() => document.querySelector('#scoreboard').hidden && document.querySelector('#status').textContent === 'Ссылка недоступна');
   assert.deepEqual(await labels(), []); const count = wire.length;

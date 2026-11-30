@@ -74,6 +74,8 @@ class AuthSurfacePolicyImpl(private val matches: MatchService) : AuthSurfacePoli
         rule("PATCH", "/api/v1/matches/{matchId}/point-lineups/{pointId}/slots/{slotId}", AuthPermission.SPORTS_WRITE),
         rule("POST", "/api/v1/matches/{matchId}/point-lineups/{pointId}/starter-correction/preview", AuthPermission.SPORTS_WRITE),
         rule("PUT", "/api/v1/matches/{matchId}/point-lineups/{pointId}/starter-correction", AuthPermission.SPORTS_WRITE),
+        rule("POST", "/api/v1/matches/{matchId}/point-lineups/{pointId}/unknown-event-correction/preview", AuthPermission.SPORTS_WRITE),
+        rule("PUT", "/api/v1/matches/{matchId}/point-lineups/{pointId}/unknown-event-correction", AuthPermission.SPORTS_WRITE),
         rule("GET", "/api/v1/matches/{matchId}/announcements"),
         rule("POST", "/api/v1/matches/{matchId}/announcements", AuthPermission.SPORTS_WRITE),
         rule("POST", "/api/v1/matches/{matchId}/announcements/{id}/end", AuthPermission.SPORTS_WRITE),
@@ -140,6 +142,7 @@ class AuthSurfacePolicyImpl(private val matches: MatchService) : AuthSurfacePoli
     private val publicAssets = setOf(
         "/obs-sources/infographics.html", "/obs/infographics.mjs", "/obs/infographics-model.mjs", "/obs/infographics.css",
         "/obs/infographics-postmatch.mjs", "/obs/infographics-postmatch.css",
+        "/obs/Manrope-Variable.woff2",
         "/obs-sources/scoreboard.html",
         "/obs-sources/event-log.html",
         "/obs/protected-event-log.mjs",

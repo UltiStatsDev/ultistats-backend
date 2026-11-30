@@ -29,12 +29,15 @@ class ObsInfographicsLeadersService(
     private val jdbc: JdbcTemplate,
     private val matches: SpringDataMatchRepository,
 ) {
-    fun exact(matchId: UUID): ObsLeadersSnapshot {
+    fun exact(matchId: UUID): ObsLeadersSnapshot = read(matchId, null).first
+
+    internal fun read(matchId: UUID, previousLogRevision: Long?): Pair<ObsLeadersSnapshot, String?> {
         val match = matches.findByIdAndDeletedAtIsNull(matchId) ?: throw AuthProblem(404, "OBS_SOURCE_MATCH_NOT_FOUND")
-        val stats = statistics.get(matchId) ?: throw AuthProblem(404, "OBS_SOURCE_MATCH_NOT_FOUND")
-        val teams = stats.teams.map { ObsInfographicsRatings.team(it.teamId, it.teamName, it.participants) }
-        // Include ALL selected roster identity/counter facts, including non-winning and unknown entries.
-        // A name/identification correction or undo changes this input; polling time never does.
+        val (stats, ordinaryAttempts) = statistics.getWithOrdinaryPassAttempts(matchId)
+            ?: throw AuthProblem(404, "OBS_SOURCE_MATCH_NOT_FOUND")
+        val teams = stats.teams.map { ObsInfographicsRatings.team(it.teamId, it.teamName, it.participants, ordinaryAttempts) }
+        // Keep the hash compatible with frozen generations. Journal and lineup revisions
+        // already capture changes to attempts, including approved actions and actor corrections.
         val inputs = stats.teams.map { team ->
             listOf(team.teamId, team.teamName, team.participants.sortedBy { it.participantId.toString() }.map {
                 listOf(it.participantId, it.kind, it.unknownSlot, it.firstName, it.lastName, it.displayName, it.number, it.attack, it.defense)
@@ -50,9 +53,12 @@ class ObsInfographicsLeadersService(
             "SELECT point_id, revision FROM match_point_lineups WHERE match_id = ? ORDER BY point_id",
             { rs, _ -> rs.getObject(1).toString() to rs.getLong(2) }, matchId,
         )
-        val bytes = mapper.writeValueAsBytes(listOf(matchId, match.status, match.effectiveStartedAt, match.effectiveEndedAt,
-            match.eventLogRevision, lineupRevisions, identities, inputs))
-        val revision = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
-        return ObsLeadersSnapshot(matchId, match.status, revision, teams)
+        fun revision(logRevision: Long): String {
+            val bytes = mapper.writeValueAsBytes(listOf(matchId, match.status, match.effectiveStartedAt, match.effectiveEndedAt,
+                logRevision, lineupRevisions, identities, inputs))
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        }
+        return ObsLeadersSnapshot(matchId, match.status, revision(match.eventLogRevision), teams) to
+            previousLogRevision?.let(::revision)
     }
 }

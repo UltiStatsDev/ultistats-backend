@@ -45,6 +45,7 @@ import com.github.mihanizzm.ultistats.validation.event.EventSequenceViolation
 import com.github.mihanizzm.ultistats.validation.match.MatchProblem
 import com.github.mihanizzm.ultistats.validation.match.MatchProblemCode
 import jakarta.transaction.Transactional
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Isolation
@@ -56,6 +57,11 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.util.HexFormat
 import java.util.UUID
+
+internal data class MatchPauseStarted(
+    val matchId: UUID, val eventId: UUID, val startedAt: Instant, val previousLogRevision: Long?, val priorPauseId: UUID?,
+)
+internal data class MatchPauseEnding(val matchId: UUID, val pauseId: UUID)
 
 @Service
 class EventServiceImpl(
@@ -74,6 +80,7 @@ class EventServiceImpl(
     private val completionApprovals: PointCompletionApprovalRepository,
     private val completionHistory: PointCompletionHistoryService,
     private val clock: Clock,
+    private val applicationEvents: ApplicationEventPublisher,
     @Value("\${ultistats.point-results.write-enabled:false}") private val pointResultWritesEnabled: Boolean,
 ) : EventService {
     @Transactional
@@ -383,6 +390,14 @@ class EventServiceImpl(
                 lineup?.slotIds.orEmpty(),
             )
         }
+        // The entire batch has passed validation. Capture the OBS exit against the state
+        // visible before the resume, even when the same batch changes ratings too.
+        val resumed = entities.firstOrNull { it.eventType == EventType.TIMEOUT_END || it.eventType == EventType.HALFTIME_END }
+        if (resumed != null) {
+            val start = if (resumed.eventType == EventType.TIMEOUT_END) EventType.TIMEOUT_START else EventType.HALFTIME_START
+            val previousPause = active.lastOrNull { it.eventType != EventType.PLAYER_SUBSTITUTION }
+            if (previousPause?.eventType == start) applicationEvents.publishEvent(MatchPauseEnding(match.id, previousPause.id))
+        }
         // Sequence numbers and validation follow request order. Acquire global UUID
         // uniqueness in one order across matches to avoid opposite-key deadlock cycles.
         pointLineups.insertIncomingSlots(match.id, incomingSlots)
@@ -394,8 +409,16 @@ class EventServiceImpl(
             }
         }
         pointLineups.bindIntroductions(match.id, incomingSlots)
-        match.eventLogRevision++
+        val previousLogRevision = match.eventLogRevision++
         matchService.recalculateScore(match.id)
+        val pause = entities.lastOrNull { it.eventType != EventType.PLAYER_SUBSTITUTION }
+        if (pause != null && (pause.eventType == EventType.TIMEOUT_START || pause.eventType == EventType.HALFTIME_START)) {
+            val priorPause = active.lastOrNull {
+                it.eventType == EventType.TIMEOUT_START || it.eventType == EventType.HALFTIME_START
+            }
+            applicationEvents.publishEvent(MatchPauseStarted(match.id, pause.id, pause.effectiveOccurredAt,
+                previousLogRevision.takeIf { entities.size == 1 }, priorPause?.id))
+        }
         realtimePublisher.eventLogChanged(match.id, MatchRealtimeOperation.CREATED, entities.last().id)
         return AppendResult.Applied(entities.map { it.toStored() })
     }

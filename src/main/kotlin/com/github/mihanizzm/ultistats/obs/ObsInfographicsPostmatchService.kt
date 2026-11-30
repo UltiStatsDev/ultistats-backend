@@ -36,10 +36,12 @@ data class ObsPostmatchMetrics(
 class ObsInfographicsPostmatchService(
     private val statistics: StatisticsFacade,
     private val events: SpringDataEventRepository,
+    private val scoreboard: ObsScoreboardService,
 ) {
     // Called inside the original, authorized repeatable-read infographic snapshot.
     internal fun finished(matchId: UUID, teamIds: List<UUID>): ObsInfographicsPostmatch = project(
         teamIds,
+        scoreboard.teams(matchId).associate { it.teamId to it.score },
         statistics.get(matchId),
         events.findFirstByMatchIdAndDeletedAtIsNullOrderBySequenceNumberDesc(matchId)?.effectiveOccurredAt,
     )
@@ -47,6 +49,7 @@ class ObsInfographicsPostmatchService(
     companion object {
         internal fun project(
             teamIds: List<UUID>,
+            scoresByTeam: Map<UUID, Int>,
             statistics: MatchStatisticsResponse?,
             statsAsOfEventAt: Instant?,
         ): ObsInfographicsPostmatch {
@@ -64,7 +67,7 @@ class ObsInfographicsPostmatchService(
                 val time = possessionTimes[index]
                 ObsPostmatchTeam(
                     teamId = id,
-                    score = team?.attack?.score.validCount(),
+                    score = scoresByTeam[id],
                     accuracy = if (all != null && complete != null && all > 0 && complete <= all) complete.toDouble() / all else null,
                     possessionTimeMs = time,
                     possession = if (time != null && total != null) time.toDouble() / total else null,

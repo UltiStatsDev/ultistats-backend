@@ -49,7 +49,7 @@ if(context.state==='PASSWORD_CHANGE_REQUIRED') context=(await call('/api/v1/auth
 capture(context);
 
 const path='/api/v1/obs/infographics/settings';
-const defaults={rosterPageSeconds:5,pointPageSeconds:5,leaderPageSeconds:5,revision:0};
+const defaults={rosterPageSeconds:8,pointPageSeconds:8,leaderPageSeconds:8,statsSeconds:15,revision:0};
 assert.deepEqual((await call(path)).data,defaults);
 await call(path,{staff:false,expected:401});
 await call(path,{method:'PUT',body:defaults,csrf:false,expected:403});
@@ -96,34 +96,36 @@ await call(path,{staff:false,token,expected:401});
 const preview=`/api/v1/obs/previews/infographics/${match}`;
 let snapshot=(await call(preview)).data;
 assert.equal(snapshot.phase.kind,'ROSTER');assert.equal(snapshot.phase.pageSeconds,2);
-const start=snapshot.phase.startedAt;
 const points=(await call(`/api/v1/matches/${match}/point-lineups`)).data;
 await call(`/api/v1/matches/${match}/point-lineups/${points.points[0].pointId}`,{method:'PUT',headers:{'X-UltiStats-Point-Lineups':'1'},body:{expectedLogRevision:points.logRevision,teams:teams.map((teamId,t)=>({teamId,entries:players[t].slice(0,7).map(participantId=>({kind:'PLAYER',participantId}))}))}});
 const confirmed=(await call(preview)).data;
-assert.equal(Date.parse(confirmed.phase.lineupStartedAt)-Date.parse(start),6000);
+assert.equal(confirmed.playerPresentation.kind,'POINT');
+assert.equal(confirmed.playerPresentation.enterStartedAt,confirmed.rosterExit.endsAt);
+assert.equal(Date.parse(confirmed.playerPresentation.expiresAt)-Date.parse(confirmed.playerPresentation.startedAt),10000);
 const changed=(await call(path,{method:'PUT',body:{rosterPageSeconds:15,pointPageSeconds:3,leaderPageSeconds:11}})).data;
 const after=(await call(preview)).data;
-assert.equal(after.phase.pageSeconds,2);assert.equal(after.phase.startedAt,start);
-assert.equal(after.phase.lineupStartedAt,confirmed.phase.lineupStartedAt);
-assert.equal(after.phase.lineupPageSeconds,3);assert.equal(after.settings.revision,changed.revision);
+assert.deepEqual(after.playerPresentation,confirmed.playerPresentation);
+assert.equal(after.phase.lineupPageSeconds,confirmed.phase.lineupPageSeconds);
+assert.equal(after.settings.revision,changed.revision);
 assert.notEqual(after.presentationRevision,confirmed.presentationRevision);
 // As-of timestamps are synthetic fixture data only: make phase active before another edit.
-sql(`UPDATE matches SET started_at=now()-interval '40 seconds' WHERE id='${match}'; UPDATE match_point_lineups SET confirmed_at=now()-interval '20 seconds' WHERE match_id='${match}';`);
+sql(`UPDATE matches SET started_at=now()-interval '40 seconds' WHERE id='${match}'; UPDATE match_point_lineups SET confirmed_at=now()-interval '2 seconds' WHERE match_id='${match}';`);
 const active=(await call(preview)).data;
-assert.equal(active.phase.kind,'LINEUP');assert.equal(active.phase.pageSeconds,5,'pre-settings phase honestly keeps original default');
+assert.equal(active.phase.kind,'LINEUP');
 await call(path,{method:'PUT',body:{rosterPageSeconds:4,pointPageSeconds:9,leaderPageSeconds:6}});
 const reconnect=(await call(preview)).data;
-assert.equal(reconnect.phase.pageSeconds,5);assert.equal(reconnect.phase.startedAt,active.phase.startedAt);
+assert.equal(reconnect.phase.pageSeconds,active.phase.pageSeconds);assert.equal(reconnect.phase.startedAt,active.phase.startedAt);
 assert.equal(reconnect.phase.lineupStartedAt,active.phase.lineupStartedAt);
 sql(`UPDATE match_point_lineups SET confirmed_at=now() WHERE match_id='${match}';`);
 const nextPhase=(await call(preview)).data;
 assert.equal(nextPhase.phase.pageSeconds,9,'new phase captures latest point interval');
-results.push('real phase as-of intervals: unchanged roster minimum deadline, future lineup captured independently, reload active phase stable, current revision changes');
+results.push('real phase as-of intervals: confirmation handoff and ten-second reading deadline, captured page intervals across settings changes');
 const api=(await call('/v3/api-docs')).data;
 assert.deepEqual(api.paths[path].put.security,[{staffSession:[]}]);
 const schema=api.components.schemas.ObsInfographicsSettingsRequest;
 assert.deepEqual([...schema.required].sort(),['leaderPageSeconds','pointPageSeconds','rosterPageSeconds']);
-for(const field of schema.required) {assert.equal(schema.properties[field].type,'integer');assert.equal(schema.properties[field].minimum,2);assert.equal(schema.properties[field].maximum,15);}
+for(const field of schema.required) {assert.equal(schema.properties[field].type,'integer');assert.equal(schema.properties[field].minimum,2);assert.equal(schema.properties[field].maximum,15);assert.equal(Number(schema.properties[field].default),8);}
+assert.equal(Number(schema.properties.statsSeconds.default),15);
 writeFileSync(`${evidence}/openapi.json`,JSON.stringify(api));
 const assets=[];
 for(const name of ['obs-admin.html','obs/admin.mjs','obs/infographics-settings-admin.mjs','obs/infographics-model.mjs','auth/staff-session.mjs']) {

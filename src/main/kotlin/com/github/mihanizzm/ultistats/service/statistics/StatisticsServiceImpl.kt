@@ -36,11 +36,6 @@ class StatisticsServiceImpl(
                 slotId to player.participantId
             } else null
         }.toMap()
-        val initialStatistics = MatchStatistics(
-            playerStatistics = teamByParticipantId.keys.map { PlayerStatistics(participantId = it) },
-            teamStatistics = match.teamIds.map { TeamStatistics(teamId = it) },
-        )
-
         // Slot UUIDs are match-wide unique and journal validation keeps references in their original point.
         fun effectiveActor(id: UUID): UUID = identified[id] ?: id
         val projected = history.approvedProjection(match)
@@ -71,9 +66,26 @@ class StatisticsServiceImpl(
                 else -> event
             }
         }
+        // Goal throws already have their own assist counter in OBS. Count ordinary attempts by thrower.
+        val ordinaryAttempts = attributed.asSequence()
+            .filter { it.type in ORDINARY_PASS_ATTEMPT_TYPES }
+            .groupingBy { it.fromActor }
+            .fold(0L) { count, _ -> count + 1 }
+        val initialStatistics = MatchStatistics(
+            playerStatistics = teamByParticipantId.keys.map { PlayerStatistics(participantId = it) },
+            teamStatistics = match.teamIds.map { TeamStatistics(teamId = it) },
+            ordinaryPassAttemptsByParticipantId = teamByParticipantId.keys.associateWith { ordinaryAttempts[it] ?: 0L },
+        )
         val intervals = announcements.list(match.id)
         return statisticsAggregatorList.fold(initialStatistics) { stats, aggregator ->
             aggregator.aggregateObservations(stats, attributed, teamByParticipantId, intervals)
         }
+    }
+
+    private companion object {
+        val ORDINARY_PASS_ATTEMPT_TYPES = setOf(
+            EventType.PASS, EventType.INCOMPLETE_PASS, EventType.BLOCK, EventType.BLOCK_MARKER,
+            EventType.BLOCK_FIELD, EventType.INTERCEPTION, EventType.CALLAHAN,
+        )
     }
 }

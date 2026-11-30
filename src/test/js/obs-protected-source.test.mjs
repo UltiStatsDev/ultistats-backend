@@ -198,3 +198,30 @@ test('all final access failures clear state and never retry; malformed auto enve
   stop();
   assert.deepEqual(seen, []);
 });
+
+test('protected reader keeps its default delay and uses dynamic cadence only on success', async t => {
+  const delays = [];
+  t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
+    delays.push({callback,delay});
+    return delays.length;
+  });
+  t.mock.method(globalThis, 'clearTimeout', () => {});
+  const flush = () => new Promise(resolve=>setImmediate(resolve));
+  const source = {path:'/source', matchId:'fixture', key:'synthetic'};
+  const validate = value => value;
+  let stop = watchProtectedSource(source,()=>{},()=>{}, {validate,fetch:async()=>({ok:true,json:async()=>({})})});
+  await flush();
+  assert.equal(delays.at(-1).delay,1000);
+  stop();
+
+  let polls = 0, fast = false;
+  stop = watchProtectedSource(source,()=>{fast=true;},()=>{}, {
+    validate, pollMs:()=>fast ? 175 : 1000, retryMs:678,
+    fetch:async()=>++polls === 1 ? {ok:true,json:async()=>({})} : {ok:false,status:503},
+  });
+  await flush();
+  assert.equal(delays.at(-1).delay,175);
+  await delays.at(-1).callback();
+  assert.equal(delays.at(-1).delay,678);
+  stop();
+});

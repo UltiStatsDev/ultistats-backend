@@ -1,9 +1,13 @@
 import {parseSource,watchProtectedSource} from './protected-source-client.mjs';
-import {validateInfographics,infographicsPage,RosterClock} from './infographics-model.mjs';
+import {validateInfographics,infographicsPage,infographicMotion,RosterClock} from './infographics-model.mjs';
 import {renderPostmatch} from './infographics-postmatch.mjs';
 const root = document.getElementById('infographics'), status = document.getElementById('status');
 const clock=new RosterClock();
 let statsOnly=false, snapshot=null, disposed=false, viewKey='', stop=()=>{};
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const offstage = 'translateY(calc(100% + 5vh + 30px))';
+const easing = 'cubic-bezier(0.22, 0.75, 0.25, 1)';
+let viewGeneration, viewCategory, motionKey, animation, boundary, playerView, leaderView;
 const photos = new Map();
 const photoTypes = new Set(['image/jpeg','image/png','image/webp']);
 const maxPhotoBytes = 10 * 1024 * 1024;
@@ -20,7 +24,7 @@ function forgetPhoto(source) {
   photo.bytes = 0;
 }
 
-// A page can show up to ten valid uploads. Preserve those while bounding earlier pages separately.
+// Active grids can share the clip during a swipe. Bound the cache for earlier pages separately.
 function trimInactivePhotos() {
   let count = 0, bytes = 0;
   for (const [source, photo] of [...photos].reverse()) {
@@ -35,7 +39,7 @@ function trimInactivePhotos() {
 }
 
 function keepPhotos(value) {
-  const urls = new Set();
+  const urls = new Set(panelExiting() || leaderView ? visiblePhotos : []);
   if (!statsOnly && value) {
     for (const team of value.teams) for (const player of team.roster) urls.add(player.photoUrl);
   }
@@ -95,13 +99,56 @@ function photoFor(source) {
 function node(tag,text='',className='') {
   const element=document.createElement(tag);element.textContent=text;element.className=className;return element;
 }
+const panelExiting = () => root.dataset.rosterMotion === 'exiting' || root.dataset.leaderMotion === 'exiting';
+function clearMotion() {
+  animation?.cancel();
+  animation = motionKey = undefined;
+  delete root.dataset.rosterMotion;
+  delete root.dataset.rosterGeneration;
+  delete root.dataset.statsMotion;
+  delete root.dataset.statsGeneration;
+  delete root.dataset.leaderMotion;
+}
+
+function applyMotion(motion, now) {
+  if (!motion) {clearMotion();return;}
+  const key = `${motion.generation}:${motion.category}:${motion.phase}:${reducedMotion.matches}`;
+  if (key === motionKey) return;
+  const current = motion.phase === 'exiting' ? getComputedStyle(root).transform : null;
+  clearMotion();
+  motionKey = key;
+  if (motion.kind === 'STATS') {
+    root.dataset.statsMotion = motion.phase;
+    root.dataset.statsGeneration = motion.generation;
+  } else if (motion.kind === 'LEADERS') {
+    root.dataset.leaderMotion = motion.phase;
+  } else {
+    root.dataset.rosterMotion = motion.phase;
+    root.dataset.rosterGeneration = motion.generation;
+  }
+  if (reducedMotion.matches || motion.phase === 'reading') return;
+  const exiting = motion.phase === 'exiting';
+  const leader = motion.kind === 'LEADERS';
+  const resting = leader ? 'translate(-50%, -50%) translateY(0)' : 'translateY(0)';
+  const outside = leader ? 'translate(-50%, -50%) translateY(calc(50vh + 50% + 30px))' : offstage;
+  const transforms = exiting ? [current === 'none' ? resting : current, outside] : [outside, resting];
+  animation = root.animate(transforms.map(transform => ({transform})), {
+    duration:motion.endsAt - (exiting ? now : motion.startsAt), easing, fill:'both',
+  });
+  // Resolve the pending play against the document timeline, including on late attachment.
+  animation.startTime = document.timeline.currentTime - (exiting ? 0 : now-motion.startsAt);
+}
+
 function clear() {
+  clearMotion();
+  clearLeaderView();
+  viewGeneration = viewCategory = playerView = undefined;
   if (!viewKey) return;
   root.hidden=true;root.replaceChildren();viewKey='';
   visiblePhotos.clear();
   trimInactivePhotos();
 }
-function reset() {snapshot=null;keepPhotos(null);clear();}
+function reset() {clearTimeout(boundary);snapshot=null;clear();keepPhotos(null);}
 function playerCard(player) {
   const initials = player.temporary ? '?' : player.name.split(/\s+/).filter(Boolean).map(n=>n[0]).slice(0,2).join('');
   const card = node('article','','person'), photo = node('div','','photo');
@@ -113,7 +160,7 @@ function playerCard(player) {
   if (player.photoUrl) {
     const entry = photoFor(player.photoUrl);
     void entry.ready.then(url => {
-      if (!url || entry.url !== url || !photo.isConnected) return;
+      if (!url || entry.url !== url || !photo.isConnected || panelExiting()) return;
       const image = document.createElement('img');
       image.alt = '';
       image.src = url;
@@ -125,76 +172,313 @@ function playerCard(player) {
   card.append(photo,name);
   return card;
 }
-function renderLeaders(page) {
-  const attack = page.category === 'attack';
-  const pair = node('div','','team-pair');
-  for (const team of page.teams) {
-    const side = node('section','','team-side');
-    side.append(node('h3',team.name));
-    const player = team.leader;
-    if (!player) {
-      side.append(node('p',team.state === 'UNAVAILABLE' ? 'Статистика недоступна' : 'Нет результативных действий','no-leader'));
-    } else {
-      const stats = player.components, detail = node('div','','leader-detail');
-      const rows = attack
-        ? [['Точные пасы без ассистов',stats.ordinaryAccuratePasses],['Ассисты',stats.assists],['Голы',stats.ratedGoals]]
-        : [['Блоки',stats.blocks+stats.blocksAsMarker+stats.blocksAsFieldPlayer],['Перехваты',stats.interceptions],['Кэллаханы',stats.callahans]];
-      detail.append(playerCard(player));
-      for (const [label,value] of [...rows,['Итог',(player.ratingTenths/10).toFixed(1)]]) {
-        const row = node('p','','leader-stat');
-        row.append(node('span',label),node('strong',String(value)));
-        detail.append(row);
-      }
-      side.append(detail);
-    }
-    pair.append(side);
+function leaderValues(player, attack) {
+  if (!player) return ['—','—','—'];
+  const stats = player.components;
+  if (attack) {
+    const passes = stats.ordinaryPassAttempts == null ? '—'
+      : `${stats.ordinaryAccuratePasses} / ${stats.ordinaryPassAttempts}`;
+    return [passes,stats.assists,stats.ratedGoals];
   }
-  root.dataset.graphicKind = 'leaders';
-  root.dataset.category = page.category;
-  root.replaceChildren(node('h2',attack ? 'Лидеры атаки' : 'Лидеры защиты'),pair);
-  root.hidden = false;
+  return [stats.blocks + stats.blocksAsMarker + stats.blocksAsFieldPlayer,stats.interceptions,stats.callahans];
 }
+
+function leaderDetail(team, player) {
+  const detail = node('div','','leader-detail');
+  detail.append(player ? playerCard(player)
+    : node('p',team.state === 'UNAVAILABLE' ? 'Статистика недоступна' : 'Нет результативных действий','no-leader'));
+  return detail;
+}
+
+const leaderSymbols = '!?%@#&';
+const passSeparator = ' / ';
+
+function setLeaderValue(cell, target, previous = target) {
+  const parts = target.split(passSeparator), before = previous.split(passSeparator);
+  const fraction = parts.length === 2;
+  // Manrope's 700-weight tabular digits and spaced slash, in em with the applied letter spacing.
+  const widest = Math.max(...parts.map(part => part.length));
+  const width = fraction ? 1.19 * widest + .758 : .595 * widest;
+  cell.style.setProperty('--leader-value-width',width);
+  cell.dataset.value = target;
+  const run = node('span','','leader-value-run');
+  const digits = [];
+  parts.forEach((part,index) => {
+    if (index) run.append(node('span',passSeparator,'leader-separator'));
+    const segment = fraction ? node('span','','leader-fraction-part') : run;
+    const old = before.length === parts.length ? before[index] : '';
+    const shift = fraction && index === 1 ? 0 : old.length - part.length;
+    for (const [i,character] of Array.from(part).entries()) {
+      if (!/[0-9]/.test(character) || character === old[i + shift]) {
+        segment.append(character);
+        continue;
+      }
+      const slot = node('span','','leader-digit');
+      const symbol = node('span','','leader-symbol');
+      slot.append(node('span',character),symbol);
+      segment.append(slot);
+      digits.push({slot,symbol,character});
+    }
+    if (fraction) run.append(segment);
+  });
+  if (fraction) run.classList.add('leader-fraction');
+  cell.replaceChildren(run);
+  if (digits.length) {
+    run.setAttribute('aria-hidden','true');
+    cell.prepend(node('span',target,'leader-accessible-value'));
+  }
+  return digits;
+}
+
+function runLeaderDigits(view, swipe, digits) {
+  let last = -1;
+  const duration = swipe.endsAt - swipe.startsAt;
+  function frame() {
+    const elapsed = clock.current() - swipe.startsAt;
+    const phase = Math.floor(elapsed / 62);
+    if (elapsed >= duration) {
+      settleLeaderSwipe(view);
+      return;
+    }
+    if (phase !== last) {
+      last = phase;
+      digits.forEach(({symbol,character},index) => {
+        const stop = duration * (.42 + .52 * (index + 1) / digits.length);
+        symbol.textContent = elapsed >= stop ? character : leaderSymbols[(phase + index) % leaderSymbols.length];
+      });
+      for (const {slot,symbol} of digits) {
+        const fit = Math.min(1,slot.getBoundingClientRect().width / symbol.offsetWidth);
+        symbol.style.setProperty('--leader-glyph-fit',fit);
+      }
+    }
+    view.frame = requestAnimationFrame(frame);
+  }
+  frame();
+}
+
+function settleLeaderSwipe(view) {
+  settleSwipe(view);
+  cancelAnimationFrame(view.frame);
+  view.frame = undefined;
+  for (const cell of view.values) {
+    if (cell.querySelector('.leader-symbol')) setLeaderValue(cell,cell.dataset.value);
+  }
+}
+
+function clearLeaderView() {
+  leaderView?.sides.forEach(settleLeaderSwipe);
+  leaderView = undefined;
+}
+
+function renderLeaders(page, swipe, now) {
+  const attack = page.category === 'attack';
+  const identity = JSON.stringify([page.matchId,page.generation,page.category]);
+  if (leaderView?.identity !== identity) {
+    clearLeaderView();
+    const pair = node('div','','team-pair leader-pair');
+    const sides = page.teams.map(() => {
+      const side = node('section','','team-side'), name = node('h3'), clip = node('div','','leader-clip');
+      side.append(name,clip);
+      pair.append(side);
+      return {name,clip,values:[]};
+    });
+    const labels = attack ? ['Пасы','Голевые пасы','Голы'] : ['Блоки','Перехваты','Кэллаханы'];
+    const comparison = node('div','','leader-comparison');
+    labels.forEach((label,index) => {
+      const row = node('p','','leader-stat');
+      const caption = node('span',label);
+      if (attack && index === 0) caption.append(' ',node('small','Точные / всего'));
+      const values = sides.map(side => {
+        const cell = node('strong','','leader-value');
+        side.values.push(cell);
+        return cell;
+      });
+      row.append(values[0],caption,values[1]);
+      comparison.append(row);
+    });
+    leaderView = {identity,sides};
+    root.dataset.graphicKind = 'leaders';
+    root.dataset.category = page.category;
+    root.replaceChildren(node('h2',attack ? 'Лучшие в атаке' : 'Лучшие в защите'),pair,comparison);
+    root.hidden = false;
+  }
+
+  page.teams.forEach((team,index) => {
+    const view = leaderView.sides[index];
+    if (view.name.textContent !== team.name) view.name.textContent = team.name;
+    const key = JSON.stringify(team.leader ?? team.state);
+    const previous = swipe?.outgoing[index];
+    if (key === view.key) {
+      if (!previous) settleLeaderSwipe(view);
+      return;
+    }
+    settleLeaderSwipe(view);
+    view.key = key;
+    const mounted = view.clip.firstElementChild;
+    const incoming = leaderDetail(team,team.leader);
+    view.clip.replaceChildren(incoming);
+    if (previous) {
+      const outgoing = mounted?.firstElementChild.dataset.participantId === previous.participantId
+        ? mounted : leaderDetail(team,previous);
+      outgoing.setAttribute('aria-hidden','true');
+      view.clip.prepend(outgoing);
+      view.outgoing = outgoing;
+      view.slide = [outgoing,incoming].map((detail,i) => {
+        const slide = detail.animate([
+          {transform:`translateY(${100*i}%)`},
+          {transform:`translateY(${100*(i-1)}%)`},
+        ],{duration:swipe.endsAt-swipe.startsAt,easing,fill:'both'});
+        slide.startTime = document.timeline.currentTime - (now-swipe.startsAt);
+        return slide;
+      });
+    }
+    const old = previous ? leaderValues(previous,attack) : [];
+    const digits = leaderValues(team.leader,attack).flatMap((value,i) => {
+      const cell = view.values[i], target = String(value);
+      if (cell.dataset.value === target) return [];
+      return setLeaderValue(cell,target,old[i] == null ? target : String(old[i]));
+    });
+    if (digits.length) runLeaderDigits(view,swipe,digits);
+  });
+}
+
 function render() {
+  clearTimeout(boundary);
+  const now = clock.current(), motion = !statsOnly && infographicMotion(snapshot,now);
+  if (motion?.phase === 'pending' || motion?.phase === 'exiting') {
+    boundary = setTimeout(render,Math.max(1,motion.endsAt-now));
+    if (motion.phase === 'exiting' && motion.generation === viewGeneration && motion.category === viewCategory && !reducedMotion.matches) {
+      playerView?.sides.forEach(settleSwipe);
+      leaderView?.sides.forEach(settleLeaderSwipe);
+      applyMotion(motion,now);
+    } else clear();
+    return;
+  }
   const page=statsOnly
     ? snapshot?.postmatch && {...snapshot,phase:{kind:'POSTMATCH'}}
-    : infographicsPage(snapshot,clock.current());
+    : infographicsPage(snapshot,now);
   if (disposed || !page) {clear();return;}
-  const key = page.generation
-    ? JSON.stringify([page.generation,page.category,page.page,page.teams.map(team=>team.leader?.photoUrl)])
-    : JSON.stringify([page.matchId,page.presentationRevision,page.phase.kind,page.statsPresentation?.generation,page.playerGeneration,page.page,page.teams]);
+  const swipe = reducedMotion.matches ? null : page.swipe;
+  const statsEnd = !statsOnly && page.phase.kind === 'POSTMATCH' && page.statsPresentation
+    ? Date.parse(page.statsPresentation.expiresAt) : Infinity;
+  const next = Math.min(motion?.endsAt ?? Infinity,page.nextPageChangeAt ?? Infinity,swipe?.endsAt ?? Infinity,statsEnd);
+  if (Number.isFinite(next)) boundary = setTimeout(render,Math.max(1,next-now));
+  renderPage(page,swipe,now);
+  viewGeneration = motion?.generation;
+  viewCategory = motion?.category;
+  applyMotion(motion,now);
+}
+
+function renderPage(page,swipe,now) {
+  const isPostmatch = page.phase.kind === 'POSTMATCH';
+  const key = isPostmatch
+    ? JSON.stringify([page.matchId,page.phase.kind,statsOnly ? null : page.statsPresentation?.generation,
+      page.teams.map(team=>team.name),page.postmatch])
+    : page.generation
+      ? JSON.stringify([page.matchId,page.generation,page.category,page.page,page.teams,swipe?.startsAt])
+      : JSON.stringify([page.matchId,page.playerGeneration ?? page.presentationRevision,page.phase.kind,page.page,page.teams,swipe]);
   if (key===viewKey) return;
   viewKey=key;
   const visiblePlayers = page.generation ? page.teams.map(team => team.leader)
-    : page.phase.kind === 'POSTMATCH' ? [] : page.teams.flatMap(team => team.roster);
-  visiblePhotos = new Set(visiblePlayers.map(player => player?.photoUrl).filter(Boolean));
+    : isPostmatch ? [] : page.teams.flatMap(team => team.roster);
+  const outgoingPlayers = swipe?.outgoing.filter(Boolean).flat() ?? [];
+  visiblePhotos = new Set([...visiblePlayers,...outgoingPlayers].map(player => player?.photoUrl).filter(Boolean));
   trimInactivePhotos();
-  if (page.generation) {renderLeaders(page);return;}
+  if (page.generation) {playerView=undefined;renderLeaders(page,swipe,now);return;}
+  clearLeaderView();
   delete root.dataset.category;
   root.dataset.graphicKind = page.phase.kind.toLowerCase();
-  if (page.phase.kind === 'POSTMATCH') {
-    root.replaceChildren(renderPostmatch(node,page.teams,page.postmatch));
+  if (isPostmatch) {
+    playerView=undefined;
+    const stats = page.statsPresentation;
+    const start = !statsOnly && stats ? Date.parse(stats.enterStartedAt ?? stats.startedAt) : null;
+    const elapsed = start === null ? undefined : () => reducedMotion.matches ? Infinity : clock.current()-start;
+    root.replaceChildren(renderPostmatch(node,page.teams,page.postmatch,elapsed));
     root.hidden = false;
     return;
   }
-  const pair=node('div','','team-pair');
-  for (const team of page.teams) {
-    const side=node('section','','team-side'), strip=node('header','','team-strip'), grid=node('div','','team-grid');
-    strip.append(node('h3',team.name),node('p',team.total ? `${team.first+1}–${team.first+team.roster.length} из ${team.total}` : 'Нет игроков'));
-    grid.setAttribute('aria-label',`${page.phase.kind === 'LINEUP' ? 'Состав поинта' : 'Ростер'} · ${team.name}`);
-    for (const player of team.roster) grid.append(playerCard(player));
-    side.append(strip,grid);pair.append(side);
+  renderPlayerPage(page,swipe,now);
+}
+
+function renderPlayerPage(page, swipe, now) {
+  const {kind} = page.phase;
+  const identity = JSON.stringify([page.matchId,kind,page.playerGeneration,page.teams.map(team=>team.teamId)]);
+  if (playerView?.identity !== identity) {
+    const pair = node('div','','team-pair player-pair');
+    const sides = page.teams.map(() => {
+      const side = node('section','','team-side'), strip = node('header','','team-strip');
+      const name = node('h3'), range = node('p'), clip = node('div','','team-grid-clip');
+      strip.append(name,range);
+      side.append(strip,clip);
+      pair.append(side);
+      return {name,range,clip};
+    });
+    playerView = {identity,sides};
+    root.replaceChildren(node('h2',kind === 'LINEUP' ? 'Состав розыгрыша' : 'Ростер команд'),pair);
   }
-  root.replaceChildren(node('h2',page.phase.kind === 'LINEUP' ? 'Состав поинта' : 'Ростер команд'),pair);root.hidden=false;
+  page.teams.forEach((team,i) => {
+    const view = playerView.sides[i];
+    if (view.name.textContent !== team.name) view.name.textContent = team.name;
+    const range = team.total ? `${team.first+1}–${team.first+team.roster.length} из ${team.total}` : 'Нет игроков';
+    if (view.range.textContent !== range) view.range.textContent = range;
+    view.clip.setAttribute('aria-label',`${kind === 'LINEUP' ? 'Состав розыгрыша' : 'Ростер'} · ${team.name}`);
+    view.clip.setAttribute('role','group');
+    const key = JSON.stringify(team.roster);
+    const previous = swipe?.outgoing[i];
+    if (key === view.key) {
+      if (!previous) settleSwipe(view);
+      return;
+    }
+    settleSwipe(view);
+    view.key = key;
+    const incoming = playerGrid(team.roster);
+    view.clip.replaceChildren(incoming);
+    if (previous) {
+      const outgoing = playerGrid(previous);
+      outgoing.setAttribute('aria-hidden','true');
+      view.clip.prepend(outgoing);
+      view.outgoing = outgoing;
+      view.slide = [outgoing,incoming].map((grid,index) => {
+        const slide = grid.animate([
+          {transform:`translateY(${index*100}%)`},
+          {transform:`translateY(${(index-1)*100}%)`},
+        ],{duration:swipe.endsAt-swipe.startsAt,easing,fill:'both'});
+        slide.startTime = document.timeline.currentTime-(now-swipe.startsAt);
+        return slide;
+      });
+    }
+  });
+  root.hidden = false;
+}
+
+function playerGrid(players) {
+  const grid = node('div','','team-grid');
+  grid.append(...players.map(playerCard));
+  return grid;
+}
+
+function settleSwipe(view) {
+  view.outgoing?.remove();
+  view.slide?.forEach(slide => slide.cancel());
+  view.outgoing = view.slide = undefined;
 }
 function accept(value) {
   if (disposed) return;
+  const advance = value && snapshot?.matchId === value.matchId ? Date.parse(value.serverNow) - clock.current() : 0;
   if (!clock.accept(value)) return;
-  if (snapshot?.matchId !== value?.matchId) keepPhotos(null);
-  keepPhotos(value);
+  // Only a forward server correction moves mounted swipes. Duplicate polls keep their timeline.
+  if (advance > 0) {
+    leaderView?.sides.forEach(side => side.slide?.forEach(slide => {slide.startTime -= advance;}));
+  }
+  if (snapshot?.matchId !== value?.matchId) {clear();keepPhotos(null);}
   snapshot=value;render();
+  keepPhotos(value);
 }
 const tick=setInterval(render,100);
-addEventListener('pagehide',()=>{disposed=true;stop();clearInterval(tick);reset();},{once:true});
+reducedMotion.addEventListener('change', render);
+addEventListener('pagehide',()=>{
+  disposed=true;stop();clearInterval(tick);reducedMotion.removeEventListener('change',render);reset();
+},{once:true});
 async function start() {
   try {
     const url=new URL(location.href);
@@ -207,7 +491,11 @@ async function start() {
       status.textContent=message || (statsOnly && !snapshot?.postmatch ? 'Итоги появятся после завершения матча' : '');
       // A lost response cannot keep a roster visible after an unseen PULL or match switch.
       if (message) reset();
-    },{transport:preview?.transport,validate:validateInfographics,retryMessage:'Инфографика: переподключение…'});
+    },{
+      transport:preview?.transport, validate:validateInfographics,
+      pollMs:()=>!statsOnly && infographicMotion(snapshot,clock.current()) ? 175 : 1000,
+      retryMessage:'Инфографика: переподключение…',
+    });
   } catch {if (!disposed) {clear();status.textContent='Источник недоступен';}}
 }
 void start();

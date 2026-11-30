@@ -73,6 +73,7 @@ class ObsSourceKeysIntegrationTest {
     @Autowired private lateinit var jdbc: JdbcTemplate
     @Autowired private lateinit var auth: AuthService
     @Autowired private lateinit var dataSource: DataSource
+    @Autowired private lateinit var scoreboard: ObsScoreboardService
     @Autowired private lateinit var events: SpringDataEventRepository
     @Autowired private lateinit var announcements: MatchAnnouncementRepository
 
@@ -80,9 +81,40 @@ class ObsSourceKeysIntegrationTest {
     private fun source(matchId: UUID) = "/api/v1/obs/sources/scoreboard/$matchId"
 
     @Test
+    fun `approved Manrope font is available as a single public read only asset`() {
+        val path = "/obs/Manrope-Variable.woff2"
+        val font = mvc.perform(request(HttpMethod.GET, path)).andReturn().response
+        assertEquals(200, font.status)
+        assertEquals("font/woff2", font.contentType)
+        assertEquals(53_792, font.contentAsByteArray.size)
+        assertEquals(
+            "01506598f0f453400a7fb8296387c391f66927f721561610d6c6055fcb749755",
+            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(font.contentAsByteArray)),
+        )
+        val metadata = mvc.perform(request(HttpMethod.HEAD, path)).andReturn().response
+        assertEquals(200, metadata.status)
+        assertEquals(font.contentType, metadata.contentType)
+        assertEquals(0, metadata.contentAsByteArray.size)
+
+        assertEquals(403, mvc.perform(request(HttpMethod.POST, path)).andReturn().response.status)
+        for (otherPath in listOf("/obs/manrope-variable.woff2", "/obs/Manrope-OFL.txt", "$path/")) {
+            assertEquals(403, mvc.perform(request(HttpMethod.GET, otherPath)).andReturn().response.status, otherPath)
+        }
+
+        val protectedSource = mvc.perform(request(HttpMethod.GET, "/api/v1/obs/sources/infographics/auto"))
+            .andReturn().response
+        assertEquals(401, protectedSource.status)
+        assertEquals("Bearer", protectedSource.getHeader("WWW-Authenticate"))
+        for (staffPath in listOf("/obs/leaders.css", "/api/v1/obs/infographics/leaders/auto", keys)) {
+            assertEquals(401, mvc.perform(request(HttpMethod.GET, staffPath)).andReturn().response.status, staffPath)
+        }
+    }
+
+    @Test
     fun `exact scoreboard exposes committed pauses while public scoreboard keeps its shape`() {
         val match = UUID.randomUUID()
         val team = UUID.randomUUID()
+        val otherTeam = UUID.randomUUID()
         val timeout = UUID.randomUUID()
         val announcement = UUID.randomUUID()
         val startedAt = Instant.parse("2026-01-01T00:00:00Z")
@@ -93,6 +125,11 @@ class ObsSourceKeysIntegrationTest {
         jdbc.update(
             "INSERT INTO match_teams(match_id, team_id, position, score, team_name) VALUES (?, ?, 1, 3, 'Fixture')",
             match, team,
+        )
+        jdbc.update("INSERT INTO teams(id, name) VALUES (?, 'Other')", otherTeam)
+        jdbc.update(
+            "INSERT INTO match_teams(match_id, team_id, position, score, team_name) VALUES (?, ?, 2, 0, 'Other')",
+            match, otherTeam,
         )
         val secret = "A".repeat(43)
         val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(secret.toByteArray()))
@@ -123,15 +160,36 @@ class ObsSourceKeysIntegrationTest {
         assertEquals(3, paused["teams"][0]["score"].asInt())
         assertEquals(json.readTree("""
             [
-              {"id":"$timeout","type":"TIMEOUT","startedAt":"$timeoutAt"},
+              {"id":"$timeout","type":"TIMEOUT","startedAt":"$timeoutAt","teamId":"$team"},
               {"id":"$announcement","type":"ANNOUNCEMENT","startedAt":"$announcementAt"}
             ]
         """.trimIndent()), paused["activePauses"])
 
-        val public = mvc.perform(request(HttpMethod.GET, "/api/v1/obs/scoreboard/$match")).andReturn().response
-        assertEquals(200, public.status)
-        assertEquals(planned.fieldNames().asSequence().toSet() - "activePauses",
-            json.readTree(public.contentAsString).fieldNames().asSequence().toSet())
+        fun timeoutPause() = snapshot()["activePauses"].single { it["type"].asText() == "TIMEOUT" }
+        jdbc.update("UPDATE events SET team_id = ? WHERE id = ?", otherTeam, timeout)
+        assertEquals(otherTeam.toString(), timeoutPause()["teamId"].asText())
+        jdbc.update("UPDATE events SET team_id = NULL WHERE id = ?", timeout)
+        assertFalse(timeoutPause().has("teamId"))
+        events.save(EventEntity(
+            UUID.randomUUID(), match, 2, EventType.TIMEOUT_END, timeoutAt.plusSeconds(1),
+            teamId = otherTeam,
+        ))
+        assertEquals(listOf("ANNOUNCEMENT"), snapshot()["activePauses"].map { it["type"].asText() })
+        jdbc.update("UPDATE events SET deleted_at = CURRENT_TIMESTAMP WHERE match_id = ?", match)
+        assertEquals(listOf("ANNOUNCEMENT"), snapshot()["activePauses"].map { it["type"].asText() })
+        jdbc.update("UPDATE events SET deleted_at = NULL, team_id = ? WHERE id = ?", team, timeout)
+        assertEquals(team.toString(), timeoutPause()["teamId"].asText())
+        events.save(EventEntity(
+            UUID.randomUUID(), match, 3, EventType.TIMEOUT_START, timeoutAt.plusSeconds(2),
+            teamId = otherTeam,
+        ))
+        assertEquals(listOf("ANNOUNCEMENT"), snapshot()["activePauses"].map { it["type"].asText() })
+
+        val legacyPath = "/api/v1/obs/scoreboard/$match"
+        assertEquals(401, mvc.perform(request(HttpMethod.GET, legacyPath)).andReturn().response.status)
+        val legacySnapshot: JsonNode = json.valueToTree(scoreboard.snapshot(match))
+        assertEquals(planned.fieldNames().asSequence().toSet() - setOf("activePauses", "goalMotion"),
+            legacySnapshot.fieldNames().asSequence().toSet())
 
         jdbc.update("UPDATE matches SET ended_at = ? WHERE id = ?", java.sql.Timestamp.from(startedAt.plusSeconds(2)), match)
         jdbc.update("UPDATE match_teams SET score = 4 WHERE match_id = ?", match)
@@ -363,7 +421,6 @@ class ObsSourceKeysIntegrationTest {
         val match = UUID.randomUUID()
         val teams = listOf(UUID.randomUUID(), UUID.randomUUID())
         val player = UUID.randomUUID()
-        val started = Instant.parse("2026-01-01T00:00:00Z")
         jdbc.update("INSERT INTO matches(id, players_per_team) VALUES (?, 7)", match)
         teams.forEachIndexed { index, team ->
             jdbc.update("INSERT INTO teams(id, name) VALUES (?, 'Live changed name')", team)
@@ -391,10 +448,12 @@ class ObsSourceKeysIntegrationTest {
         read("$match", auto, 403)
         read("auto", token, 403)
         read("$match", token, 403, HttpMethod.HEAD)
+        val started = Instant.now().minusSeconds(1).truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
         jdbc.update("UPDATE matches SET started_at = ? WHERE id = ?", Timestamp.from(started), match)
         val snapshot = read("$match", token)
         assertEquals("ROSTER", snapshot["phase"]["kind"].asText())
-        assertEquals(started, Instant.parse(snapshot["phase"]["startedAt"].asText()))
+        assertEquals(started, Instant.parse(snapshot["playerPresentation"]["enterStartedAt"].asText()))
+        assertEquals(started.plusMillis(350), Instant.parse(snapshot["phase"]["startedAt"].asText()))
         assertEquals(teams.map(UUID::toString), snapshot["teams"].map { it["teamId"].asText() })
         assertEquals("Snapshot team", snapshot["teams"][0]["name"].asText())
         assertEquals(1, snapshot["teams"][0]["roster"].size())
@@ -402,7 +461,7 @@ class ObsSourceKeysIntegrationTest {
         assertEquals(42, snapshot["teams"][0]["roster"][0]["number"].asInt())
         assertEquals(match.toString(), read("auto", auto)["snapshot"]["matchId"].asText())
         val pull = UUID.randomUUID()
-        events.save(EventEntity(pull, match, 1, EventType.PULL, started.plusSeconds(1), fromParticipantId = player, teamId = teams[0]))
+        events.save(EventEntity(pull, match, 1, EventType.PULL, started.plusMillis(500), fromParticipantId = player, teamId = teams[0]))
         assertEquals("HIDDEN", read("$match", token)["phase"]["kind"].asText())
         jdbc.update("UPDATE events SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", pull)
         assertEquals("ROSTER", read("$match", token)["phase"]["kind"].asText())

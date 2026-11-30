@@ -53,7 +53,7 @@
       <div class="air-actions">
         <button type="button" data-show="LEADERS" disabled>Показать лидеров матча</button>
         <button type="button" data-show="ROSTER" disabled>Показать ростеры команд</button>
-        <button type="button" data-show="POINT" disabled>Показать состав на поинт</button>
+        <button type="button" data-show="POINT" disabled>Показать состав на розыгрыш</button>
         <button type="button" data-show="STATS" class="primary" disabled>Показать итоговую статистику</button>
       </div>
       <div class="inline air-footer">
@@ -89,7 +89,7 @@
       <fieldset disabled>
         <div class="duration-fields">
           <label>Ростеры, с <input name="rosterPageSeconds" type="number" min="2" max="15" step="1" required></label>
-          <label>Состав на поинт, с <input name="pointPageSeconds" type="number" min="2" max="15" step="1" required></label>
+          <label>Состав на розыгрыш, с <input name="pointPageSeconds" type="number" min="2" max="15" step="1" required></label>
           <label>Лидеры, с <input name="leaderPageSeconds" type="number" min="2" max="15" step="1" required></label>
           <label>Итоговая статистика, с <input name="statsSeconds" type="number" min="1" max="2147483647" step="1" required></label>
         </div>
@@ -188,10 +188,11 @@
             <label><input type="checkbox" name="category" value="CALLAHAN"> Кэллахан</label>
           </div></fieldset>
           <div class="inline">
-            <label>Плашек одновременно <input id="maxRows" type="number" min="1" max="20" required></label>
+            <label>Лимит событий <input id="maxRows" type="number" min="1" max="20" required aria-describedby="log-row-limit-help"></label>
             <label>Показ, с <input id="ttlSeconds" type="number" min="1" max="60" required></label>
             <label>Положение <select id="corner"><option value="TOP_RIGHT">Справа сверху</option><option value="TOP_LEFT">Слева сверху</option><option value="BOTTOM_RIGHT">Справа снизу</option><option value="BOTTOM_LEFT">Слева снизу</option></select></label>
           </div>
+          <small id="log-row-limit-help">В эфире видно до пяти строк журнала. Исходное событие и его отмена могут занимать отдельные строки.</small>
         </fieldset>
         <button id="save" type="submit" disabled>Сохранить журнал событий</button>
         <p id="save-status" role="status"></p>

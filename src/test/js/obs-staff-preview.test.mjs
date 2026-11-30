@@ -74,7 +74,8 @@ test('late bootstrap rejection after pagehide never mutates either entry', async
       .replace(/^import .*;\n/gm, '').replace("await (await import('./staff-preview.mjs')).openPreview(url,", 'await openPreview(url,');
     const context = vm.createContext({ document: { getElementById: () => element }, location: { href: `https://localhost/obs-preview/${kind}.html?mode=auto` },
       URL, Map, Object, performance, innerWidth: 1000, innerHeight: 160,
-      addEventListener: (name, fn) => { listeners[name] = fn; }, removeEventListener() {}, setInterval: () => 1, clearInterval() {},
+      addEventListener: (name, fn) => { listeners[name] = fn; }, removeEventListener() {}, setInterval: () => 1, clearInterval() {}, clearTimeout() {},
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
       ClockAnchor: class {}, Feed: class {}, Renderer: class { dispose() {} }, openPreview: () => new Promise((_, r) => { reject = r; }),
     });
     const result = vm.runInContext(`(async () => {${source}\n})()`, context);

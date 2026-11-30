@@ -8,6 +8,7 @@ data class ObsLeaderComponents(
     val ordinaryAccuratePasses: Long, val ratedGoals: Long, val assists: Long,
     val blocks: Long, val blocksAsMarker: Long, val blocksAsFieldPlayer: Long,
     val interceptions: Long, val callahans: Long, val attackTenths: Long, val defenseTenths: Long,
+    val ordinaryPassAttempts: Long? = null,
 )
 data class ObsLeader(
     val participantId: UUID, val name: String, val number: Int?, val ratingTenths: Long,
@@ -32,7 +33,12 @@ object ObsInfographicsRatings {
             15L * goals + 15L * a.assists + passes, 15L * blocks + 20L * d.interceptions + 75L * d.callahans)
     }
 
-    fun team(teamId: UUID, name: String, players: List<ParticipantStatisticsResponse>): ObsTeamLeaders {
+    fun team(
+        teamId: UUID,
+        name: String,
+        players: List<ParticipantStatisticsResponse>,
+        ordinaryPassAttemptsByParticipantId: Map<UUID, Long> = emptyMap(),
+    ): ObsTeamLeaders {
         val rated = players.filter { it.kind == MatchParticipantKind.PLAYER }.map { it to rate(it) }
         if (rated.any { it.second == null }) return ObsTeamLeaders(teamId, name, ObsLeadersState.UNAVAILABLE, emptyList(), emptyList())
         fun leaders(attack: Boolean): List<ObsLeader> {
@@ -40,7 +46,8 @@ object ObsInfographicsRatings {
             val maximum = rated.maxOfOrNull { score(it.second!!) } ?: 0L
             return rated.filter { maximum > 0 && score(it.second!!) == maximum }
                 .sortedBy { it.first.participantId.toString() }.map { (player, c) ->
-                    ObsLeader(player.participantId, player.displayName, player.number, maximum, c!!)
+                    val components = c!!.copy(ordinaryPassAttempts = ordinaryPassAttemptsByParticipantId[player.participantId])
+                    ObsLeader(player.participantId, player.displayName, player.number, maximum, components)
                 }
         }
         return ObsTeamLeaders(teamId, name, ObsLeadersState.READY, leaders(true), leaders(false))

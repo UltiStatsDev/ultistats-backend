@@ -9,18 +9,32 @@ import java.time.Clock
 import java.time.Instant
 import java.sql.Timestamp
 
+internal const val DEFAULT_INFOGRAPHICS_PAGE_SECONDS = 8
+internal const val DEFAULT_INFOGRAPHICS_STATS_SECONDS = 15
+
 @Service
 class ObsInfographicsSettingsService(private val jdbc: JdbcTemplate, private val clock: Clock) {
+    private val defaults = ObsInfographicsSettings(
+        rosterPageSeconds = DEFAULT_INFOGRAPHICS_PAGE_SECONDS,
+        pointPageSeconds = DEFAULT_INFOGRAPHICS_PAGE_SECONDS,
+        leaderPageSeconds = DEFAULT_INFOGRAPHICS_PAGE_SECONDS,
+        statsSeconds = DEFAULT_INFOGRAPHICS_STATS_SECONDS,
+    )
+
     private val mapper = org.springframework.jdbc.core.RowMapper { rs, _ -> ObsInfographicsSettings(
         rs.getInt("roster_page_seconds"), rs.getInt("point_page_seconds"), rs.getInt("leader_page_seconds"), rs.getLong("revision"), rs.getInt("stats_seconds"),
     ) }
 
-    fun get(): ObsInfographicsSettings = jdbc.query("SELECT * FROM obs_infographics_settings WHERE id = 1", mapper).single()
+    // The seeded singleton has revision zero until the first changed PUT.
+    private fun effective(settings: ObsInfographicsSettings) = if (settings.revision == 0L) defaults else settings
 
-    // A read never creates history. Old phases retain the real pre-settings default.
+    fun get(): ObsInfographicsSettings =
+        effective(jdbc.query("SELECT * FROM obs_infographics_settings WHERE id = 1", mapper).single())
+
+    // Reuse the saved revision for the phase epoch, or the baseline when no revision applies.
     fun at(epoch: Instant?): ObsInfographicsSettings = epoch?.let {
         jdbc.query("SELECT * FROM obs_infographics_settings_history WHERE effective_at <= ? ORDER BY revision DESC LIMIT 1", mapper, Timestamp.from(it)).firstOrNull()
-    } ?: ObsInfographicsSettings()
+    } ?: defaults
 
     @Transactional
     fun save(body: JsonNode): ObsInfographicsSettings {
@@ -33,7 +47,7 @@ class ObsInfographicsSettingsService(private val jdbc: JdbcTemplate, private val
         if (stats != null && (!stats.isIntegralNumber || !stats.canConvertToInt() || stats.intValue() <= 0)) {
             throw InvalidPatchException("statsSeconds must be a positive JSON integer")
         }
-        val current = jdbc.query("SELECT * FROM obs_infographics_settings WHERE id = 1 FOR UPDATE", mapper).single()
+        val current = effective(jdbc.query("SELECT * FROM obs_infographics_settings WHERE id = 1 FOR UPDATE", mapper).single())
         val next = ObsInfographicsSettings(body[fields[0]].intValue(), body[fields[1]].intValue(), body[fields[2]].intValue(), current.revision,
             stats?.intValue() ?: current.statsSeconds)
         if (next == current) return current

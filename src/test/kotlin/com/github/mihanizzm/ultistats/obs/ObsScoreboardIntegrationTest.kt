@@ -4,7 +4,10 @@ import org.springframework.context.annotation.Import
 import com.github.mihanizzm.ultistats.fixture.LegacyDomainHttpSecurity
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.github.mihanizzm.ultistats.model.EventEntity
 import com.github.mihanizzm.ultistats.model.Match
+import com.github.mihanizzm.ultistats.model.events.EventType
+import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
 import com.github.mihanizzm.ultistats.model.Team
 import com.github.mihanizzm.ultistats.service.MatchService
 import com.github.mihanizzm.ultistats.service.TeamService
@@ -35,6 +38,8 @@ class ObsScoreboardIntegrationTest {
     @Autowired lateinit var jdbc: JdbcTemplate
     @Autowired lateinit var teams: TeamService
     @Autowired lateinit var matches: MatchService
+    @Autowired lateinit var scoreboard: ObsScoreboardService
+    @Autowired lateinit var events: SpringDataEventRepository
     @Autowired lateinit var transaction: TransactionTemplate
     lateinit var first: UUID
     lateinit var second: UUID
@@ -70,6 +75,70 @@ class ObsScoreboardIntegrationTest {
             .andExpect(jsonPath("$.endedAt").value("2026-01-01T01:03:12Z"))
             .andExpect(jsonPath("$.teams[0].score").value(7))
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM obs_scoreboard_profiles WHERE match_id = ?", Int::class.java, match)).isZero()
+    }
+
+    @Test fun `protected goal motion uses the active scoring actor and canonical total`() {
+        val started = Instant.parse("2026-01-01T00:00:00Z")
+        matches.startMatch(match, started)
+        val participants = matches.getOrThrow(match).participantsByTeam
+        val firstActor = participants.getValue(first).first().participantId
+        val secondActor = participants.getValue(first).last().participantId
+        val slot = UUID.randomUUID()
+        val point = UUID.randomUUID()
+        jdbc.update("INSERT INTO match_point_lineups(match_id, point_id, revision) VALUES (?, ?, 1)", match, point)
+        jdbc.update(
+            """INSERT INTO match_point_lineup_entries(match_id, point_id, team_id, position, slot_id, slot_number)
+                VALUES (?, ?, ?, 0, ?, 1)""",
+            match, point, second, slot,
+        )
+
+        fun goalMotion() = json.valueToTree<com.fasterxml.jackson.databind.JsonNode>(scoreboard.exactSnapshot(match)).path("goalMotion")
+        fun expectedGoal(id: UUID, teamId: UUID, sequence: Int) =
+            json.readTree("""{"id":"$id","teamId":"$teamId","sequenceNumber":$sequence}""")
+
+        val initial = goalMotion()
+        assertThat(initial.path("lastSequenceNumber").asInt(-1)).isZero()
+        assertThat(initial.path("latestGoals").size()).isZero()
+        assertThat(initial.path("revision").asLong(-1)).isZero()
+
+        val goal = UUID.randomUUID()
+        val callahan = UUID.randomUUID()
+        val teamOnly = UUID.randomUUID()
+        transaction.executeWithoutResult {
+            events.saveAll(listOf(
+                EventEntity(goal, match, 2, EventType.GOAL, started.plusSeconds(2),
+                    fromParticipantId = firstActor, toParticipantId = secondActor),
+                EventEntity(callahan, match, 4, EventType.CALLAHAN, started.plusSeconds(4),
+                    fromParticipantId = firstActor, toSlotId = slot),
+            ))
+            matches.recalculateScore(match)
+            jdbc.update("UPDATE matches SET event_log_revision = 4 WHERE id = ?", match)
+        }
+
+        val goals = goalMotion()
+        assertThat(goals.path("revision").asLong()).isEqualTo(4L)
+        assertThat(goals.path("lastSequenceNumber").asInt()).isEqualTo(4)
+        assertThat(goals.path("latestGoals").toList())
+            .containsExactly(expectedGoal(goal, first, 2), expectedGoal(callahan, second, 4))
+        assertThat(scoreboard.exactSnapshot(match).scoreboard.teams.map { it.score }).containsExactly(1, 1)
+        mvc.perform(get(url())).andExpect(jsonPath("$.goalMotion").doesNotExist())
+
+        transaction.executeWithoutResult {
+            events.save(EventEntity(teamOnly, match, 5, EventType.POINT_RESULT, started.plusSeconds(5), teamId = first))
+            matches.recalculateScore(match)
+            jdbc.update("UPDATE matches SET event_log_revision = 5 WHERE id = ?", match)
+        }
+        assertThat(goalMotion().path("latestGoals").toList()).containsExactly(expectedGoal(callahan, second, 4))
+        assertThat(scoreboard.exactSnapshot(match).scoreboard.teams.map { it.score }).containsExactly(2, 1)
+
+        transaction.executeWithoutResult {
+            jdbc.update("UPDATE events SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", callahan)
+            jdbc.update("UPDATE matches SET event_log_revision = 6, last_event_log_invalidation_revision = 6 WHERE id = ?", match)
+            matches.recalculateScore(match)
+        }
+        assertThat(goalMotion().path("lastInvalidationRevision").asLong()).isEqualTo(6L)
+        assertThat(goalMotion().path("latestGoals").size()).isZero()
+        assertThat(scoreboard.exactSnapshot(match).scoreboard.teams.map { it.score }).containsExactly(2, 0)
     }
 
     @Test fun `profile replacement persists independently and resets without touching games or other profiles`() {
