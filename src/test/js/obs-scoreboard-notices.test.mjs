@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { createScoreboardBar, createScoreboardTiming, renderScoreboard, scoreboardNotices } from '../../main/resources/static/obs/scoreboard-renderer.mjs';
-import { ClockAnchor, defaultProfile } from '../../main/resources/static/obs/scoreboard-model.mjs';
+import { createScoreboardBar, createScoreboardScore, createScoreboardTiming, renderScoreboard, scoreboardNotices } from '../../main/resources/static/obs/scoreboard-renderer.mjs';
+import { ClockAnchor, defaultProfile, goalMotionTeams, readGoalMotion } from '../../main/resources/static/obs/scoreboard-model.mjs';
 
 class Element {
   constructor() { this.children = []; this.dataset = {}; this.style = { setProperty() {} }; }
@@ -88,7 +88,7 @@ test('protected accept refreshes pause/status-only corrections, fresh/reconnect 
   vm.runInNewContext(source, {
     document: { getElementById: id => ({ scoreboard: root, stage, status })[id] },
     ClockAnchor: class extends ClockAnchor { constructor() { super(() => mono); } },
-    createScoreboardBar, createScoreboardTiming, scoreboardNotices,
+    createScoreboardBar, createScoreboardScore, createScoreboardTiming, scoreboardNotices, goalMotionTeams, readGoalMotion,
     parseSource: () => ({}), watchProtectedSource: (_source, callback) => { accept = callback; return () => { stopped = true; }; },
     URL, location: { href: 'https://fixture.invalid/' }, innerWidth: 1000, innerHeight: 160,
     addEventListener: (name, fn) => { if (name === 'pagehide') hide = fn; }, removeEventListener: () => {},

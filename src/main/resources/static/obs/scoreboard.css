@@ -38,3 +38,32 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.scoreboard-score-motion {
+  display: inline-flex;
+  align-items: center;
+}
+
+.scoreboard-score-separator {
+  white-space: pre;
+}
+
+.scoreboard-score-slot {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.32em;
+  height: 1em;
+  overflow: hidden;
+}
+
+.scoreboard-score-outgoing {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+.scoreboard-score-outgoing::before {
+  content: attr(data-score);
+}

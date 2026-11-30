@@ -26,3 +26,33 @@ export function validateSnapshot(snapshot,matchId) {
   throw Error('Некорректные данные табло');
  return snapshot;
 }
+
+// Protected snapshots from older backends carry no journal cursor. Treat incompatible
+// optional metadata the same way so it cannot interrupt the authoritative score.
+export function readGoalMotion(snapshot) {
+ const motion = snapshot.goalMotion;
+ if (!motion) return null;
+ const { revision, lastInvalidationRevision, lastSequenceNumber, latestGoals } = motion;
+ const nonnegative = value => Number.isSafeInteger(value) && value >= 0;
+ if (![revision, lastInvalidationRevision, lastSequenceNumber].every(nonnegative) ||
+     lastInvalidationRevision > revision || !Array.isArray(latestGoals) || latestGoals.length > snapshot.teams.length) return null;
+ const teamIds = new Set(snapshot.teams.map(team => team.teamId));
+ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+ for (const goal of latestGoals) {
+  if (!goal || typeof goal.id !== 'string' || !uuid.test(goal.id) || !teamIds.delete(goal.teamId) ||
+      !nonnegative(goal.sequenceNumber) || goal.sequenceNumber === 0 || goal.sequenceNumber > lastSequenceNumber) return null;
+ }
+ return motion;
+}
+
+export function goalMotionTeams(previous, current, sequenceWatermark) {
+ const before = previous?.goalMotion, after = current.goalMotion;
+ if (!before || !after || after.revision <= before.revision ||
+     after.lastInvalidationRevision > before.revision || current.status === 'PLANNED') return new Set();
+
+ const previousScores = new Map(previous.teams.map(team => [team.teamId, team.score]));
+ const counts = new Map(current.teams.map(team => [team.teamId, team.score]));
+ const previousIds = new Set(before.latestGoals.map(goal => goal.id));
+ return new Set(after.latestGoals.filter(goal => goal.sequenceNumber > sequenceWatermark && !previousIds.has(goal.id) &&
+     counts.get(goal.teamId) === previousScores.get(goal.teamId) + 1).map(goal => goal.teamId));
+}
