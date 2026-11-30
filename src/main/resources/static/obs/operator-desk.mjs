@@ -2,7 +2,7 @@ import {RosterClock} from './infographics-model.mjs';
 import {watchStaffJson} from './staff-reader.mjs';
 
 const path = '/api/v1/obs/infographics/presentations';
-const labels = {LEADERS:'Лидеры матча', ROSTER:'Ростеры команд', POINT:'Состав на поинт', STATS:'Итоговая статистика'};
+const labels = {LEADERS:'Лидеры матча', ROSTER:'Ростеры команд', POINT:'Состав на розыгрыш', STATS:'Итоговая статистика'};
 
 export function activeGraphic(control, serverNow) {
   const receipt = control?.activePresentation;

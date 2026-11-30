@@ -180,11 +180,11 @@ function render() {
   for (const team of page.teams) {
     const side=node('section','','team-side'), strip=node('header','','team-strip'), grid=node('div','','team-grid');
     strip.append(node('h3',team.name),node('p',team.total ? `${team.first+1}–${team.first+team.roster.length} из ${team.total}` : 'Нет игроков'));
-    grid.setAttribute('aria-label',`${page.phase.kind === 'LINEUP' ? 'Состав поинта' : 'Ростер'} · ${team.name}`);
+    grid.setAttribute('aria-label',`${page.phase.kind === 'LINEUP' ? 'Состав розыгрыша' : 'Ростер'} · ${team.name}`);
     for (const player of team.roster) grid.append(playerCard(player));
     side.append(strip,grid);pair.append(side);
   }
-  root.replaceChildren(node('h2',page.phase.kind === 'LINEUP' ? 'Состав поинта' : 'Ростер команд'),pair);root.hidden=false;
+  root.replaceChildren(node('h2',page.phase.kind === 'LINEUP' ? 'Состав розыгрыша' : 'Ростер команд'),pair);root.hidden=false;
 }
 function accept(value) {
   if (disposed) return;
