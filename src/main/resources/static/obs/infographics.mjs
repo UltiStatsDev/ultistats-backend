@@ -221,7 +221,9 @@ function render() {
     : infographicsPage(snapshot,now);
   if (disposed || !page) {clear();return;}
   const swipe = reducedMotion.matches ? null : page.swipe;
-  const next = Math.min(motion?.endsAt ?? Infinity,page.nextPageChangeAt ?? Infinity,swipe?.endsAt ?? Infinity);
+  const statsEnd = !statsOnly && page.phase.kind === 'POSTMATCH' && page.statsPresentation
+    ? Date.parse(page.statsPresentation.expiresAt) : Infinity;
+  const next = Math.min(motion?.endsAt ?? Infinity,page.nextPageChangeAt ?? Infinity,swipe?.endsAt ?? Infinity,statsEnd);
   if (Number.isFinite(next)) boundary = setTimeout(render,Math.max(1,next-now));
   renderPage(page,swipe,now);
   viewGeneration = motion?.generation;
@@ -229,23 +231,28 @@ function render() {
 }
 
 function renderPage(page,swipe,now) {
-  const key = page.generation
-    ? JSON.stringify([page.generation,page.category,page.page,page.teams.map(team=>team.leader?.photoUrl)])
-    : JSON.stringify([page.matchId,page.playerGeneration ?? page.presentationRevision,page.phase.kind,
-      page.statsPresentation?.generation,page.page,page.teams,swipe]);
+  const isPostmatch = page.phase.kind === 'POSTMATCH';
+  const key = isPostmatch
+    ? JSON.stringify([page.matchId,page.phase.kind,statsOnly ? null : page.statsPresentation?.generation,
+      page.teams.map(team=>team.name),page.postmatch])
+    : page.generation
+      ? JSON.stringify([page.generation,page.category,page.page,page.teams.map(team=>team.leader?.photoUrl)])
+      : JSON.stringify([page.matchId,page.playerGeneration ?? page.presentationRevision,page.phase.kind,page.page,page.teams,swipe]);
   if (key===viewKey) return;
   viewKey=key;
   const visiblePlayers = page.generation ? page.teams.map(team => team.leader)
-    : page.phase.kind === 'POSTMATCH' ? [] : page.teams.flatMap(team => team.roster);
+    : isPostmatch ? [] : page.teams.flatMap(team => team.roster);
   const outgoingPlayers = swipe?.outgoing.filter(Boolean).flat() ?? [];
   visiblePhotos = new Set([...visiblePlayers,...outgoingPlayers].map(player => player?.photoUrl).filter(Boolean));
   trimInactivePhotos();
   if (page.generation) {playerView=undefined;renderLeaders(page);return;}
   delete root.dataset.category;
   root.dataset.graphicKind = page.phase.kind.toLowerCase();
-  if (page.phase.kind === 'POSTMATCH') {
+  if (isPostmatch) {
     playerView=undefined;
-    root.replaceChildren(renderPostmatch(node,page.teams,page.postmatch));
+    const start = !statsOnly && page.statsPresentation ? Date.parse(page.statsPresentation.startedAt) : null;
+    const elapsed = start === null ? undefined : () => reducedMotion.matches ? Infinity : clock.current()-start;
+    root.replaceChildren(renderPostmatch(node,page.teams,page.postmatch,elapsed));
     root.hidden = false;
     return;
   }
