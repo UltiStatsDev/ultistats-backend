@@ -131,10 +131,11 @@
             <label><input type="checkbox" name="category" value="CALLAHAN"> Кэллахан</label>
           </div></fieldset>
           <div class="inline">
-            <label>Плашек одновременно <input id="maxRows" type="number" min="1" max="20" required></label>
+            <label>Лимит событий <input id="maxRows" type="number" min="1" max="20" required aria-describedby="log-row-limit-help"></label>
             <label>Показ, с <input id="ttlSeconds" type="number" min="1" max="60" required></label>
             <label>Положение <select id="corner"><option value="TOP_RIGHT">Справа сверху</option><option value="TOP_LEFT">Слева сверху</option><option value="BOTTOM_RIGHT">Справа снизу</option><option value="BOTTOM_LEFT">Слева снизу</option></select></label>
           </div>
+          <small id="log-row-limit-help">В эфире видно до пяти строк журнала. Исходное событие и его отмена могут занимать отдельные строки.</small>
         </fieldset>
         <button id="save" type="submit" disabled>Сохранить журнал событий</button>
         <p id="save-status" role="status"></p>
