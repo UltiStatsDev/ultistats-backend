@@ -60,6 +60,7 @@ data class ObsInfographicsSnapshot(
     @field:Schema(description = "Suppressed base phase of this binding", allowableValues = ["ROSTER", "LINEUP"], nullable = true)
     val suppressedPhase: String? = null,
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    @field:Schema(description = "Outgoing panel lifecycle, with an explicit kind for postmatch")
     val rosterExit: ObsRosterExit? = null,
 )
 @JsonInclude(JsonInclude.Include.ALWAYS)

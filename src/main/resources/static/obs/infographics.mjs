@@ -1,5 +1,5 @@
 import {parseSource,watchProtectedSource} from './protected-source-client.mjs';
-import {validateInfographics,infographicsPage,rosterMotion,RosterClock} from './infographics-model.mjs';
+import {validateInfographics,infographicsPage,infographicMotion,RosterClock} from './infographics-model.mjs';
 import {renderPostmatch} from './infographics-postmatch.mjs';
 const root = document.getElementById('infographics'), status = document.getElementById('status');
 const clock=new RosterClock();
@@ -104,6 +104,8 @@ function clearMotion() {
   animation = motionKey = undefined;
   delete root.dataset.rosterMotion;
   delete root.dataset.rosterGeneration;
+  delete root.dataset.statsMotion;
+  delete root.dataset.statsGeneration;
 }
 
 function applyMotion(motion, now) {
@@ -113,8 +115,13 @@ function applyMotion(motion, now) {
   const current = motion.phase === 'exiting' ? getComputedStyle(root).transform : null;
   clearMotion();
   motionKey = key;
-  root.dataset.rosterMotion = motion.phase;
-  root.dataset.rosterGeneration = motion.generation;
+  if (motion.kind === 'STATS') {
+    root.dataset.statsMotion = motion.phase;
+    root.dataset.statsGeneration = motion.generation;
+  } else {
+    root.dataset.rosterMotion = motion.phase;
+    root.dataset.rosterGeneration = motion.generation;
+  }
   if (reducedMotion.matches || motion.phase === 'reading') return;
   const exiting = motion.phase === 'exiting';
   const transforms = exiting ? [current === 'none' ? 'translateY(0)' : current, offstage] : [offstage, 'translateY(0)'];
@@ -207,7 +214,7 @@ function renderLeaders(page) {
 }
 function render() {
   clearTimeout(boundary);
-  const now = clock.current(), motion = !statsOnly && rosterMotion(snapshot,now);
+  const now = clock.current(), motion = !statsOnly && infographicMotion(snapshot,now);
   if (motion?.phase === 'pending' || motion?.phase === 'exiting') {
     boundary = setTimeout(render,Math.max(1,motion.endsAt-now));
     if (motion.phase === 'exiting' && motion.generation === viewGeneration && !reducedMotion.matches) {
@@ -250,7 +257,8 @@ function renderPage(page,swipe,now) {
   root.dataset.graphicKind = page.phase.kind.toLowerCase();
   if (isPostmatch) {
     playerView=undefined;
-    const start = !statsOnly && page.statsPresentation ? Date.parse(page.statsPresentation.startedAt) : null;
+    const stats = page.statsPresentation;
+    const start = !statsOnly && stats ? Date.parse(stats.enterStartedAt ?? stats.startedAt) : null;
     const elapsed = start === null ? undefined : () => reducedMotion.matches ? Infinity : clock.current()-start;
     root.replaceChildren(renderPostmatch(node,page.teams,page.postmatch,elapsed));
     root.hidden = false;
@@ -347,7 +355,7 @@ async function start() {
       if (message) reset();
     },{
       transport:preview?.transport, validate:validateInfographics,
-      pollMs:()=>!statsOnly && rosterMotion(snapshot,clock.current()) ? 175 : 1000,
+      pollMs:()=>!statsOnly && infographicMotion(snapshot,clock.current()) ? 175 : 1000,
       retryMessage:'Инфографика: переподключение…',
     });
   } catch {if (!disposed) {clear();status.textContent='Источник недоступен';}}
