@@ -99,6 +99,63 @@
     </form>
   </section>
 
+  <section class="panel broadcast-palette" aria-labelledby="palette-heading">
+    <h2 id="palette-heading">Палитра трансляции</h2>
+    <form id="obs-palette">
+      <p id="palette-mode" role="status">Загрузка сохранённой палитры…</p>
+      <fieldset disabled>
+        <div class="inline palette-toolbar">
+          <label>Пресет
+            <select name="preset">
+              <option value="custom">Свои цвета</option>
+              <option value="dark">Тёмная</option>
+              <option value="light">Светлая</option>
+              <option value="pine">Ель и шишка</option>
+            </select>
+          </label>
+          <label><input type="checkbox" name="active"> Включить общую палитру</label>
+        </div>
+        <div class="palette-roles">
+          <div class="palette-role">
+            <label for="palette-background">Фон</label>
+            <input name="backgroundPicker" type="color" aria-label="Выбрать цвет · фон">
+            <input id="palette-background" name="background" type="text" pattern="#[0-9A-Fa-f]{6}" placeholder="#RRGGBB" autocomplete="off" spellcheck="false" required>
+          </div>
+          <div class="palette-role">
+            <label for="palette-text">Основной текст</label>
+            <input name="textPicker" type="color" aria-label="Выбрать цвет · основной текст">
+            <input id="palette-text" name="text" type="text" pattern="#[0-9A-Fa-f]{6}" placeholder="#RRGGBB" autocomplete="off" spellcheck="false" required>
+          </div>
+          <div class="palette-role">
+            <label for="palette-caption">Подписи инфографики</label>
+            <input name="captionPicker" type="color" aria-label="Выбрать цвет · подписи инфографики">
+            <input id="palette-caption" name="caption" type="text" pattern="#[0-9A-Fa-f]{6}" placeholder="#RRGGBB" autocomplete="off" spellcheck="false" required>
+          </div>
+          <div class="palette-role">
+            <label for="palette-firstTeamAccent">Акцент первой команды</label>
+            <input name="firstTeamAccentPicker" type="color" aria-label="Выбрать цвет · акцент первой команды">
+            <input id="palette-firstTeamAccent" name="firstTeamAccent" type="text" pattern="#[0-9A-Fa-f]{6}" placeholder="#RRGGBB" autocomplete="off" spellcheck="false" required>
+          </div>
+          <div class="palette-role">
+            <label for="palette-secondTeamAccent">Акцент второй команды</label>
+            <input name="secondTeamAccentPicker" type="color" aria-label="Выбрать цвет · акцент второй команды">
+            <input id="palette-secondTeamAccent" name="secondTeamAccent" type="text" pattern="#[0-9A-Fa-f]{6}" placeholder="#RRGGBB" autocomplete="off" spellcheck="false" required>
+          </div>
+        </div>
+        <p id="palette-contrast" role="status"></p>
+        <button class="primary" type="submit">Сохранить палитру</button>
+      </fieldset>
+      <p id="palette-status" role="status"></p>
+      <figure id="palette-preview" hidden>
+        <figcaption>Предпросмотр цветов · пример матча</figcaption>
+        <div class="palette-preview-score">
+          <span>Кедр</span><strong>12 : 10</strong><span>Вектор</span>
+        </div>
+        <p>Матч завершён</p>
+      </figure>
+    </form>
+  </section>
+
   <details class="panel fold" id="active-links">
     <summary>Приватные ссылки OBS</summary>
     <div class="fold-content">

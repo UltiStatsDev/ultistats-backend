@@ -892,6 +892,24 @@
       "source": "src/main/kotlin/com/github/mihanizzm/ultistats/obs/ObsInfographicsSettingsController.kt",
       "line": 32,
       "secureOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/obs/palette",
+      "policy": "OBS_ADMIN",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/obs/ObsSharedPaletteController.kt",
+      "line": 20,
+      "secureOnly": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/obs/palette",
+      "policy": "OBS_ADMIN",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/obs/ObsSharedPaletteController.kt",
+      "line": 24,
+      "secureOnly": true
     }
   ],
   "static": [
@@ -987,6 +1005,10 @@
     },
     {
       "path": "/obs/operator-desk.mjs",
+      "policy": "OBS_ADMIN"
+    },
+    {
+      "path": "/obs/palette-admin.mjs",
       "policy": "OBS_ADMIN"
     },
     {

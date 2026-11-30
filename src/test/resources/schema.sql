@@ -5,6 +5,7 @@ DROP TABLE IF EXISTS obs_infographics_presentations;
 DROP TABLE IF EXISTS obs_infographics_presentation_bindings;
 DROP TABLE IF EXISTS obs_infographics_settings_history;
 DROP TABLE IF EXISTS obs_infographics_settings;
+DROP TABLE IF EXISTS obs_shared_palette;
 DROP TABLE IF EXISTS obs_source_key_material;
 DROP TABLE IF EXISTS obs_source_keys;
 DROP TABLE IF EXISTS match_announcements;
@@ -245,6 +246,17 @@ CREATE TABLE obs_source_key_material (
     fingerprint VARCHAR(64) CHECK (CHAR_LENGTH(fingerprint) = 64)
 );
 INSERT INTO obs_source_key_material (singleton) VALUES (1);
+CREATE TABLE obs_shared_palette (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    active BOOLEAN NOT NULL,
+    background VARCHAR(7) NOT NULL CHECK (REGEXP_LIKE(background, '^#[0-9A-F]{6}$')),
+    main_text VARCHAR(7) NOT NULL CHECK (REGEXP_LIKE(main_text, '^#[0-9A-F]{6}$')),
+    caption VARCHAR(7) NOT NULL CHECK (REGEXP_LIKE(caption, '^#[0-9A-F]{6}$')),
+    first_team_accent VARCHAR(7) NOT NULL CHECK (REGEXP_LIKE(first_team_accent, '^#[0-9A-F]{6}$')),
+    second_team_accent VARCHAR(7) NOT NULL CHECK (REGEXP_LIKE(second_team_accent, '^#[0-9A-F]{6}$'))
+);
+INSERT INTO obs_shared_palette VALUES (1, FALSE, '#1B3028', '#FCF8EA', '#D1DBCB', '#A3CA84', '#E3A97A');
+
 CREATE TABLE obs_infographics_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     revision BIGINT NOT NULL CHECK (revision >= 0),
