@@ -57,6 +57,8 @@ data class ObsInfographicsSnapshot(
     @get:JsonInclude(JsonInclude.Include.ALWAYS)
     @field:Schema(description = "Suppressed base phase of this binding", allowableValues = ["ROSTER", "LINEUP"], nullable = true)
     val suppressedPhase: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val rosterExit: ObsRosterExit? = null,
 )
 @JsonInclude(JsonInclude.Include.ALWAYS)
 data class ObsAutoInfographicsSnapshot(val snapshot: ObsInfographicsSnapshot?)
@@ -94,7 +96,8 @@ class ObsInfographicsService(
         val revision = obsInfographicsDigest(input)
         val presentation = presentations.effective(base, isAuto, now)
         return ObsInfographicsSnapshot(matchId, now, revision, base.match.status, base.phase, base.teams, base.settings,
-            presentation?.leaders, postmatch, presentation?.stats, presentation?.players, presentation?.suppressedPhase)
+            presentation?.leaders, postmatch, presentation?.stats, presentation?.players, presentation?.suppressedPhase,
+            presentation?.rosterExit)
     }
 }
 

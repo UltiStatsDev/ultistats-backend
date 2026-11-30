@@ -1,9 +1,13 @@
 import {parseSource,watchProtectedSource} from './protected-source-client.mjs';
-import {validateInfographics,infographicsPage,RosterClock} from './infographics-model.mjs';
+import {validateInfographics,infographicsPage,rosterMotion,RosterClock} from './infographics-model.mjs';
 import {renderPostmatch} from './infographics-postmatch.mjs';
 const root = document.getElementById('infographics'), status = document.getElementById('status');
 const clock=new RosterClock();
 let statsOnly=false, snapshot=null, disposed=false, viewKey='', stop=()=>{};
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const offstage = 'translateY(calc(100% + 5vh + 30px))';
+const easing = 'cubic-bezier(0.22, 0.75, 0.25, 1)';
+let viewGeneration, motionKey, animation, boundary;
 const photos = new Map();
 const photoTypes = new Set(['image/jpeg','image/png','image/webp']);
 const maxPhotoBytes = 10 * 1024 * 1024;
@@ -35,7 +39,7 @@ function trimInactivePhotos() {
 }
 
 function keepPhotos(value) {
-  const urls = new Set();
+  const urls = new Set(root.dataset.rosterMotion === 'exiting' ? visiblePhotos : []);
   if (!statsOnly && value) {
     for (const team of value.teams) for (const player of team.roster) urls.add(player.photoUrl);
   }
@@ -95,13 +99,41 @@ function photoFor(source) {
 function node(tag,text='',className='') {
   const element=document.createElement(tag);element.textContent=text;element.className=className;return element;
 }
+function clearMotion() {
+  animation?.cancel();
+  animation = motionKey = undefined;
+  delete root.dataset.rosterMotion;
+  delete root.dataset.rosterGeneration;
+}
+
+function applyMotion(motion, now) {
+  if (!motion) {clearMotion();return;}
+  const key = `${motion.generation}:${motion.phase}:${reducedMotion.matches}`;
+  if (key === motionKey) return;
+  const current = motion.phase === 'exiting' ? getComputedStyle(root).transform : null;
+  clearMotion();
+  motionKey = key;
+  root.dataset.rosterMotion = motion.phase;
+  root.dataset.rosterGeneration = motion.generation;
+  if (reducedMotion.matches || motion.phase === 'reading') return;
+  const exiting = motion.phase === 'exiting';
+  const transforms = exiting ? [current === 'none' ? 'translateY(0)' : current, offstage] : [offstage, 'translateY(0)'];
+  animation = root.animate(transforms.map(transform => ({transform})), {
+    duration:motion.endsAt - (exiting ? now : motion.startsAt), easing, fill:'both',
+  });
+  // Resolve the pending play against the document timeline, including on late attachment.
+  animation.startTime = document.timeline.currentTime - (exiting ? 0 : now-motion.startsAt);
+}
+
 function clear() {
+  clearMotion();
+  viewGeneration = undefined;
   if (!viewKey) return;
   root.hidden=true;root.replaceChildren();viewKey='';
   visiblePhotos.clear();
   trimInactivePhotos();
 }
-function reset() {snapshot=null;keepPhotos(null);clear();}
+function reset() {clearTimeout(boundary);snapshot=null;clear();keepPhotos(null);}
 function playerCard(player) {
   const initials = player.temporary ? '?' : player.name.split(/\s+/).filter(Boolean).map(n=>n[0]).slice(0,2).join('');
   const card = node('article','','person'), photo = node('div','','photo');
@@ -113,7 +145,7 @@ function playerCard(player) {
   if (player.photoUrl) {
     const entry = photoFor(player.photoUrl);
     void entry.ready.then(url => {
-      if (!url || entry.url !== url || !photo.isConnected) return;
+      if (!url || entry.url !== url || !photo.isConnected || root.dataset.rosterMotion === 'exiting') return;
       const image = document.createElement('img');
       image.alt = '';
       image.src = url;
@@ -155,10 +187,24 @@ function renderLeaders(page) {
   root.hidden = false;
 }
 function render() {
+  clearTimeout(boundary);
+  const now = clock.current(), motion = !statsOnly && rosterMotion(snapshot,now);
+  if (motion) boundary = setTimeout(render, Math.max(1,motion.endsAt-now));
+  if (motion?.phase === 'exiting') {
+    if (motion.generation !== viewGeneration || reducedMotion.matches) clear();
+    else applyMotion(motion,now);
+    return;
+  }
   const page=statsOnly
     ? snapshot?.postmatch && {...snapshot,phase:{kind:'POSTMATCH'}}
-    : infographicsPage(snapshot,clock.current());
+    : infographicsPage(snapshot,now);
   if (disposed || !page) {clear();return;}
+  renderPage(page);
+  viewGeneration = motion?.generation;
+  applyMotion(motion,now);
+}
+
+function renderPage(page) {
   const key = page.generation
     ? JSON.stringify([page.generation,page.category,page.page,page.teams.map(team=>team.leader?.photoUrl)])
     : JSON.stringify([page.matchId,page.presentationRevision,page.phase.kind,page.statsPresentation?.generation,page.playerGeneration,page.page,page.teams]);
@@ -189,12 +235,15 @@ function render() {
 function accept(value) {
   if (disposed) return;
   if (!clock.accept(value)) return;
-  if (snapshot?.matchId !== value?.matchId) keepPhotos(null);
-  keepPhotos(value);
+  if (snapshot?.matchId !== value?.matchId) {clear();keepPhotos(null);}
   snapshot=value;render();
+  keepPhotos(value);
 }
 const tick=setInterval(render,100);
-addEventListener('pagehide',()=>{disposed=true;stop();clearInterval(tick);reset();},{once:true});
+reducedMotion.addEventListener('change', render);
+addEventListener('pagehide',()=>{
+  disposed=true;stop();clearInterval(tick);reducedMotion.removeEventListener('change',render);reset();
+},{once:true});
 async function start() {
   try {
     const url=new URL(location.href);
@@ -207,7 +256,11 @@ async function start() {
       status.textContent=message || (statsOnly && !snapshot?.postmatch ? 'Итоги появятся после завершения матча' : '');
       // A lost response cannot keep a roster visible after an unseen PULL or match switch.
       if (message) reset();
-    },{transport:preview?.transport,validate:validateInfographics,retryMessage:'Инфографика: переподключение…'});
+    },{
+      transport:preview?.transport, validate:validateInfographics,
+      pollMs:()=>!statsOnly && rosterMotion(snapshot,clock.current()) ? 175 : 1000,
+      retryMessage:'Инфографика: переподключение…',
+    });
   } catch {if (!disposed) {clear();status.textContent='Источник недоступен';}}
 }
 void start();
