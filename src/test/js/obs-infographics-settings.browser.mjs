@@ -49,7 +49,7 @@ if(context.state==='PASSWORD_CHANGE_REQUIRED') context=(await call('/api/v1/auth
 capture(context);
 
 const path='/api/v1/obs/infographics/settings';
-const defaults={rosterPageSeconds:5,pointPageSeconds:5,leaderPageSeconds:5,revision:0};
+const defaults={rosterPageSeconds:8,pointPageSeconds:8,leaderPageSeconds:8,statsSeconds:15,revision:0};
 assert.deepEqual((await call(path)).data,defaults);
 await call(path,{staff:false,expected:401});
 await call(path,{method:'PUT',body:defaults,csrf:false,expected:403});
@@ -124,7 +124,8 @@ const api=(await call('/v3/api-docs')).data;
 assert.deepEqual(api.paths[path].put.security,[{staffSession:[]}]);
 const schema=api.components.schemas.ObsInfographicsSettingsRequest;
 assert.deepEqual([...schema.required].sort(),['leaderPageSeconds','pointPageSeconds','rosterPageSeconds']);
-for(const field of schema.required) {assert.equal(schema.properties[field].type,'integer');assert.equal(schema.properties[field].minimum,2);assert.equal(schema.properties[field].maximum,15);}
+for(const field of schema.required) {assert.equal(schema.properties[field].type,'integer');assert.equal(schema.properties[field].minimum,2);assert.equal(schema.properties[field].maximum,15);assert.equal(Number(schema.properties[field].default),8);}
+assert.equal(Number(schema.properties.statsSeconds.default),15);
 writeFileSync(`${evidence}/openapi.json`,JSON.stringify(api));
 const assets=[];
 for(const name of ['obs-admin.html','obs/admin.mjs','obs/infographics-settings-admin.mjs','obs/infographics-model.mjs','auth/staff-session.mjs']) {
