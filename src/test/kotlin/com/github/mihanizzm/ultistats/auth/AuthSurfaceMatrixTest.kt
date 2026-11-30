@@ -147,6 +147,21 @@ class AuthSurfaceMatrixTest {
                     assertEquals(emptyList(), result.response.getHeaders("Set-Cookie").toList(), "Stale owner materialized CSRF cookie")
                 }
             }
+            val palette = "/api/v1/obs/palette"
+            assertEquals(403, perform("GET", palette, organizer).response.status)
+            assertEquals(403, perform("PUT", palette, organizer).response.status)
+            for (method in listOf("GET", "PUT")) {
+                val denied = mvc.perform(request(org.springframework.http.HttpMethod.valueOf(method), palette)
+                    .requestAttr("testSecure", true)
+                    .cookie(Cookie("__Host-ULTISTATS_SESSION", organizer.credential))
+                    .header("X-UltiStats-Installation-Id", organizer.context.installationId)
+                    .header("X-UltiStats-Account-Id", organizer.context.account!!.id)
+                    .header("X-UltiStats-Session-Id", if (method == "GET") UUID.randomUUID() else organizer.context.sessionId))
+                    .andReturn().response
+                assertEquals(403, denied.status)
+                assertEquals(if (method == "GET") "AUTH_IDENTITY_MISMATCH" else "CSRF_INVALID",
+                    mapper.readTree(denied.contentAsString)["code"].asText())
+            }
             val matches = context.getBean(MatchService::class.java)
             Mockito.`when`(matches.get(id)).thenReturn(Match(id, emptyList(), endedAt = java.time.Instant.EPOCH))
             for (path in listOf("/api/v1/matches/$id/statistics", "/api/v1/matches/$id/statistics/export")) {

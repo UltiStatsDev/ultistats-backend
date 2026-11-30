@@ -1,6 +1,7 @@
 import {obsSession,bindObsPage,obsPageCurrent,assertObsPage} from '../auth/obs-session.mjs';
 import {mountScoreboardAdmin,bindScoreboardSession} from './scoreboard-admin.mjs';
 import {mountInfographicsSettings} from './infographics-settings-admin.mjs';
+import {mountObsPalette} from './palette-admin.mjs';
 import {mountOperatorDesk} from './operator-desk.mjs';
 import {mountActiveLinks} from './active-links-admin.mjs';
 import {readStaffJson,watchStaffJson} from './staff-reader.mjs';
@@ -14,7 +15,7 @@ const configPath='/api/v1/obs/config', previewPath='/api/v1/obs/previews/scorebo
 const configFields=['maxRows','ttlSeconds','corner','backgroundColor','textColor'];
 const lifetime=new AbortController(), accentDrafts=new Map();
 let config, match=null, binding, teamsKey, auto={}, photos, globalDirty=false, saving=false, disposed=false;
-let logPreviewReady=false, desk, links, resize, stopScoreboard, stopSettings, page=0, loadGeneration=0, stopConfig=()=>{}, stopMatch=()=>{};
+let logPreviewReady=false, desk, links, resize, stopScoreboard, stopSettings, stopPalette, page=0, loadGeneration=0, stopConfig=()=>{}, stopMatch=()=>{};
 
 function controls() {
  $('log-fields').disabled=disposed||!config||saving;
@@ -28,7 +29,7 @@ function controls() {
 function end(clearDraft=false) {
  if(disposed)return;
  disposed=true;stopConfig();stopMatch();lifetime.abort();photos?.abort();
- desk?.stop();links?.dispose();resize?.disconnect();stopScoreboard?.(clearDraft);stopSettings?.();obsSession.dispose();
+ desk?.stop();links?.dispose();resize?.disconnect();stopScoreboard?.(clearDraft);stopSettings?.();stopPalette?.();obsSession.dispose();
  if(clearDraft){accentDrafts.clear();$('teams').replaceChildren();}
  controls();$('preview').src='about:blank';
  $('links-matches').replaceChildren();
@@ -189,6 +190,7 @@ try {
  desk=mountOperatorDesk(obsSession,end);
  links=mountActiveLinks(obsSession,{onContext:watchMatch});
  stopSettings=mountInfographicsSettings(obsSession);
+ stopPalette=mountObsPalette(obsSession);
  const stage=$('preview-stage');
  resize=new ResizeObserver(([entry])=>stage.style.setProperty('--preview-scale',entry.contentRect.width/1920));
  resize.observe(stage);
