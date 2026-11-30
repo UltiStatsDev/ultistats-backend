@@ -28,22 +28,103 @@ h3{font-size:.85em;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:n
 .photo img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit}
 
 #infographics[data-graphic-kind=leaders] {
-  left:27.5%;right:27.5%;top:50%;bottom:auto;transform:translateY(-50%);height:min(90%,26em);min-height:0;
-  font-size:clamp(8px,1.4vw,24px);animation:leader-appear 240ms ease-out
+  /* Use the 1920 × 1080 composition as the scale for the source frame. */
+  --leader-unit: min(100vw / 1920, 100vh / 1080, 1px);
+  inset:50% auto auto 50%;
+  transform:translate(-50%,-50%);
+  width:calc(940 * var(--leader-unit));
+  height:calc(747 * var(--leader-unit));
+  min-height:0;
+  border-radius:calc(15 * var(--leader-unit));
+  text-align:center;
+  animation:leader-appear 240ms ease-out;
 }
-[data-graphic-kind=leaders] .team-pair {grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:1fr}
-[data-graphic-kind=leaders] .team-side + .team-side {border-left:1px solid #36425b}
-[data-graphic-kind=leaders] h3 {text-align:center;margin-bottom:.45em}
+[data-graphic-kind=leaders] h2 {
+  display:grid;
+  place-items:center;
+  height:calc(72 * var(--leader-unit));
+  padding:0;
+  font-size:calc(34 * var(--leader-unit));
+  font-weight:800;
+  line-height:1.15;
+}
+.leader-pair.team-pair {
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  grid-template-rows:1fr;
+  height:auto;
+}
+.leader-pair .team-side {
+  padding:calc(12 * var(--leader-unit)) calc(26 * var(--leader-unit));
+  border-top-width:calc(3 * var(--leader-unit));
+}
+.leader-pair .team-side + .team-side {border-left:1px solid #36425b}
+.leader-pair h3 {
+  margin:calc(4 * var(--leader-unit)) 0 calc(16 * var(--leader-unit));
+  font-size:calc(28 * var(--leader-unit));
+  font-weight:800;
+  line-height:1.15;
+}
+.leader-detail,.no-leader {height:calc(329 * var(--leader-unit))}
 .leader-detail {animation:leader-swap 260ms ease-out}
-.leader-detail .photo {height:clamp(24px,13vh,5em);width:auto;max-width:94%;margin:auto}
-.leader-detail .name {font-size:.8em;height:4lh;-webkit-line-clamp:4;margin:.35em 0}
-.leader-stat {display:flex;align-items:center;justify-content:space-between;gap:.4em;border-bottom:1px solid #36425b;margin:0;padding:.35em 0;font-size:.68em}
-.leader-stat span {overflow-wrap:anywhere}
-.leader-stat:last-child strong {color:#d4b8ff;font-size:1.5em;font-variant-numeric:tabular-nums}
-.no-leader {text-align:center;font-size:.75em;color:#a7b5ca}
+.leader-detail .photo {
+  width:calc(216 * var(--leader-unit));
+  height:calc(216 * var(--leader-unit));
+  max-height:none;
+  max-width:100%;
+  border-radius:calc(9 * var(--leader-unit));
+  margin:auto;
+  font-size:calc(52 * var(--leader-unit));
+}
+.leader-detail .number {
+  inset:auto calc(4 * var(--leader-unit)) calc(4 * var(--leader-unit)) auto;
+  font-size:calc(24 * var(--leader-unit));
+}
+.leader-detail .name {
+  max-width:calc(406 * var(--leader-unit));
+  margin:calc(8 * var(--leader-unit)) auto 0;
+  font-size:calc(30 * var(--leader-unit));
+  line-height:1.15;
+  -webkit-line-clamp:3;
+}
+.no-leader {
+  display:grid;
+  place-items:center;
+  margin:0;
+  font-size:calc(24 * var(--leader-unit));
+  color:#a7b5ca;
+}
+.leader-comparison {padding:calc(4 * var(--leader-unit)) calc(30 * var(--leader-unit)) 0}
+.leader-stat {
+  container-type:inline-size;
+  display:grid;
+  grid-template-columns:calc(178 * var(--leader-unit)) minmax(0,1fr) calc(178 * var(--leader-unit));
+  align-items:center;
+  height:calc(69 * var(--leader-unit));
+  margin:0;
+  border-top:1px solid #36425b;
+}
+.leader-stat span {font-size:calc(30 * var(--leader-unit));line-height:1.12}
+.leader-stat small {
+  display:block;
+  color:#a7b5ca;
+  font-size:calc(20 * var(--leader-unit));
+  font-weight:600;
+}
+.leader-stat strong {
+  font-size:min(calc(41 * var(--leader-unit)), calc(34cqi / var(--leader-value-length)));
+  line-height:1;
+  font-variant-numeric:tabular-nums;
+  letter-spacing:-.025em;
+  white-space:nowrap;
+}
 @keyframes leader-appear {from{opacity:0}to{opacity:1}}
 @keyframes leader-swap {from{opacity:0;transform:translateX(12px)}to{opacity:1;transform:translateX(0)}}
-@container (max-width:700px) {#infographics[data-graphic-kind=leaders] {left:5%;right:5%}}
+@container (max-width:700px) {
+  #infographics[data-graphic-kind=leaders] {
+    --leader-unit:min(100vw / 1080, 90vh / 747);
+    width:90%;
+  }
+}
 @media(prefers-reduced-motion:reduce) {#infographics[data-graphic-kind=leaders],.leader-detail {animation:none}}
 
 #infographics[data-roster-motion]{animation:none}

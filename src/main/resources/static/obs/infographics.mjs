@@ -157,33 +157,52 @@ function playerCard(player) {
   card.append(photo,name);
   return card;
 }
+function leaderValues(player, attack) {
+  if (!player) return ['—','—','—'];
+  const stats = player.components;
+  if (attack) {
+    const passes = stats.ordinaryPassAttempts == null ? '—'
+      : `${stats.ordinaryAccuratePasses} / ${stats.ordinaryPassAttempts}`;
+    return [passes,stats.assists,stats.ratedGoals];
+  }
+  return [stats.blocks + stats.blocksAsMarker + stats.blocksAsFieldPlayer,stats.interceptions,stats.callahans];
+}
+
 function renderLeaders(page) {
   const attack = page.category === 'attack';
-  const pair = node('div','','team-pair');
+  const pair = node('div','','team-pair leader-pair');
   for (const team of page.teams) {
     const side = node('section','','team-side');
     side.append(node('h3',team.name));
     const player = team.leader;
-    if (!player) {
-      side.append(node('p',team.state === 'UNAVAILABLE' ? 'Статистика недоступна' : 'Нет результативных действий','no-leader'));
-    } else {
-      const stats = player.components, detail = node('div','','leader-detail');
-      const rows = attack
-        ? [['Точные пасы без ассистов',stats.ordinaryAccuratePasses],['Ассисты',stats.assists],['Голы',stats.ratedGoals]]
-        : [['Блоки',stats.blocks+stats.blocksAsMarker+stats.blocksAsFieldPlayer],['Перехваты',stats.interceptions],['Кэллаханы',stats.callahans]];
+    if (player) {
+      const detail = node('div','','leader-detail');
       detail.append(playerCard(player));
-      for (const [label,value] of [...rows,['Итог',(player.ratingTenths/10).toFixed(1)]]) {
-        const row = node('p','','leader-stat');
-        row.append(node('span',label),node('strong',String(value)));
-        detail.append(row);
-      }
       side.append(detail);
+    } else {
+      side.append(node('p',team.state === 'UNAVAILABLE' ? 'Статистика недоступна' : 'Нет результативных действий','no-leader'));
     }
     pair.append(side);
   }
+  const labels = attack ? ['Пасы','Голевые пасы','Голы'] : ['Блоки','Перехваты','Кэллаханы'];
+  const [home,away] = page.teams.map(team => leaderValues(team.leader,attack));
+  const comparison = node('div','','leader-comparison');
+  const value = count => {
+    const text = String(count);
+    const cell = node('strong',text);
+    cell.style.setProperty('--leader-value-length',text.length);
+    return cell;
+  };
+  labels.forEach((label,index) => {
+    const row = node('p','','leader-stat');
+    const caption = node('span',label);
+    if (attack && index === 0) caption.append(' ',node('small','Точные / всего'));
+    row.append(value(home[index]),caption,value(away[index]));
+    comparison.append(row);
+  });
   root.dataset.graphicKind = 'leaders';
   root.dataset.category = page.category;
-  root.replaceChildren(node('h2',attack ? 'Лидеры атаки' : 'Лидеры защиты'),pair);
+  root.replaceChildren(node('h2',attack ? 'Лучшие в атаке' : 'Лучшие в защите'),pair,comparison);
   root.hidden = false;
 }
 function render() {
