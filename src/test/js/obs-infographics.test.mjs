@@ -247,3 +247,24 @@ test('a replacement is gated by the authoritative outgoing generation and ends o
   assert.equal(rosterMotion(checked,t+460).generation,id(501));
   assert.equal(infographicsPage(checked,t+460).page,0);
 });
+
+test('automatic handoff respects the exit and the confirmed lineup reading deadline after stale polls', () => {
+  const v = fixture();
+  const at = ms => Date.parse(started) + ms;
+  const iso = ms => new Date(at(ms)).toISOString();
+  v.serverNow = iso(700);
+  v.teams.forEach(team => team.places = team.roster);
+  v.phase = {kind:'LINEUP', scheduled:true, startedAt:iso(1400), lineupStartedAt:iso(1400),
+    pointId:id(50), lineupRevision:1, anchorKind:'CONFIRMED'};
+  v.rosterExit = {generation:id(501), startsAt:iso(700), endsAt:iso(1050)};
+  v.playerPresentation = {generation:id(502), kind:'POINT', origin:'AUTO', matchId:id(1), pageSeconds:5,
+    enterStartedAt:iso(1050), startedAt:iso(1400), expiresAt:iso(6400)};
+  const snapshot = validateInfographics(v,id(1));
+  assert.equal(infographicsPage(snapshot,at(1049)),null);
+  assert.equal(infographicsPage(snapshot,at(1050)).phase.kind,'LINEUP');
+  assert.equal(infographicsPage(snapshot,at(6399)).playerGeneration,id(502));
+  assert.equal(infographicsPage(snapshot,at(6400)),null);
+  assert.equal(infographicsPage(snapshot,at(6750)),null);
+  assert.equal(infographicsPage({...snapshot,playerPresentation:null},at(6750)),null);
+  assert.throws(() => validateInfographics({...v,playerPresentation:{...v.playerPresentation,expiresAt:iso(6399)}},id(1)));
+});

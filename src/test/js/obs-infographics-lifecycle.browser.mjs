@@ -70,9 +70,12 @@ try {
   const admin = await operator.newPage(), preview = await operator.newPage();
   const errors = [];
   for (const page of [exact,auto,accessible,admin,preview]) page.on('pageerror',error=>errors.push(error.message));
+  const received = (page,path) => page.waitForResponse(response=>new URL(response.url()).pathname===path && response.status()===200);
+  const source = '/api/v1/obs/sources/infographics/';
+  const previews = '/api/v1/obs/previews/infographics/';
+  const watches = [received(exact,source+match),received(auto,source+'auto'),received(accessible,source+match),received(preview,previews+match)];
   await Promise.all([exact.goto(urls.exact), auto.goto(urls.auto), accessible.goto(urls.exact),
-    admin.goto(origin+'/obs-admin.html'), preview.goto(`${origin}/obs-preview/infographics.html?matchId=${match}`)]);
-  await Promise.all([exact,auto,accessible,preview].map(page=>page.locator('#infographics .person').first().waitFor({timeout:8000})));
+    admin.goto(origin+'/obs-admin.html'), preview.goto(`${origin}/obs-preview/infographics.html?matchId=${match}`), ...watches]);
   await admin.selectOption('#links-mode','exact');
   await admin.fill('#links-match',match);
   await admin.click('#links-open');
@@ -123,8 +126,7 @@ try {
   results.push('Operator stops during entry, duplicate stop keeps the exit, and a reloaded source does not replay the interrupted panel.');
 
   await admin.selectOption('#links-mode','auto');
-  await preview.goto(`${origin}/obs-preview/infographics.html?mode=auto`);
-  await preview.locator('#infographics .person').first().waitFor({timeout:8000});
+  await Promise.all([received(preview,previews+'auto'),preview.goto(`${origin}/obs-preview/infographics.html?mode=auto`)]);
   const prior = await show(admin);
   await phase(auto,prior.generation,'reading');
   const replacement = await show(admin);
