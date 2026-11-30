@@ -2,13 +2,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { renderScoreboard } from '../../main/resources/static/obs/scoreboard-renderer.mjs';
+import { createScoreboardBar, createScoreboardTiming, renderScoreboard, scoreboardNotices } from '../../main/resources/static/obs/scoreboard-renderer.mjs';
 import { ClockAnchor, defaultProfile } from '../../main/resources/static/obs/scoreboard-model.mjs';
 
 class Element {
-  constructor() { this.children = []; this.dataset = {}; this.style = {}; }
-  append(...nodes) { this.children.push(...nodes); }
-  replaceChildren(...nodes) { this.children = nodes; }
+  constructor() { this.children = []; this.dataset = {}; this.style = { setProperty() {} }; }
+  append(...nodes) { for (const node of nodes) node.parent = this; this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+  get firstElementChild() { return this.children[0]; }
+  replaceWith(node) {
+    node.parent = this.parent;
+    this.parent.children[this.parent.children.indexOf(this)] = node;
+  }
+  getAnimations() { return []; }
+  get offsetWidth() { return 200; }
   setAttribute(name, value) { this[name] = value; }
   querySelectorAll(selector) {
     return this.children.flatMap(n => [...(n.className?.split(' ').includes(selector.slice(1)) ? [n] : []), ...n.querySelectorAll(selector)]);
@@ -80,10 +87,12 @@ test('protected accept refreshes pause/status-only corrections, fresh/reconnect 
     .replace(/^import .*;\n/gm, '');
   vm.runInNewContext(source, {
     document: { getElementById: id => ({ scoreboard: root, stage, status })[id] },
-    ClockAnchor: class extends ClockAnchor { constructor() { super(() => mono); } }, renderScoreboard,
+    ClockAnchor: class extends ClockAnchor { constructor() { super(() => mono); } },
+    createScoreboardBar, createScoreboardTiming, scoreboardNotices,
     parseSource: () => ({}), watchProtectedSource: (_source, callback) => { accept = callback; return () => { stopped = true; }; },
     URL, location: { href: 'https://fixture.invalid/' }, innerWidth: 1000, innerHeight: 160,
     addEventListener: (name, fn) => { if (name === 'pagehide') hide = fn; }, removeEventListener: () => {},
+    matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
     setInterval: fn => { tick = fn; return 1; }, clearInterval: () => {},
   });
   const timeout = sample(['TIMEOUT']);

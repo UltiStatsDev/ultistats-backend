@@ -1,17 +1,21 @@
 import { parseSource, watchProtectedSource } from './protected-source-client.mjs';
 import { ClockAnchor } from './scoreboard-model.mjs';
-import { renderScoreboard } from './scoreboard-renderer.mjs';
+import { createScoreboardBar, createScoreboardTiming, scoreboardNotices } from './scoreboard-renderer.mjs';
 import { dominantColor } from './colors.mjs';
 const root = document.getElementById('scoreboard'),
   stage = document.getElementById('stage'),
   status = document.getElementById('status');
 let draft = null, editorCurrent = () => false;
 const editor = location.pathname === '/obs-editor/scoreboard.html';
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const retryMessage = 'Табло: переподключение…';
 let snapshot = null,
   clock = new ClockAnchor(),
-  clockNode = null,
+  timing = null,
   generation = 0,
   disposed = false,
+  recovering = false,
+  barKey = null,
   viewKey = null,
   stop = () => {};
 const auto = {},
@@ -23,7 +27,9 @@ function reset() {
   draft = null;
   generation++;
   clock = new ClockAnchor();
-  clockNode = null;
+  timing?.cancel();
+  timing = null;
+  barKey = null;
   viewKey = null;
   for (const photo of photos.values()) {
     photo.controller.abort();
@@ -34,24 +40,29 @@ function reset() {
   root.replaceChildren();
   root.hidden = true;
 }
-function render() {
+function render({ rebuildBar = true, animate = true } = {}) {
   if (!snapshot || disposed) return;
-  // Only owned credentialless blob images enter this page.
-  clockNode = renderScoreboard(root, { ...snapshot, teams: snapshot.teams.map((t) => ({ ...t, photoUrl: null })) }, draft ?? snapshot.profile, auto);
-  clockNode.textContent = clock.label();
-  for (const team of snapshot.teams) {
-    const photo = photos.get(team.teamId);
-    if (!photo?.ready) continue;
-    const logo = [...root.querySelectorAll('.scoreboard-team')]
-      .find((n) => n.dataset.teamId === team.teamId)
-      ?.querySelector('.scoreboard-logo');
-    if (!logo) continue;
-    const img = document.createElement('img');
-    img.alt = '';
-    img.src = photo.url;
-    logo.querySelector('span').hidden = true;
-    logo.append(img);
+  const first = !timing;
+  timing ??= createScoreboardTiming();
+  if (rebuildBar) {
+    // Only owned credentialless blob images enter this page.
+    const bar = createScoreboardBar({ ...snapshot, teams: snapshot.teams.map((t) => ({ ...t, photoUrl: null })) }, draft ?? snapshot.profile, auto);
+    for (const plate of bar.children) {
+      const photo = photos.get(plate.dataset.teamId);
+      if (!photo?.ready) continue;
+      const logo = plate.querySelector('.scoreboard-logo');
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = photo.url;
+      logo.querySelector('span').hidden = true;
+      logo.append(img);
+    }
+    if (first) root.replaceChildren(bar, timing.node);
+    else root.firstElementChild.replaceWith(bar);
   }
+  root.hidden = false;
+  timing.clock.textContent = clock.label();
+  timing.update(scoreboardNotices(snapshot), animate && !first && !reducedMotion.matches);
 }
 async function loadPhoto(team, epoch) {
   const state = { source: team.photoUrl, controller: new AbortController(), url: null, ready: false };
@@ -99,9 +110,11 @@ function accept(value) {
   snapshot = value;
   if (!value) return;
   clock.accept(value);
-  const key = JSON.stringify([value.teams, value.profile, value.status, value.activePauses]);
-  if (key !== viewKey) {
-    viewKey = key;
+  const nextBar = JSON.stringify([value.teams, value.profile]);
+  const nextView = JSON.stringify([value.status, value.activePauses]);
+  const rebuildBar = nextBar !== barKey;
+  if (rebuildBar) {
+    barKey = nextBar;
     for (const team of value.teams) {
       const previous = photos.get(team.teamId);
       if (previous?.source === team.photoUrl) continue;
@@ -111,13 +124,20 @@ function accept(value) {
       delete auto[team.teamId];
       if (team.photoUrl) void loadPhoto(team, generation);
     }
-    render();
+  }
+  if (rebuildBar || nextView !== viewKey || recovering) {
+    viewKey = nextView;
+    render({ rebuildBar, animate: !recovering });
   }
 }
+function onMotionPreference() {
+  if (reducedMotion.matches) render({ rebuildBar: false, animate: false });
+}
 addEventListener('resize', scale);
+reducedMotion.addEventListener('change', onMotionPreference);
 scale();
 const tick = setInterval(() => {
-  if (clockNode && !disposed) clockNode.textContent = clock.label();
+  if (timing && !disposed) timing.clock.textContent = clock.label();
 }, 1000);
 addEventListener(
   'pagehide',
@@ -126,6 +146,7 @@ addEventListener(
     stop();
     clearInterval(tick);
     removeEventListener('resize', scale);
+    reducedMotion.removeEventListener('change', onMotionPreference);
     reset();
   },
   { once: true },
@@ -140,8 +161,9 @@ try {
   else {
   if (editor) editorCurrent = preview.transport.isCurrent;
   stop = watchProtectedSource(preview?.source ?? parseSource(url), accept, (message) => {
+    recovering = message === retryMessage;
     if (!disposed) {status.textContent = message; if (editor && editorCurrent()) parent.postMessage({type:'scoreboard-status',message:message || 'Синхронизировано'},location.origin);}
-  }, { transport: preview?.transport });
+  }, { transport: preview?.transport, retryMessage });
 }
 } catch {
   if (disposed) return;
