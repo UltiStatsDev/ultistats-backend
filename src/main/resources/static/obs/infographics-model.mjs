@@ -52,9 +52,11 @@ export function validateInfographics(value, matchId, origin = globalThis.locatio
   });
   validatePlayerPresentation(value, teams);
   const exit = value.rosterExit;
-  const nextEntry = stats?.enterStartedAt ?? value.playerPresentation?.enterStartedAt;
+  const nextEntry = stats?.enterStartedAt ?? value.playerPresentation?.enterStartedAt ??
+    leaderPresentation?.categoryCycles?.[0].enterStartedAt;
   if (exit != null && (!uuid.test(exit.generation) ||
-      (exit.kind != null && (exit.kind !== 'STATS' || !finished)) ||
+      (exit.kind != null && exit.kind !== 'LEADERS' && (exit.kind !== 'STATS' || !finished)) ||
+      (exit.kind === 'LEADERS' ? !categories.includes(exit.category) : exit.category != null) ||
       Date.parse(exit.endsAt) - Date.parse(exit.startsAt) !== rosterMotionMs ||
       Date.parse(exit.startsAt) > Date.parse(value.serverNow) ||
       (nextEntry != null && Date.parse(nextEntry) < Date.parse(exit.endsAt)))) invalid();
@@ -124,9 +126,30 @@ function validatePresentation(command, teams, origin) {
     }
   });
   const slots = categories.reduce((sum, category) => sum + slotCount(command.teams, category), 0);
-  if (!slots || Date.parse(expiresAt) - Date.parse(startedAt) !== slots * pageSeconds * 1000) invalid();
+  if (!slots) invalid();
+  if (command.categoryCycles == null) {
+    if (Date.parse(expiresAt) - Date.parse(startedAt) !== slots * pageSeconds * 1000) invalid();
+  } else {
+    validateLeaderCycles(command);
+  }
   const photos = players => players.map(player => ({...player,photoUrl:photoSource(player.photoUrl, origin)}));
   return {...command,teams:command.teams.map(team => ({...team,attack:photos(team.attack),defense:photos(team.defense)}))};
+}
+
+function validateLeaderCycles(command) {
+  const {categoryCycles:cycles, teams, startedAt, expiresAt, pageSeconds} = command;
+  const populated = categories.filter(category => slotCount(teams,category) > 0);
+  if (!Array.isArray(cycles) || cycles.length !== populated.length) invalid();
+  let read = Date.parse(startedAt);
+  cycles.forEach((cycle, index) => {
+    const category = populated[index];
+    const leave = read + slotCount(teams,category) * pageSeconds * 1000;
+    if (cycle?.category !== category || Date.parse(cycle.enterStartedAt) !== read - rosterMotionMs ||
+        Date.parse(cycle.startedAt) !== read || Date.parse(cycle.expiresAt) !== leave ||
+        Date.parse(cycle.exitEndsAt) !== leave + rosterMotionMs) invalid();
+    read = leave + 2 * rosterMotionMs;
+  });
+  if (Date.parse(expiresAt) !== read - 2 * rosterMotionMs) invalid();
 }
 
 const isOnAir = (command, now) =>
@@ -136,18 +159,28 @@ const isOnAir = (command, now) =>
 export function infographicMotion(snapshot, now) {
   const exit = snapshot?.rosterExit;
   if (exit && now < Date.parse(exit.endsAt)) {
-    return {phase:'exiting', kind:exit.kind, generation:exit.generation, startsAt:Date.parse(exit.startsAt), endsAt:Date.parse(exit.endsAt)};
+    return {phase:'exiting', kind:exit.kind, generation:exit.generation, category:exit.category,
+      startsAt:Date.parse(exit.startsAt), endsAt:Date.parse(exit.endsAt)};
+  }
+  const leaders = snapshot?.leaderPresentation;
+  if (leaders?.categoryCycles) {
+    const cycle = leaders.categoryCycles.find(cycle => now < Date.parse(cycle.exitEndsAt));
+    if (!cycle) return null;
+    return panelMotion(leaders.generation, 'LEADERS', cycle.category, cycle, now);
   }
   const command = snapshot?.statsPresentation ?? snapshot?.playerPresentation;
   if (command?.enterStartedAt == null) return null;
-  const {generation, kind} = command;
+  return panelMotion(command.generation, command.kind, undefined, command, now);
+}
+
+function panelMotion(generation, kind, category, command, now) {
   const enter = Date.parse(command.enterStartedAt);
   const reading = Date.parse(command.startedAt);
   const leave = Date.parse(command.expiresAt);
-  if (now < enter) return {phase:'pending', kind, generation, endsAt:enter};
-  if (now < reading && now < leave) return {phase:'entering', kind, generation, startsAt:enter, endsAt:reading};
-  if (now < leave) return {phase:'reading', kind, generation, endsAt:leave};
-  if (now < leave + rosterMotionMs) return {phase:'exiting', kind, generation, startsAt:leave, endsAt:leave+rosterMotionMs};
+  if (now < enter) return {phase:'pending', kind, generation, category, endsAt:enter};
+  if (now < reading && now < leave) return {phase:'entering', kind, generation, category, startsAt:enter, endsAt:reading};
+  if (now < leave) return {phase:'reading', kind, generation, category, endsAt:leave};
+  if (now < leave + rosterMotionMs) return {phase:'exiting', kind, generation, category, startsAt:leave, endsAt:leave+rosterMotionMs};
   return null;
 }
 
@@ -155,17 +188,18 @@ export function infographicsPage(snapshot, serverNow) {
   const motion = infographicMotion(snapshot, serverNow);
   if (motion?.phase === 'pending' || motion?.phase === 'exiting') return null;
   const command = snapshot?.leaderPresentation;
-  if (isOnAir(command, serverNow)) {
+  if (motion?.kind === 'LEADERS') {
+    const cycle = command.categoryCycles.find(cycle => cycle.category === motion.category);
+    const read = Date.parse(cycle.startedAt), interval = command.pageSeconds * 1000;
+    const page = Math.floor(Math.max(0,serverNow-read) / interval);
+    const next = read + (page+1)*interval;
+    return leaderPage(snapshot,command,motion.category,page,next < Date.parse(cycle.expiresAt) ? next : null);
+  }
+  if (!command?.categoryCycles && isOnAir(command, serverNow)) {
     let page = Math.floor((serverNow - Date.parse(command.startedAt)) / (command.pageSeconds * 1000));
     for (const category of categories) {
       const slots = slotCount(command.teams, category);
-      if (page < slots) {
-        const teams = command.teams.map((team, i) => ({
-          name: snapshot.teams[i].name, state: team.state,
-          leader: team[category][Math.min(page, team[category].length - 1)],
-        }));
-        return {...snapshot, generation:command.generation, category, page, teams};
-      }
+      if (page < slots) return leaderPage(snapshot,command,category,page);
       page -= slots;
     }
   }
@@ -182,6 +216,14 @@ export function infographicsPage(snapshot, serverNow) {
     return {...page,playerGeneration:players.generation};
   }
   return rosterPage(snapshot, serverNow);
+}
+
+function leaderPage(snapshot, command, category, page, nextPageChangeAt = null) {
+  const teams = command.teams.map((team, i) => ({
+    name: snapshot.teams[i].name, state: team.state,
+    leader: team[category][Math.min(page, team[category].length - 1)],
+  }));
+  return {...snapshot,generation:command.generation,category,page,nextPageChangeAt,teams};
 }
 
 // Stable phase epochs govern both polls and reconnects; each team holds its last page within a cycle.

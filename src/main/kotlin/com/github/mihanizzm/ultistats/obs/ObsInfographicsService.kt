@@ -117,6 +117,7 @@ internal data class ObsInfographicsBase(
     val automatic: ObsAutomaticPlayers,
     val canShowManualPoint: Boolean,
     val leaderPause: ObsScoreboardPause?,
+    val latestLeaderPauseId: UUID?,
 ) {
     fun withCurrentLeaderPhotos(leaderTeams: List<ObsTeamLeaders>): List<ObsTeamLeaders> {
         val roster = teams.associate { team -> team.teamId to team.roster.associateBy { it.participantId } }
@@ -210,8 +211,9 @@ class ObsInfographicsBaseService(
                 }
             })
         }
-        return ObsInfographicsBase(match, phase, projected, settings, automatic,
-            selected != null && point.status == PointStatus.NEXT, leaderPause(matchId, journal, teams.map { it.teamId }.toSet()))
+        val latestPause = journal.lastOrNull { it.eventType == EventType.TIMEOUT_START || it.eventType == EventType.HALFTIME_START }
+        return ObsInfographicsBase(match, phase, projected, settings, automatic, selected != null && point.status == PointStatus.NEXT,
+            leaderPause(matchId, journal, teams.map { it.teamId }.toSet()), latestPause?.id)
     }
 
     private fun leaderPause(matchId: UUID, journal: List<EventEntity>,
