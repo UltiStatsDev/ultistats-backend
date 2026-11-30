@@ -59,7 +59,7 @@ try {
       const animate = Element.prototype.animate;
       Element.prototype.animate = function (...args) {
         const animation = animate.apply(this, args);
-        if (this.closest('.scoreboard-timing')) animation.pause();
+        if (this.closest('.scoreboard-timing, .scoreboard-score')) animation.pause();
         return animation;
       };
     });
@@ -265,6 +265,138 @@ try {
   await preview.expectLabels([labels.b]);
   await preview.close();
   cases.push('staff preview with the real coordinator, reduced motion and a live preference change');
+  const goal = (teamId, sequenceNumber) => ({
+    id: `40000000-0000-0000-0000-${String(sequenceNumber).padStart(12, '0')}`, teamId, sequenceNumber,
+  });
+  const goalSnapshot = (a, b, revision, latestGoals = [], extra = {}) => {
+    const value = snapshot([], {
+      goalMotion: { revision, lastInvalidationRevision: 0, lastSequenceNumber: revision, latestGoals },
+      ...extra,
+    });
+    value.teams[0].score = a;
+    value.teams[1].score = b;
+    value.profile.teamColors[teamA] = '#f87171';
+    return value;
+  };
+  const text = ({ page }) => page.locator('.scoreboard-score').textContent();
+  const motion = ({ page }) => page.locator('.scoreboard-score').evaluate(score =>
+    score.getAnimations({ subtree: true }).map(({ effect }) => ({
+      teamId: effect.target.closest('[data-team-id]')?.dataset.teamId,
+      side: Array.from(score.querySelectorAll('[data-team-id]')).indexOf(effect.target.closest('[data-team-id]')),
+      frames: effect.getKeyframes().map(frame => frame.transform),
+      duration: effect.getTiming().duration,
+      easing: effect.getTiming().easing,
+      color: effect.getKeyframes()[0].color,
+    })));
+  const checkGoal = async (fixture, teamId, side, color) => {
+    const animations = await motion(fixture);
+    assert.equal(animations.length, 2);
+    assert.ok(animations.every(animation => animation.teamId === teamId && animation.side === side));
+    assert.ok(animations.every(animation => animation.duration === 300 && animation.easing === 'cubic-bezier(0.22, 0.75, 0.25, 1)'));
+    assert.deepEqual(animations.map(animation => animation.frames).sort(), [
+      ['translateY(0px)', 'translateY(-105%)'], ['translateY(105%)', 'translateY(0px)'],
+    ]);
+    assert.equal(animations.find(animation => animation.color).color.toLowerCase(), color);
+  };
+  const scoreTime = ({ page }, sample) => page.locator('.scoreboard-score').evaluate((score, time) => {
+    for (const animation of score.getAnimations({ subtree: true })) animation.currentTime = time;
+  }, sample);
+  const goalA = goal(teamA, 4);
+  const goalB = goal(teamB, 5);
+  const exactGoals = await fixture('exact', goalSnapshot(8, 8, 3, [goal(teamA, 3)]));
+  assert.equal(await text(exactGoals), '8 : 8');
+  assert.deepEqual(await motion(exactGoals), []);
+  await exactGoals.page.evaluate(() => {
+    window.goalClock = document.querySelector('.scoreboard-clock');
+    window.goalTiming = document.querySelector('.scoreboard-timing');
+  });
+  const older = goalSnapshot(9, 8, 4, [goalA]);
+  await exactGoals.deliver(older);
+  await checkGoal(exactGoals, teamA, 1, 'rgb(248, 113, 113)');
+  await scoreTime(exactGoals, 65);
+  await exactGoals.deliver(older);
+  assert.deepEqual(await exactGoals.page.locator('.scoreboard-score').evaluate(score =>
+    score.getAnimations({ subtree: true }).map(animation => animation.currentTime)), [65, 65]);
+  await screenshot(exactGoals.page, 'exact-goal-65ms.png');
+
+  const twoSides = goalSnapshot(9, 9, 5, [goalA, goalB], { activePauses: [timeout()] });
+  await exactGoals.deliver(twoSides);
+  assert.equal((await motion(exactGoals)).length, 4);
+  assert.equal(await exactGoals.animationCount(), 2);
+  assert.ok(await exactGoals.page.evaluate(() => window.goalClock.isConnected && window.goalTiming.isConnected));
+  assert.equal(await text(exactGoals), '9 : 9');
+  await exactGoals.deliver(older);
+  assert.equal(await text(exactGoals), '9 : 9');
+  assert.equal((await motion(exactGoals)).length, 4);
+
+  const secondGoalA = goal(teamA, 7);
+  const newest = goalSnapshot(10, 9, 7, [goalB, secondGoalA], { activePauses: [timeout()] });
+  newest.profile.swapped = false;
+  await exactGoals.deliver(newest);
+  assert.equal(await text(exactGoals), '10 : 9');
+  const live = await motion(exactGoals);
+  assert.equal(live.filter(animation => animation.teamId === teamA && animation.side === 0).length, 2);
+  assert.equal(await exactGoals.page.locator('.scoreboard-score [data-team-id]').first().evaluate(el =>
+    el.scrollWidth <= el.clientWidth), true);
+  await exactGoals.page.locator('.scoreboard-score').evaluate(async score => {
+    const active = score.getAnimations({ subtree: true });
+    for (const animation of active) animation.finish();
+    await Promise.all(active.map(animation => animation.finished));
+  });
+  assert.deepEqual(await motion(exactGoals), []);
+  await exactGoals.deliver(goalSnapshot(9, 9, 8, [goalA, goalB], {
+    goalMotion: { revision: 8, lastInvalidationRevision: 8, lastSequenceNumber: 6, latestGoals: [goalA, goalB] },
+  }));
+  assert.equal(await text(exactGoals), '9 : 9');
+  assert.deepEqual(await motion(exactGoals), []);
+  await exactGoals.deliver(goalSnapshot(10, 9, 9, [goalB, secondGoalA], {
+    goalMotion: { revision: 9, lastInvalidationRevision: 8, lastSequenceNumber: 7, latestGoals: [goalB, secondGoalA] },
+  }));
+  assert.equal(await text(exactGoals), '9 : 10');
+  assert.deepEqual(await motion(exactGoals), []);
+  await exactGoals.close();
+  cases.push('EXACT goal duration, direction and UUID accent, running clock/status, duplicate, stale, rapid, swap, 9 to 10 and undo/restore');
+
+  const autoBaseline = goalSnapshot(4, 3, 1);
+  const autoGoals = await fixture('auto', autoBaseline);
+  await autoGoals.deliver(goalSnapshot(4, 4, 2, [goal(teamB, 2)]));
+  await checkGoal(autoGoals, teamB, 0, 'rgb(51, 68, 136)');
+  await autoGoals.deliver(null, 503);
+  await autoGoals.deliver(autoBaseline); // Reaching the server again with a stale snapshot is not reconciliation.
+  assert.equal(await text(autoGoals), '4 : 4');
+  await autoGoals.deliver(goalSnapshot(5, 4, 3, [goal(teamB, 2), goal(teamA, 3)]));
+  assert.equal(await text(autoGoals), '4 : 5');
+  assert.deepEqual(await motion(autoGoals), []);
+  await autoGoals.deliver(goalSnapshot(7, 6, 4, [goal(teamB, 4)], { matchId: other }));
+  assert.equal(await text(autoGoals), '6 : 7');
+  assert.deepEqual(await motion(autoGoals), []);
+  await autoGoals.deliver(goalSnapshot(7, 7, 5, [goal(teamB, 4)], { matchId: other }));
+  assert.equal(await text(autoGoals), '7 : 7');
+  assert.deepEqual(await motion(autoGoals), []);
+  await autoGoals.deliver(goalSnapshot(8, 7, 5, [goal(teamB, 4)], { matchId: other }));
+  assert.equal(await text(autoGoals), '7 : 8');
+  assert.deepEqual(await motion(autoGoals), []);
+  await autoGoals.deliver(goalSnapshot(10, 7, 9, [goal(teamB, 4), goal(teamA, 9)], { matchId: other }));
+  assert.equal(await text(autoGoals), '7 : 10');
+  assert.deepEqual(await motion(autoGoals), []);
+  await autoGoals.deliver(goalSnapshot(10, 8, 10, [], { matchId: other, goalMotion: undefined }));
+  assert.equal(await text(autoGoals), '8 : 10');
+  assert.deepEqual(await motion(autoGoals), []);
+  await autoGoals.close();
+  cases.push('AUTO right-team goal, stale recovery, match replacement, score-only, team-only result, coalesced and legacy updates');
+
+  const previewGoals = await fixture('preview', goalSnapshot(0, 0, 0), { reducedMotion: 'reduce' });
+  await previewGoals.deliver(goalSnapshot(1, 0, 2, [goal(teamA, 2)]));
+  assert.equal(await text(previewGoals), '0 : 1');
+  assert.deepEqual(await motion(previewGoals), []);
+  await previewGoals.page.emulateMedia({ reducedMotion: 'no-preference' });
+  await previewGoals.deliver(goalSnapshot(1, 1, 4, [goal(teamA, 2), goal(teamB, 4)]));
+  await checkGoal(previewGoals, teamB, 0, 'rgb(51, 68, 136)');
+  await previewGoals.page.emulateMedia({ reducedMotion: 'reduce' });
+  await previewGoals.page.waitForFunction(() => !document.querySelector('.scoreboard-score').getAnimations({ subtree: true }).length);
+  assert.equal(await text(previewGoals), '1 : 1');
+  await previewGoals.close();
+  cases.push('staff preview reduced motion and preference change within a transition');
   for (const entry of cases) console.log(`PASS ${entry}`);
 } finally {
   await browser.close();

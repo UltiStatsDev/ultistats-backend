@@ -1,6 +1,6 @@
 import { parseSource, watchProtectedSource } from './protected-source-client.mjs';
-import { ClockAnchor } from './scoreboard-model.mjs';
-import { createScoreboardBar, createScoreboardTiming, scoreboardNotices } from './scoreboard-renderer.mjs';
+import { ClockAnchor, goalMotionTeams, readGoalMotion } from './scoreboard-model.mjs';
+import { createScoreboardBar, createScoreboardScore, createScoreboardTiming, scoreboardNotices } from './scoreboard-renderer.mjs';
 import { dominantColor } from './colors.mjs';
 const root = document.getElementById('scoreboard'),
   stage = document.getElementById('stage'),
@@ -12,6 +12,8 @@ const retryMessage = 'Табло: переподключение…';
 let snapshot = null,
   clock = new ClockAnchor(),
   timing = null,
+  score = null,
+  sequenceWatermark = 0,
   generation = 0,
   disposed = false,
   recovering = false,
@@ -29,6 +31,9 @@ function reset() {
   clock = new ClockAnchor();
   timing?.cancel();
   timing = null;
+  score?.finish();
+  score = null;
+  sequenceWatermark = 0;
   barKey = null;
   viewKey = null;
   for (const photo of photos.values()) {
@@ -40,13 +45,17 @@ function reset() {
   root.replaceChildren();
   root.hidden = true;
 }
-function render({ rebuildBar = true, animate = true } = {}) {
+function render({ rebuildBar = true, animate = true, goals = new Set() } = {}) {
   if (!snapshot || disposed) return;
   const first = !timing;
   timing ??= createScoreboardTiming();
+  score ??= createScoreboardScore();
+  const profile = draft ?? snapshot.profile;
+  if (!animate || reducedMotion.matches) score.finish();
+  score.update(snapshot, profile, auto, goals);
   if (rebuildBar) {
     // Only owned credentialless blob images enter this page.
-    const bar = createScoreboardBar({ ...snapshot, teams: snapshot.teams.map((t) => ({ ...t, photoUrl: null })) }, draft ?? snapshot.profile, auto);
+    const bar = createScoreboardBar({ ...snapshot, teams: snapshot.teams.map((t) => ({ ...t, photoUrl: null })) }, profile, auto, score.node);
     for (const plate of bar.children) {
       const photo = photos.get(plate.dataset.teamId);
       if (!photo?.ready) continue;
@@ -106,12 +115,27 @@ async function loadPhoto(team, epoch) {
 }
 function accept(value) {
   if (disposed) return;
-  if (value?.matchId !== snapshot?.matchId || value === null) reset();
+  const previous = value && value.matchId === snapshot?.matchId ? snapshot : null;
+  if (!previous) reset();
+  if (value) {
+    value = { ...value, goalMotion: readGoalMotion(value) };
+    if (previous) {
+      const revision = value.goalMotion?.revision;
+      const priorRevision = previous.goalMotion?.revision;
+      if (revision < priorRevision ||
+          (!(revision > priorRevision) && Date.parse(value.serverNow) < Date.parse(previous.serverNow))) return;
+    }
+  }
+  const snap = recovering;
+  recovering = false;
   snapshot = value;
   if (!value) return;
+  const goals = !snap && !reducedMotion.matches
+    ? goalMotionTeams(previous, value, sequenceWatermark) : new Set();
+  sequenceWatermark = Math.max(sequenceWatermark, value.goalMotion?.lastSequenceNumber ?? 0);
   clock.accept(value);
-  const nextBar = JSON.stringify([value.teams, value.profile]);
-  const nextView = JSON.stringify([value.status, value.activePauses]);
+  const nextBar = JSON.stringify([value.teams.map(({ teamId, teamName, photoUrl }) => [teamId, teamName, photoUrl]), value.profile]);
+  const nextView = JSON.stringify([value.status, value.activePauses, value.teams.map(team => team.score)]);
   const rebuildBar = nextBar !== barKey;
   if (rebuildBar) {
     barKey = nextBar;
@@ -125,9 +149,9 @@ function accept(value) {
       if (team.photoUrl) void loadPhoto(team, generation);
     }
   }
-  if (rebuildBar || nextView !== viewKey || recovering) {
+  if (rebuildBar || nextView !== viewKey || snap) {
     viewKey = nextView;
-    render({ rebuildBar, animate: !recovering });
+    render({ rebuildBar, animate: !snap, goals });
   }
 }
 function onMotionPreference() {
@@ -161,7 +185,7 @@ try {
   else {
   if (editor) editorCurrent = preview.transport.isCurrent;
   stop = watchProtectedSource(preview?.source ?? parseSource(url), accept, (message) => {
-    recovering = message === retryMessage;
+    if (message === retryMessage) recovering = true;
     if (!disposed) {status.textContent = message; if (editor && editorCurrent()) parent.postMessage({type:'scoreboard-status',message:message || 'Синхронизировано'},location.origin);}
   }, { transport: preview?.transport, retryMessage });
 }

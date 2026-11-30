@@ -158,7 +158,7 @@ class ObsSourceKeysIntegrationTest {
         val legacyPath = "/api/v1/obs/scoreboard/$match"
         assertEquals(401, mvc.perform(request(HttpMethod.GET, legacyPath)).andReturn().response.status)
         val legacySnapshot: JsonNode = json.valueToTree(scoreboard.snapshot(match))
-        assertEquals(planned.fieldNames().asSequence().toSet() - "activePauses",
+        assertEquals(planned.fieldNames().asSequence().toSet() - setOf("activePauses", "goalMotion"),
             legacySnapshot.fieldNames().asSequence().toSet())
 
         jdbc.update("UPDATE matches SET ended_at = ? WHERE id = ?", java.sql.Timestamp.from(startedAt.plusSeconds(2)), match)

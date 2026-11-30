@@ -1,7 +1,8 @@
 import {readableText,teamAccent} from './colors.mjs';
 import {scoreboardTeams} from './scoreboard-model.mjs';
+const easing = 'cubic-bezier(.22,.75,.25,1)';
 const element=(tag,className,text)=>{const node=document.createElement(tag);node.className=className;if(text!==undefined)node.textContent=text;return node;};
-export function createScoreboardBar(snapshot,profile,auto) {
+export function createScoreboardBar(snapshot,profile,auto,score = null) {
  const teams=scoreboardTeams(snapshot,profile);
  const plate=(team,side)=>{
   const node=element('div',`scoreboard-team ${side}`);node.dataset.teamId=team.teamId;
@@ -22,9 +23,72 @@ export function createScoreboardBar(snapshot,profile,auto) {
   node.append(logo,name);return node;
  };
  const bar=element('div','scoreboard-bar');bar.append(plate(teams[0],'left'));
- const middle=element('div','scoreboard-middle');middle.append(element('span','scoreboard-score',`${teams[0].score} : ${teams[1].score}`));
+ const middle=element('div','scoreboard-middle');middle.append(score ?? element('span','scoreboard-score',`${teams[0].score} : ${teams[1].score}`));
  bar.append(middle,plate(teams[1],'right'));
  return bar;
+}
+
+function scoreSlot(teamId) {
+ const node = element('span', 'scoreboard-score-slot');
+ node.dataset.teamId = teamId;
+ const current = element('span', 'scoreboard-score-current');
+ node.append(current);
+ let outgoing = null;
+
+ function finish() {
+  if (!outgoing) return;
+  for (const digit of node.children) for (const animation of digit.getAnimations()) animation.cancel();
+  outgoing.remove();
+  outgoing = null;
+ }
+
+ function update(score, accent) {
+  const next = String(score);
+  const previous = current.textContent;
+  if (previous === next) return;
+  finish();
+  current.textContent = next;
+  if (!accent || !previous) return;
+  const old = element('span', 'scoreboard-score-outgoing');
+  old.dataset.score = previous;
+  old.setAttribute('aria-hidden', 'true');
+  node.prepend(old);
+  outgoing = old;
+  const options = { duration: 300, easing };
+  old.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(-105%)' }], { ...options, fill: 'forwards' });
+  const incoming = current.animate([
+   { transform: 'translateY(105%)', color: accent },
+   { transform: 'translateY(0)', color: getComputedStyle(current).color },
+  ], options);
+  void incoming.finished.then(() => { if (outgoing === old) finish(); }, () => {});
+ }
+
+ return { node, update, finish };
+}
+
+export function createScoreboardScore() {
+ const node = element('span', 'scoreboard-score scoreboard-score-motion');
+ const separator = element('span', 'scoreboard-score-separator', ' : ');
+ const slots = new Map();
+ function finish() {
+  for (const slot of slots.values()) slot.finish();
+ }
+ function update(snapshot, profile, auto, goals) {
+  const teams = scoreboardTeams(snapshot, profile);
+  for (const [id, slot] of slots) {
+   if (teams.some(team => team.teamId === id)) continue;
+   slot.finish();
+   slots.delete(id);
+  }
+  const [left, right] = teams.map(({ teamId, score }) => {
+   if (!slots.has(teamId)) slots.set(teamId, scoreSlot(teamId));
+   const slot = slots.get(teamId);
+   slot.update(score, goals.has(teamId) ? teamAccent(teamId, profile.teamColors, auto) : null);
+   return slot.node;
+  });
+  if (node.firstChild !== left || node.lastChild !== right) node.replaceChildren(left, separator, right);
+ }
+ return { node, update, finish };
 }
 
 export function scoreboardNotices(snapshot) {
@@ -72,7 +136,6 @@ export function createScoreboardTiming() {
  const node = element('div', 'scoreboard-timing scoreboard-timing-motion');
  const clock = scoreboardClock();
  const slot = element('div', 'scoreboard-notices');
- const easing = 'cubic-bezier(.22,.75,.25,1)';
  node.append(clock, slot);
  let current = null;
  let widthMotion = null;
