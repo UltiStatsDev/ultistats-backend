@@ -1,4 +1,5 @@
 import {validatePostmatch} from './infographics-postmatch.mjs';
+import {isValidMatchPalette} from './colors.mjs';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const managedPhotoPath = /^\/uploads\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(?:jpg|png|webp)$(?!.)/s;
@@ -50,6 +51,7 @@ export function validateInfographics(value, matchId, origin = globalThis.locatio
     if (new Set(places.map(p=>p.participantId)).size !== places.length) invalid();
     return {...team,roster:players(team.roster),places};
   });
+  if (value.palette != null && !isValidMatchPalette(value.palette,teams.map(team=>team.teamId))) invalid();
   validatePlayerPresentation(value, teams);
   const exit = value.rosterExit;
   const nextEntry = stats?.enterStartedAt ?? value.playerPresentation?.enterStartedAt ??

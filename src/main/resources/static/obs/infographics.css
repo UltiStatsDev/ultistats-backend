@@ -149,24 +149,39 @@ h3{font-size:.85em;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:n
 #infographics[data-roster-motion],#infographics[data-graphic-kind=leaders][data-leader-motion]{animation:none}
 
 #infographics:is([data-graphic-kind=roster],[data-graphic-kind=lineup]) {
+  --player-divider:color-mix(in srgb,var(--infographic-text) 27%,var(--infographic-background));
+  background:var(--infographic-background,#141e30);
+  color:var(--infographic-text,#f1f4fb);
   left:6.25%;right:6.25%;bottom:5%;height:29.0625cqw;min-height:0;
   font-size:1.5625cqw;
 }
 #infographics:is([data-graphic-kind=roster],[data-graphic-kind=lineup]) h2 {
   height:3.75cqw;padding:.833333cqw 1.666667cqw;font-size:1.770833cqw;
+  border-bottom-color:var(--player-divider,#36425b);
 }
 .player-pair.team-pair {grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:1fr;height:auto}
-.player-pair .team-side {padding:.625cqw 1.354167cqw}
-.player-pair .team-side + .team-side {border-left:1px solid #36425b}
+.player-pair .team-side {padding:.625cqw 1.354167cqw;border-top-color:var(--infographic-team-accent,#53c7ed)}
+.player-pair .team-side + .team-side {
+  border-top-color:var(--infographic-team-accent,#d4b8ff);
+  border-left:1px solid var(--player-divider,#36425b);
+}
 .player-pair .team-strip {gap:.78125cqw;margin-bottom:.520833cqw;min-height:1.666667cqw}
 .player-pair .team-strip h3 {font-size:1.458333cqw;line-height:1.15}
-.player-pair .team-strip p {font-size:1.09375cqw;font-variant-numeric:tabular-nums}
+.player-pair .team-strip p {
+  color:var(--infographic-caption,#a7b5ca);font-size:1.09375cqw;font-variant-numeric:tabular-nums;
+}
 .team-grid-clip {position:relative;overflow:hidden;height:21.25cqw}
 .player-pair .team-grid {
   position:absolute;inset:0;align-content:start;grid-auto-rows:10.3125cqw;
   gap:.625cqw;animation:none;
 }
 .player-pair .photo {
+  --player-photo-background:color-mix(in srgb,var(--infographic-team-accent) 17%,var(--infographic-background));
+  background:var(--player-photo-background,#243149);
+  color:var(--infographic-text,#d4b8ff);
   height:7.083333cqw;max-height:none;aspect-ratio:auto;border-radius:.46875cqw;font-size:2.708333cqw;
+}
+.player-pair .number {
+  background:var(--infographic-background,#141e30);color:var(--infographic-text,#f1f4fb);
 }
 .player-pair .name {font-size:1.145833cqw;line-height:1.15;margin:.416667cqw 0 0}

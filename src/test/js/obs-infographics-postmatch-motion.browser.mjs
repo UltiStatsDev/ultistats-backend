@@ -22,6 +22,7 @@ const fixture = {
   phase:{kind:'HIDDEN', startedAt:null},
   settings:{rosterPageSeconds:8, pointPageSeconds:8, leaderPageSeconds:8},
   teams,
+  palette:{background:'#1B3028',text:'#FCF8EA',caption:'#D1DBCB',teamAccents:{[id(2)]:'#A3CA84',[id(3)]:'#E3A97A'}},
   postmatch:{
     statsAsOfEventAt:null,
     teams:teams.map(({teamId}, i) => ({
@@ -43,7 +44,7 @@ const assets = new Set([
   '/obs-sources/infographics.html', '/obs-preview/infographics.html',
   '/obs/infographics.mjs', '/obs/infographics-model.mjs', '/obs/infographics-postmatch.mjs',
   '/obs/infographics.css', '/obs/infographics-postmatch.css', '/obs/protected-source-client.mjs',
-  '/obs/scoreboard-model.mjs', '/obs/staff-preview.mjs',
+  '/obs/scoreboard-model.mjs', '/obs/staff-preview.mjs', '/obs/colors.mjs',
 ]);
 const previewHelper = `
 export function createStaffSession() {
@@ -121,6 +122,7 @@ try {
     });
     await page.goto(origin + url);
     const initial = await frame();
+    assert.equal(await page.locator('#infographics').evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(20, 30, 48)');
     assert.ok(responded);
     assertFills(initial.fills, 0);
     assert.equal(initial.numbers[0], '0');

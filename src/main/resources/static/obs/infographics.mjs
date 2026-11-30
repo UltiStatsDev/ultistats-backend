@@ -148,7 +148,18 @@ function clear() {
   visiblePhotos.clear();
   trimInactivePhotos();
 }
-function reset() {clearTimeout(boundary);snapshot=null;clear();keepPhotos(null);}
+function applyTeamAccent({side,teamId}, palette) {
+  side.style.setProperty('--infographic-team-accent',palette?.teamAccents[teamId] ?? '');
+}
+
+function applyPalette(palette) {
+  root.style.setProperty('--infographic-background',palette?.background ?? '');
+  root.style.setProperty('--infographic-text',palette?.text ?? '');
+  root.style.setProperty('--infographic-caption',palette?.caption ?? '');
+  playerView?.sides.forEach(side=>applyTeamAccent(side,palette));
+}
+
+function reset() {clearTimeout(boundary);snapshot=null;clear();applyPalette(null);keepPhotos(null);}
 function playerCard(player) {
   const initials = player.temporary ? '?' : player.name.split(/\s+/).filter(Boolean).map(n=>n[0]).slice(0,2).join('');
   const card = node('article','','person'), photo = node('div','','photo');
@@ -405,13 +416,15 @@ function renderPlayerPage(page, swipe, now) {
   const identity = JSON.stringify([page.matchId,kind,page.playerGeneration,page.teams.map(team=>team.teamId)]);
   if (playerView?.identity !== identity) {
     const pair = node('div','','team-pair player-pair');
-    const sides = page.teams.map(() => {
+    const sides = page.teams.map(({teamId}) => {
       const side = node('section','','team-side'), strip = node('header','','team-strip');
       const name = node('h3'), range = node('p'), clip = node('div','','team-grid-clip');
       strip.append(name,range);
       side.append(strip,clip);
       pair.append(side);
-      return {name,range,clip};
+      const view = {side,teamId,name,range,clip};
+      applyTeamAccent(view,page.palette);
+      return view;
     });
     playerView = {identity,sides};
     root.replaceChildren(node('h2',kind === 'LINEUP' ? 'Состав розыгрыша' : 'Ростер команд'),pair);
@@ -471,7 +484,10 @@ function accept(value) {
     leaderView?.sides.forEach(side => side.slide?.forEach(slide => {slide.startTime -= advance;}));
   }
   if (snapshot?.matchId !== value?.matchId) {clear();keepPhotos(null);}
-  snapshot=value;render();
+  snapshot=value;
+  // A palette update can also arrive during entry, swipe or exit of the mounted panel.
+  applyPalette(value?.palette);
+  render();
   keepPhotos(value);
 }
 const tick=setInterval(render,100);

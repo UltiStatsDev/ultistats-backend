@@ -33,6 +33,26 @@ test('snapshot rejects stale binding, invalid phase and duplicate identities; op
   assert.equal(validateInfographics(photos,id(1),'https://localhost').teams[0].roster[0].photoUrl,null);
 });
 
+test('the optional shared palette requires all roles and exactly the snapshot team UUIDs', () => {
+  const value = fixture();
+  const palette = {background:'#123456',text:'#FEDCBA',caption:'#ABCDEF',
+    teamAccents:{[id(3)]:'#FF8000',[id(2)]:'#12CCDD'}};
+  assert.equal(validateInfographics(value,id(1)).palette,undefined);
+  assert.equal(validateInfographics({...value,palette:null},id(1)).palette,null);
+  const snapshot = validateInfographics({...value,palette},id(1));
+  assert.deepEqual(rosterPage(snapshot,Date.parse(value.serverNow)).palette,palette);
+  for (const invalid of [
+    {...palette,caption:undefined},
+    {...palette,background:'#FFF'},
+    {...palette,text:'red'},
+    {...palette,teamAccents:{[id(2)]:'#12CCDD',[id(4)]:'#FF8000'}},
+    {...palette,teamAccents:{...palette.teamAccents,[id(4)]:'#FF8000'}},
+    {...palette,teamAccents:{...palette.teamAccents,[id(3)]:'#FF8000\n'}},
+  ]) {
+    assert.throws(()=>validateInfographics({...value,palette:invalid},id(1)),/Некорректные данные инфографики/);
+  }
+});
+
 test('only a canonical same-origin uploaded image enters roster, point and leader cards', () => {
   const value = fixture(), team = value.teams[0], player = team.roster[0];
   const path = '/uploads/00000000-0000-0000-0000-000000000001.webp';
