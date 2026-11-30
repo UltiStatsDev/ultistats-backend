@@ -42,16 +42,22 @@ try {
     });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    const path = `/api/v1/obs/${kind==='staff' ? 'previews' : 'sources'}/event-log/${kind==='auto' ? 'auto' : match}`;
+    const staff = kind.startsWith('staff');
+    const auto = kind.endsWith('auto');
+    const path = `/api/v1/obs/${staff ? 'previews' : 'sources'}/event-log/${auto ? 'auto' : match}`;
     let next = initial;
     await page.route('**/*', async route => {
       const request = route.request(), url = new URL(request.url());
       if (url.origin !== origin) return route.abort();
       if (url.pathname === path) {
         assert.equal(request.method(),'GET');
-        assert.equal(request.headers().authorization, kind==='staff' ? undefined : `Bearer ${'a'.repeat(43)}`);
+        assert.equal(request.headers().authorization, staff ? undefined : `Bearer ${'a'.repeat(43)}`);
         if (next === false) return route.fulfill({status:503});
-        return route.fulfill({json:kind==='auto' ? {snapshot:next} : next});
+        return route.fulfill({json:auto ? {snapshot:next} : next});
+      }
+      if (url.pathname.startsWith('/api/')) {
+        errors.push(`unexpected API request: ${url.pathname}`);
+        return route.abort();
       }
       if (url.pathname === '/auth/staff-session.mjs') {
         // Synthetic captured staff helper. The actual staff-preview adapter and page still run.
@@ -67,9 +73,9 @@ try {
       try {return await route.fulfill({body:await readFile(join(staticRoot,url.pathname)),contentType});}
       catch {return route.fulfill({status:404});}
     });
-    const query = kind==='auto' ? 'mode=auto' : `matchId=${match}`;
-    const fragment = kind==='staff' ? '' : `#key=${'a'.repeat(43)}`;
-    await page.goto(`${origin}/${kind==='staff' ? 'obs-preview' : 'obs-sources'}/event-log.html?${query}${fragment}`);
+    const query = auto ? 'mode=auto' : `matchId=${match}`;
+    const fragment = staff ? '' : `#key=${'a'.repeat(43)}`;
+    await page.goto(`${origin}/${staff ? 'obs-preview' : 'obs-sources'}/event-log.html?${query}${fragment}`);
     await page.waitForFunction(() => document.querySelector('#feed').dataset.corner);
     assert.equal(await page.locator(selector).count(),0);
     return {page, errors, async update(snapshot, expected) {
@@ -198,6 +204,74 @@ try {
   await finish(staff.page);
   assert.equal((await measure(inspect(staff.page,2))).x,24);
   assert.deepEqual(staff.errors,[]);
+  await staff.page.close();
+
+  const legacy = fixture({ttlSeconds:20, teamColors:{[match]:'#00ff00',[other]:'#0000ff'}});
+  const palette = {
+    background:'#e0e1e2', text:'#bbbbbb', caption:'#aaaa00',
+    teamAccents:{[match]:'#123456',[other]:'#ee7744'},
+  };
+  // The left actor belongs to the second canonical team, regardless of the event's teamId.
+  const crossTeam = {...event(2),teamId:match,fromParticipantId:id(502),toParticipantId:id(501)};
+  const missing = {...event(3),teamId:other,toParticipantId:id(903)};
+  const looks = target => target.evaluate(node => ({
+    background:getComputedStyle(node).backgroundColor,
+    text:getComputedStyle(node).color,
+    left:getComputedStyle(node.querySelector('.left')).borderLeftColor,
+    right:getComputedStyle(node.querySelector('.right')).borderRightColor,
+  }));
+  const commonStyle = {background:'rgb(224, 225, 226)',text:'rgb(187, 187, 187)',
+    left:'rgb(238, 119, 68)',right:'rgb(18, 52, 86)'};
+  const legacyStyle = {background:'rgb(23, 32, 46)',text:'rgb(255, 255, 255)',
+    left:'rgb(0, 0, 255)',right:'rgb(0, 255, 0)'};
+  for (const kind of ['exact','auto','staff','staff-auto']) {
+    const sourcePage = await source(kind, legacy);
+    const page = sourcePage.page;
+    const target = inspect(page,2);
+    const active = {...legacy, logRevision:2, serverNow:time(1000), events:[event(1),crossTeam,missing], palette};
+    await sourcePage.update(active,cards(3,2));
+    assert.deepEqual(await looks(target),commonStyle,kind);
+    const unresolved = inspect(page,3);
+    assert.deepEqual(await looks(unresolved),{...commonStyle,left:commonStyle.right,right:'rgb(0, 0, 0)'},kind);
+    assert.equal(await unresolved.locator('.right').textContent(),'Неизвестный игрок');
+    await finish(page);
+    const geometry = await measure(target);
+    await target.evaluate(node => { window.observedRow = node; });
+    const stillSame = () => target.evaluate(node => node === window.observedRow);
+    const restyled = {...active,serverNow:time(2000),palette:{...palette,text:'#ababab'}};
+    await sourcePage.update(restyled,cards(3,2));
+    await page.waitForFunction(() => getComputedStyle(window.observedRow).color === 'rgb(171, 171, 171)');
+    assert.deepEqual(await measure(target),geometry);
+    assert.deepEqual(await timing(target),[]);
+    assert.ok(await stillSame());
+    await sourcePage.update(false);
+    await page.waitForFunction(() => document.querySelector('#status').textContent.includes('переподключение'));
+    await sourcePage.update({...active,serverNow:time(4500),palette:null},cards(3,2));
+    await page.waitForFunction(() => !document.querySelector('#status').textContent);
+    assert.deepEqual(await looks(target),legacyStyle,kind);
+    assert.ok(await stillSame());
+    assert.deepEqual(await timing(target),[]);
+
+    const removed = {...active, logRevision:3, serverNow:time(5500), events:[event(1),missing],
+      retractions:[{event:crossTeam,cancelledAt:time(5500)}]};
+    await sourcePage.update(removed,cards(2,2,3));
+    const cancelled = inspect(page,2,'cancellation');
+    assert.deepEqual(await looks(cancelled),{...commonStyle,text:'rgb(121, 29, 50)'},kind);
+    assert.equal(await cancelled.locator('.cancel-label').textContent(),'Отмена: Блок');
+    assert.equal(await cancelled.evaluate(node => getComputedStyle(node,'::after').backgroundColor),'rgb(121, 29, 50)');
+    await finish(page);
+    if (evidence && kind==='exact') await page.screenshot({path:join(evidence,'shared-palette.png'),omitBackground:true});
+    await sourcePage.update({...removed,serverNow:time(21400)},cards(2));
+    await finish(page);
+    assert.equal(await target.count(),0,'original expires at its existing deadline');
+    assert.equal(await cancelled.count(),1,'cancellation keeps its independent deadline');
+    await sourcePage.update({...removed,serverNow:time(26000)},[]);
+    await finish(page);
+    assert.equal(await cancelled.count(),0);
+    assert.deepEqual(sourcePage.errors,[]);
+    await page.close();
+  }
+  console.log('PASS shared and legacy colors, unknown affiliation, same rows and deadlines, cancellation and reconnect in EXACT, AUTO, staff EXACT and staff AUTO.');
   console.log('PASS EXACT entry, simultaneous shift, opaque fifth row, fixed displacement mask, burst, reconnect, stale revision and overlap; AUTO bottom exit, reduced motion and match change; protected staff preview.');
 } finally {
   await browser.close();

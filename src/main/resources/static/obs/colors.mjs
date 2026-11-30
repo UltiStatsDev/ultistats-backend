@@ -1,4 +1,13 @@
 export const FALLBACK='#53c7ed';
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const hexColor = value => typeof value === 'string' && value.length === 7 && /^#[0-9a-f]{6}$/i.test(value);
+
+export function isValidMatchPalette(value, teamIds) {
+    if (!record(value) || !hexColor(value.background) || !hexColor(value.text) || !hexColor(value.caption)) return false;
+    const {teamAccents} = value;
+    return record(teamAccents) && Object.keys(teamAccents).length === teamIds.length &&
+        teamIds.every(id => Object.hasOwn(teamAccents, id) && hexColor(teamAccents[id]));
+}
 const rgb=hex=>hex.slice(1).match(/../g).map(v=>parseInt(v,16));
 const luminance=hex=>rgb(hex).map(v=>v/255).map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4)
     .reduce((sum,v,i)=>sum+v*[0.2126,0.7152,0.0722][i],0);

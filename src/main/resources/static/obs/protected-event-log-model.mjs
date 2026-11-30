@@ -1,3 +1,4 @@
+import { isValidMatchPalette } from "./colors.mjs";
 import { category } from "./feed.mjs";
 const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const uuid = (v) => typeof v === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(v);
@@ -24,6 +25,7 @@ export function validateEventLog(value, matchId) {
     value.teams.some((team) => !uuid(team.teamId) || typeof team.teamName !== "string" || !integer(team.score, 0))
   )
     fail();
+  if (value.palette != null && !isValidMatchPalette(value.palette, ids)) fail();
   const c = value.config;
   if (
     !record(c) ||
@@ -90,6 +92,7 @@ export function eventLogMatch(snapshot) {
     });
   }
   return {
+    palette: snapshot.palette ?? null,
     teams: snapshot.teams.map((team) => ({
       ...team,
       participants: [...participants.values()].filter((p) => p.teamId === team.teamId),

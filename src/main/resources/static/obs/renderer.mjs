@@ -9,6 +9,9 @@ export class Renderer {
  dispose() {this.layout?.dispose();for(const timer of this.timers)clearTimeout(timer);this.timers.clear();this.nodes.clear();this.root.replaceChildren();}
  render(rows,match,config,autoColors={},timing) {
   this.root.dataset.corner=config.corner;
+  const palette=match.palette;
+  const background=palette?.background??config.backgroundColor;
+  const text=palette?.text??readableText(background,config.textColor);
   const ids=new Set(rows.map(row=>row.key??row.event.id));
   for(const [id,node] of this.nodes) if(!ids.has(id)) {
    this.nodes.delete(id);node.classList.add('leaving');
@@ -21,11 +24,11 @@ export class Renderer {
    let node=this.nodes.get(identity);
    if(!node) {node=document.createElement('div');node.className='feed-row';node.dataset.eventId=row.id;this.nodes.set(identity,node);}
    if(entry.kind)node.dataset.kind=entry.kind;
-   node.style.backgroundColor=config.backgroundColor;
-   node.style.color=readableText(config.backgroundColor,config.textColor);
+   node.style.backgroundColor=background;
+   node.style.color=text;
    const side=(player,which)=>{
     const span=document.createElement('span');span.className=`player ${which}`;
-    const accent=teamAccent(player.teamId,config.teamColors,autoColors,config.backgroundColor);
+    const accent=palette?.teamAccents[player.teamId]??teamAccent(player.teamId,config.teamColors,autoColors,background);
     span.style.setProperty('--accent',accent);span.textContent=player.label;return span;
    };
    const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -34,7 +37,6 @@ export class Renderer {
    const path=document.createElementNS(icon.namespaceURI,'path');path.setAttribute('d',paths[row.category]);
    icon.append(title,path);node.replaceChildren(side(row.left,'left'),icon,side(row.right,'right'));
    if(entry.kind==='cancellation') {
-    const background=config.backgroundColor;
     node.style.color=contrast(background,'#ffc0ca')>=4.5
      ? '#ffc0ca' : readableText(background,'#791d32');
     const label=document.createElement('span');label.className='cancel-label';label.textContent=`Отмена: ${labels[row.category]}`;node.prepend(label);

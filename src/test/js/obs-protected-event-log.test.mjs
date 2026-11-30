@@ -51,6 +51,26 @@ test("snapshot preserves canonical non-display events and optional legacy photos
   ])
     assert.throws(() => validateEventLog(bad, id));
 });
+test("optional shared palette has explicit RGB roles and exactly the selected teams", () => {
+  const value = sample();
+  const palette = {
+    background: "#ABCDEF", text: "#012345", caption: "#6789AB",
+    teamAccents: { [other]: "#cccDDD", [id]: "#eeefff" },
+  };
+  assert.equal(eventLogMatch(validateEventLog({ ...value, palette }, id)).palette, palette);
+  for (const absent of [value, { ...value, palette: null }]) {
+    assert.equal(eventLogMatch(validateEventLog(absent, id)).palette, null);
+  }
+  for (const bad of [
+    [], false, { ...palette, background: ["#ABCDEF"] }, { ...palette, background: "#ABCDEF\n" },
+    { ...palette, text: "#abc" }, { ...palette, caption: undefined },
+    { ...palette, teamAccents: [] }, { ...palette, teamAccents: { [id]: "#ABCDEF" } },
+    { ...palette, teamAccents: { ...palette.teamAccents, outside: "#ABCDEF" } },
+    { ...palette, teamAccents: { ...palette.teamAccents, [id]: "red" } },
+  ]) {
+    assert.throws(() => validateEventLog({ ...value, palette: bad }, id), /Некорректные данные журнала/);
+  }
+});
 test("historical actors and slot aliases preserve defensive left/right and raw payload", () => {
   const value = sample(),
     before = JSON.stringify(value);
