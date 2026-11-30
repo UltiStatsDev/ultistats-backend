@@ -8,7 +8,6 @@ import com.github.mihanizzm.ultistats.model.events.EventType
 import com.github.mihanizzm.ultistats.repository.jpa.MatchAnnouncementRepository
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataMatchRepository
-import com.github.mihanizzm.ultistats.validation.event.EventSequenceDecision
 import com.github.mihanizzm.ultistats.validation.event.EventSequencePolicy
 import com.github.mihanizzm.ultistats.validation.event.EventSequenceState
 import org.springframework.context.ApplicationEventPublisher
@@ -42,37 +41,43 @@ class ObsScoreboardService(
     fun exactSnapshot(matchId: UUID): ObsExactScoreboardSnapshot {
         val match = matches.findByIdAndDeletedAtIsNull(matchId)
             ?: throw EntityNotFoundException("Match $matchId not found")
-        val activePauses = if (match.status == MatchStatus.IN_PROGRESS) activePauses(matchId) else emptyList()
-        return ObsExactScoreboardSnapshot(
-            readSnapshot(matchId, match.effectiveStartedAt, match.effectiveEndedAt),
-            activePauses,
-        )
+        val scoreboard = readSnapshot(matchId, match.effectiveStartedAt, match.effectiveEndedAt)
+        val activePauses = if (match.status == MatchStatus.IN_PROGRESS) {
+            activePauses(matchId, scoreboard.teams.map { it.teamId }.toSet())
+        } else emptyList()
+        return ObsExactScoreboardSnapshot(scoreboard, activePauses)
     }
 
-    private fun activePauses(matchId: UUID): List<ObsScoreboardPause> = buildList {
-        eventPause(matchId)?.let(::add)
+    private fun activePauses(matchId: UUID, teamIds: Set<UUID>): List<ObsScoreboardPause> = buildList {
+        eventPause(matchId, teamIds)?.let(::add)
         announcements.list(matchId).filter { it.endedAt == null }.forEach {
             add(ObsScoreboardPause(it.id, ObsScoreboardPauseType.ANNOUNCEMENT, it.startedAt))
         }
     }.sortedWith(compareBy({ it.startedAt }, { it.id }))
 
-    private fun eventPause(matchId: UUID): ObsScoreboardPause? {
+    private fun eventPause(matchId: UUID, teamIds: Set<UUID>): ObsScoreboardPause? {
         val rows = events.findAllByMatchIdAndDeletedAtIsNullOrderBySequenceNumber(matchId)
-        val activeEvents = try {
-            rows.map { it.toDomain() }
+        var state: EventSequenceState = EventSequenceState.BeforeFirstPull
+        try {
+            for (row in rows) {
+                // Legacy timeout rows can confirm the phase even when attribution is absent.
+                val unattributedTimeout = row.teamId == null &&
+                    (row.eventType == EventType.TIMEOUT_START || row.eventType == EventType.TIMEOUT_END)
+                if (!unattributedTimeout) row.toDomain()
+                state = sequencePolicy.transition(state, row.eventType) ?: return null
+            }
         } catch (_: IllegalArgumentException) {
-            // A legacy row with missing event data cannot confirm an active event phase.
             return null
         }
-        val state = (sequencePolicy.validate(activeEvents) as? EventSequenceDecision.Allowed)?.state
         val (startType, pauseType) = when (state) {
             is EventSequenceState.Timeout -> EventType.TIMEOUT_START to ObsScoreboardPauseType.TIMEOUT
             EventSequenceState.Halftime -> EventType.HALFTIME_START to ObsScoreboardPauseType.HALFTIME
             is EventSequenceState.Announcement -> EventType.ANNOUNCEMENT_START to ObsScoreboardPauseType.ANNOUNCEMENT
             else -> return null
         }
-        return rows.lastOrNull { it.eventType == startType }?.let {
-            ObsScoreboardPause(it.id, pauseType, it.effectiveOccurredAt)
+        return rows.lastOrNull { it.eventType == startType }?.let { start ->
+            val teamId = start.teamId?.takeIf { startType == EventType.TIMEOUT_START && it in teamIds }
+            ObsScoreboardPause(start.id, pauseType, start.effectiveOccurredAt, teamId)
         }
     }
 
