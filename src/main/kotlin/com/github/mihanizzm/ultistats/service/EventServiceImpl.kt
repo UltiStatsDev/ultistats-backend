@@ -45,6 +45,7 @@ import com.github.mihanizzm.ultistats.validation.event.EventSequenceViolation
 import com.github.mihanizzm.ultistats.validation.match.MatchProblem
 import com.github.mihanizzm.ultistats.validation.match.MatchProblemCode
 import jakarta.transaction.Transactional
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Isolation
@@ -56,6 +57,8 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.util.HexFormat
 import java.util.UUID
+
+internal data class MatchPauseStarted(val matchId: UUID, val eventId: UUID, val startedAt: Instant, val previousLogRevision: Long?)
 
 @Service
 class EventServiceImpl(
@@ -74,6 +77,7 @@ class EventServiceImpl(
     private val completionApprovals: PointCompletionApprovalRepository,
     private val completionHistory: PointCompletionHistoryService,
     private val clock: Clock,
+    private val applicationEvents: ApplicationEventPublisher,
     @Value("\${ultistats.point-results.write-enabled:false}") private val pointResultWritesEnabled: Boolean,
 ) : EventService {
     @Transactional
@@ -394,8 +398,13 @@ class EventServiceImpl(
             }
         }
         pointLineups.bindIntroductions(match.id, incomingSlots)
-        match.eventLogRevision++
+        val previousLogRevision = match.eventLogRevision++
         matchService.recalculateScore(match.id)
+        val pause = entities.lastOrNull { it.eventType != EventType.PLAYER_SUBSTITUTION }
+        if (pause != null && (pause.eventType == EventType.TIMEOUT_START || pause.eventType == EventType.HALFTIME_START)) {
+            applicationEvents.publishEvent(MatchPauseStarted(match.id, pause.id, pause.effectiveOccurredAt,
+                previousLogRevision.takeIf { entities.size == 1 }))
+        }
         realtimePublisher.eventLogChanged(match.id, MatchRealtimeOperation.CREATED, entities.last().id)
         return AppendResult.Applied(entities.map { it.toStored() })
     }

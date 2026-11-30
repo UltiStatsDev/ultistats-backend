@@ -90,7 +90,7 @@ class ObsScoreboardService(
         }
     }.sortedWith(compareBy({ it.startedAt }, { it.id }))
 
-    private fun eventPause(rows: List<EventEntity>, teamIds: Set<UUID>): ObsScoreboardPause? {
+    internal fun eventPause(rows: List<EventEntity>, teamIds: Set<UUID>): ObsScoreboardPause? {
         var state: EventSequenceState = EventSequenceState.BeforeFirstPull
         try {
             for (row in rows) {

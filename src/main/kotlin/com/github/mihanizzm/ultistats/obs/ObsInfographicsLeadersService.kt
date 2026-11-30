@@ -29,7 +29,9 @@ class ObsInfographicsLeadersService(
     private val jdbc: JdbcTemplate,
     private val matches: SpringDataMatchRepository,
 ) {
-    fun exact(matchId: UUID): ObsLeadersSnapshot {
+    fun exact(matchId: UUID): ObsLeadersSnapshot = read(matchId, null).first
+
+    internal fun read(matchId: UUID, previousLogRevision: Long?): Pair<ObsLeadersSnapshot, String?> {
         val match = matches.findByIdAndDeletedAtIsNull(matchId) ?: throw AuthProblem(404, "OBS_SOURCE_MATCH_NOT_FOUND")
         val (stats, ordinaryAttempts) = statistics.getWithOrdinaryPassAttempts(matchId)
             ?: throw AuthProblem(404, "OBS_SOURCE_MATCH_NOT_FOUND")
@@ -51,9 +53,12 @@ class ObsInfographicsLeadersService(
             "SELECT point_id, revision FROM match_point_lineups WHERE match_id = ? ORDER BY point_id",
             { rs, _ -> rs.getObject(1).toString() to rs.getLong(2) }, matchId,
         )
-        val bytes = mapper.writeValueAsBytes(listOf(matchId, match.status, match.effectiveStartedAt, match.effectiveEndedAt,
-            match.eventLogRevision, lineupRevisions, identities, inputs))
-        val revision = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
-        return ObsLeadersSnapshot(matchId, match.status, revision, teams)
+        fun revision(logRevision: Long): String {
+            val bytes = mapper.writeValueAsBytes(listOf(matchId, match.status, match.effectiveStartedAt, match.effectiveEndedAt,
+                logRevision, lineupRevisions, identities, inputs))
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        }
+        return ObsLeadersSnapshot(matchId, match.status, revision(match.eventLogRevision), teams) to
+            previousLogRevision?.let(::revision)
     }
 }
