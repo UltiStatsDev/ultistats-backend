@@ -63,8 +63,9 @@ try {
         return animation;
       };
     });
-    const staff = mode === 'preview';
-    const scope = mode === 'auto' ? 'auto' : match;
+    const staff = mode.startsWith('preview');
+    const automatic = mode.endsWith('auto');
+    const scope = automatic ? 'auto' : match;
     const api = `/api/v1/obs/${staff ? 'previews' : 'sources'}/scoreboard/${scope}`;
     let payload = initial;
     let code = 200;
@@ -85,7 +86,7 @@ try {
           assert.equal(headers['x-ultistats-session-id'], identity.sessionId);
         }
         requests.push(path);
-        return route.fulfill({ status: code, json: mode === 'auto' ? { snapshot: payload } : payload });
+        return route.fulfill({ status: code, json: automatic ? { snapshot: payload } : payload });
       }
       if (staff && path === '/api/v1/installation') return route.fulfill({ json: {
         contractVersion: '1.0.0', installationId: identity.installationId, entryMode: 'SECURE',
@@ -99,12 +100,21 @@ try {
         account: { id: identity.accountId, login: 'fixture', displayName: 'Fixture', role: 'ORGANIZER', status: 'ACTIVE',
           mustChangePassword: false, createdAt: time, updatedAt: time },
       } });
+      if (path === '/uploads/fixture-team.svg') {
+        const headers = await request.allHeaders();
+        assert.equal(headers.authorization, undefined);
+        assert.equal(headers.referer, undefined);
+        return route.fulfill({
+          contentType: 'image/svg+xml',
+          body: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="30" fill="#4466bb"/></svg>',
+        });
+      }
       if (staff && path === '/staff-auth-v1.mjs') return route.fulfill({ contentType: 'text/javascript', body: helper });
       assert.match(path, /^\/(obs-sources|obs-preview|obs|auth)\/[\w-]+\.(html|mjs|css)$/);
       const type = { html: 'text/html', mjs: 'text/javascript', css: 'text/css' }[path.split('.').at(-1)];
       return route.fulfill({ contentType: type, body: await readFile(new URL(path.slice(1), staticRoot)) });
     });
-    const query = mode === 'auto' ? 'mode=auto' : `matchId=${match}`;
+    const query = automatic ? 'mode=auto' : `matchId=${match}`;
     await page.goto(`${origin}/${staff ? 'obs-preview' : 'obs-sources'}/scoreboard.html?${query}${staff ? '' : `#key=${key}`}`);
     const ready = () => page.waitForFunction(() => window.hasPoll());
     await ready();
@@ -286,7 +296,6 @@ try {
       frames: effect.getKeyframes().map(frame => frame.transform),
       duration: effect.getTiming().duration,
       easing: effect.getTiming().easing,
-      color: effect.getKeyframes()[0].color,
     })));
   const checkGoal = async (fixture, teamId, side, color) => {
     const animations = await motion(fixture);
@@ -296,7 +305,16 @@ try {
     assert.deepEqual(animations.map(animation => animation.frames).sort(), [
       ['translateY(0px)', 'translateY(-105%)'], ['translateY(105%)', 'translateY(0px)'],
     ]);
-    assert.equal(animations.find(animation => animation.color).color.toLowerCase(), color);
+    const painted = await fixture.page.locator('.scoreboard-score').evaluate(score => {
+      const incoming = score.getAnimations({ subtree: true }).find(animation =>
+        animation.effect.target.classList.contains('scoreboard-score-current'));
+      const time = incoming.currentTime;
+      incoming.currentTime = 0;
+      const color = getComputedStyle(incoming.effect.target).color;
+      incoming.currentTime = time;
+      return color;
+    });
+    assert.equal(painted, color);
   };
   const scoreTime = ({ page }, sample) => page.locator('.scoreboard-score').evaluate((score, time) => {
     for (const animation of score.getAnimations({ subtree: true })) animation.currentTime = time;
@@ -397,6 +415,133 @@ try {
   assert.equal(await text(previewGoals), '1 : 1');
   await previewGoals.close();
   cases.push('staff preview reduced motion and preference change within a transition');
+  const palette = {
+    background: '#1B3028', text: '#FCF8EA', caption: '#FF00FF',
+    teamAccents: { [teamA]: '#A3CA84', [teamB]: '#E3A97A' },
+  };
+  const sharedSnapshot = (a, revision, latestGoals = [], extra = {}) => {
+    const value = goalSnapshot(a, 3, revision, latestGoals, { palette, ...extra });
+    value.teams[0].photoUrl = '/uploads/fixture-team.svg';
+    value.profile.shortNames[teamA] = 'Кедр с длинным названием в эфирном табло'.repeat(2);
+    return value;
+  };
+  const computed = page => page.evaluate(() => {
+    const pixel = document.createElement('canvas').getContext('2d');
+    const rgb = color => {
+      pixel.clearRect(0, 0, 1, 1);
+      pixel.fillStyle = color;
+      pixel.fillRect(0, 0, 1, 1);
+      return [...pixel.getImageData(0, 0, 1, 1).data].slice(0, 3);
+    };
+    const roles = selector => {
+      const style = getComputedStyle(document.querySelector(selector));
+      return [rgb(style.backgroundColor), rgb(style.color)];
+    };
+    const plates = [...document.querySelectorAll('.scoreboard-team')].map(plate => {
+      const { backgroundColor, boxShadow, color } = getComputedStyle(plate);
+      const name = plate.querySelector('.scoreboard-name');
+      const badge = plate.querySelector('.scoreboard-logo');
+      return {
+        teamId: plate.dataset.teamId,
+        wash: rgb(backgroundColor), color: rgb(color),
+        stripe: boxShadow === 'none' ? null : rgb(boxShadow.match(/rgba?\([^)]+\)/)[0]),
+        name: name.textContent, ellipsis: name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow,
+        photo: Boolean(badge.querySelector('img')?.src.startsWith('blob:')),
+        initials: badge.querySelector('.scoreboard-initials').hidden ? null : badge.textContent,
+      };
+    });
+    return {
+      plates, center: roles('.scoreboard-middle'), clock: roles('.scoreboard-clock'), photo: roles('.scoreboard-logo'),
+      timing: roles('.scoreboard-timing'), score: document.querySelector('.scoreboard-score').textContent,
+      noticeColor: rgb(getComputedStyle(document.querySelector('.scoreboard-notice')).color),
+      width: document.querySelector('.scoreboard-bar').getBoundingClientRect().width,
+    };
+  });
+  const expectedRoles = [[27, 48, 40], [252, 248, 234]];
+  const original = sharedSnapshot(4, 1, [], { activePauses: [timeout()] });
+  const scoring = sharedSnapshot(5, 2, [goal(teamA, 2)], { activePauses: [timeout(), announcement] });
+  for (const mode of ['exact', 'auto', 'preview', 'preview-auto']) {
+    const shared = await fixture(mode, original, { viewport: { width: 1920, height: 1080 } });
+    await shared.page.locator('.scoreboard-team.right img').waitFor();
+    const active = await computed(shared.page);
+    assert.deepEqual(active.plates, [
+      { teamId: teamB, wash: [71, 75, 58], color: expectedRoles[1], stripe: [227, 169, 122],
+        name: 'Вектор', ellipsis: false, photo: false, initials: 'В' },
+      { teamId: teamA, wash: [57, 82, 60], color: expectedRoles[1], stripe: [163, 202, 132],
+        name: original.profile.shortNames[teamA], ellipsis: 'ellipsis', photo: true, initials: null },
+    ]);
+    for (const role of ['center', 'clock', 'timing', 'photo']) assert.deepEqual(active[role], expectedRoles);
+    assert.deepEqual(active.noticeColor, expectedRoles[1]);
+    assert.equal(active.score, '3 : 4');
+    assert.equal(active.width, 1920);
+    await shared.expectLabels([labels.a]);
+    if (mode === 'exact') {
+      await screenshot(shared.page, 'shared-scoreboard-1920.png');
+      const swapped = structuredClone(original);
+      swapped.profile.swapped = false;
+      await shared.deliver(swapped);
+      assert.deepEqual((await computed(shared.page)).plates, active.plates.toReversed());
+      assert.equal(await text(shared), '4 : 3');
+
+      await shared.deliver(scoring);
+      await checkGoal(shared, teamA, 1, 'rgb(163, 202, 132)');
+      await scoreTime(shared, 65);
+      await shared.setTime(120);
+      await shared.page.evaluate(() => {
+        const root = document.querySelector('#scoreboard');
+        window.liveAnimations = root.getAnimations({ subtree: true });
+        window.liveTimes = window.liveAnimations.map(animation => animation.currentTime);
+        window.liveNodes = ['.scoreboard-bar', '.scoreboard-clock', '.scoreboard-timing', '.scoreboard-team.right img']
+          .map(selector => root.querySelector(selector));
+      });
+
+      const changed = { ...palette, background: '#193029', text: '#FEFDFB', teamAccents: { ...palette.teamAccents, [teamA]: '#00FF00' } };
+      await shared.deliver({ ...scoring, palette: changed });
+      await checkGoal(shared, teamA, 1, 'rgb(0, 255, 0)');
+      const stable = () => shared.page.evaluate(() => {
+        const actual = document.querySelector('#scoreboard').getAnimations({ subtree: true });
+        return window.liveNodes.every(node => node.isConnected) && actual.length === window.liveAnimations.length &&
+          actual.every(animation => window.liveAnimations.includes(animation) &&
+            animation.currentTime === window.liveTimes[window.liveAnimations.indexOf(animation)]);
+      });
+      assert.ok(await stable());
+      assert.deepEqual((await computed(shared.page)).center, [[25, 48, 41], [254, 253, 251]]);
+
+      await shared.deliver({ ...scoring, palette: { ...changed, teamAccents: { [teamA]: '#00FF00' } } });
+      assert.ok(await stable());
+      await checkGoal(shared, teamA, 1, 'rgb(248, 113, 113)');
+      const legacy = await computed(shared.page);
+      assert.deepEqual(legacy.center, [[23, 32, 46], [255, 255, 255]]);
+      assert.deepEqual(legacy.plates.map(plate => [plate.wash, plate.stripe]), [
+        [[51, 68, 136], null], [[248, 113, 113], null],
+      ]);
+      await shared.deliver({ ...scoring, palette: undefined });
+      assert.deepEqual(await computed(shared.page), legacy);
+      assert.ok(await stable());
+      await shared.deliver(scoring);
+      assert.ok(await stable());
+      await checkGoal(shared, teamA, 1, 'rgb(163, 202, 132)');
+    }
+
+    await shared.deliver({ ...(mode === 'exact' ? scoring : original), palette: undefined });
+    const legacy = await computed(shared.page);
+    assert.deepEqual(legacy.center, [[23, 32, 46], [255, 255, 255]]);
+    assert.ok(legacy.plates.every(plate => plate.stripe === null));
+    assert.deepEqual(legacy.plates.map(plate => plate.wash), [[51, 68, 136], [248, 113, 113]]);
+    assert.equal(legacy.score, mode === 'exact' ? '3 : 5' : '3 : 4');
+    assert.equal(await shared.page.locator('.scoreboard-clock').textContent(), '01:00');
+    if (mode === 'exact') {
+      await shared.page.locator('#scoreboard').evaluate(async root => {
+        const animations = root.getAnimations({ subtree: true });
+        for (const animation of animations) animation.finish();
+        await Promise.all(animations.map(animation => animation.finished));
+      });
+      await screenshot(shared.page, 'legacy-scoreboard-1920.png');
+    }
+    await shared.close();
+    cases.push(`${mode} palette, exact wash and stripe at 1920 × 1080, team photo/name/score, shared roles and legacy restoration`);
+  }
+
   for (const entry of cases) console.log(`PASS ${entry}`);
 } finally {
   await browser.close();
