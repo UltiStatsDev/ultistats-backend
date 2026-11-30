@@ -226,7 +226,7 @@ try {
   await page.reload();
   await show(['50.0 %','60.0 %','0.0 %','40.0 %']);
   assert.equal(await page.locator('.postmatch-row').count(),6);
-  assert.equal(await page.locator('#infographics').evaluate(node=>getComputedStyle(node).animationName),'postmatch-appear');
+  assert.equal(await page.locator('#infographics').evaluate(node=>getComputedStyle(node).animationName),'none');
   assert.deepEqual(await page.locator('.postmatch-row').nth(1).locator('.postmatch-fill').evaluateAll(bars=>bars.map(bar=>bar.style.width)),['75%','100%']);
   const bounds = await page.locator('#infographics').boundingBox();
   await page.waitForTimeout(1250);

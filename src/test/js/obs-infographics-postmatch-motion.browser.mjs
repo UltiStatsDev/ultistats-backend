@@ -77,7 +77,7 @@ try {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     let serverOffset = 0, presentation = stats(4, 0, 'AUTO', 3), revision = fixture.presentationRevision;
-    let denied = false, responded = 0;
+    let denied = false, responded = 0, rosterExit, unavailable = false;
     await context.route('**/*', async route => {
       const request = route.request();
       const {origin:requestOrigin, pathname} = new URL(request.url());
@@ -96,8 +96,9 @@ try {
         ? headers['x-staff-fixture'] === 'OBS_ADMIN' && headers.authorization === undefined
         : headers.authorization === 'Bearer ' + key && headers['x-staff-fixture'] === undefined;
       if (!authorized || denied) return route.fulfill({status:403});
+      if (unavailable) return route.fulfill({status:503});
       responded++;
-      const snapshot = {...fixture, serverNow:instant(serverOffset), statsPresentation:presentation, presentationRevision:revision};
+      const snapshot = {...fixture, serverNow:instant(serverOffset), statsPresentation:presentation, presentationRevision:revision, rosterExit};
       return route.fulfill({json:mode === 'AUTO' ? {snapshot} : snapshot});
     });
     await page.clock.install({time:start - 100});
@@ -188,12 +189,106 @@ try {
     assertFills((await frame()).fills, 1);
     assert.deepEqual((await frame()).numbers, exactNumbers);
 
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    const overlay = page.locator('#infographics');
+    const timed = (generation, entry, origin = 'MANUAL') => ({
+      ...stats(generation, entry + 350, origin), enterStartedAt:instant(entry),
+    });
+    const animation = () => overlay.evaluate(element => {
+      const moving = element.getAnimations().find(animation =>
+        animation.effect.getKeyframes().some(frame => frame.transform));
+      return moving && {id:moving.id, timing:moving.effect.getTiming(), frames:moving.effect.getKeyframes()};
+    });
+    const curve = 'cubic-bezier(0.22, 0.75, 0.25, 1)';
+
+    presentation = timed(7, 7100, 'AUTO');
+    serverOffset = 7000;
+    await page.reload({waitUntil:'networkidle'});
+    assert.equal(await panel.count(), 0);
+    await page.clock.runFor(112);
+    await panel.waitFor({state:'attached',timeout:1500});
+    const entry = await animation();
+    assert.equal(entry.timing.duration, 350);
+    assert.equal(entry.timing.easing, curve);
+    assert.match(entry.frames[0].transform, /^translateY\(calc\(/);
+    assert.equal(entry.frames[1].transform, 'translateY(0px)');
+    const entered = await frame();
+    assert.match(entered.numbers[1], /^[!?%@#&]{3}$/);
+    assert.ok(entered.fills[4] < 1);
+
+    serverOffset = 7460;
+    await page.reload();
+    assert.equal(await animation(), undefined);
+    assert.deepEqual((await frame()).numbers, exactNumbers);
+    assert.ok((await frame()).fills[4] < 50);
+    await page.clock.runFor(1985);
+    assert.equal(await animation(), undefined);
+    assertFills((await frame()).fills, 1);
+    await page.clock.runFor(20);
+    const naturalExit = await animation();
+    assert.ok(naturalExit.timing.duration <= 350 && naturalExit.timing.duration > 320);
+    assert.equal(naturalExit.timing.easing, curve);
+    assertFills((await frame()).fills, 1);
+    await page.clock.runFor(350);
+    assert.equal(await panel.count(), 0);
+
+    presentation = timed(8, 10000);
+    serverOffset = 10000;
+    await page.reload();
+    const position = await overlay.evaluate(element => {
+      const entry = element.getAnimations().find(animation =>
+        animation.effect.getKeyframes().some(frame => frame.transform));
+      entry.pause();
+      entry.currentTime = 120;
+      return getComputedStyle(element).transform;
+    });
+    assert.ok(Number(position.slice(0,-1).split(', ').at(-1)) > 0, position);
+    presentation = null;
+    serverOffset = 10120;
+    rosterExit = {generation:id(8), kind:'STATS', startsAt:instant(10120), endsAt:instant(10470)};
+    const stopResponse = page.waitForResponse(response => new URL(response.url()).pathname === path);
+    await page.clock.runFor(178);
+    await (await stopResponse).finished();
+    await page.locator('#infographics[data-stats-motion="exiting"]').waitFor();
+    assert.equal((await animation()).frames[0].transform, position);
+    await overlay.evaluate(element => { element.getAnimations()[0].id = 'original-exit'; });
+    const repeatResponse = page.waitForResponse(response => new URL(response.url()).pathname === path);
+    serverOffset = 10356;
+    await page.clock.runFor(175);
+    await (await repeatResponse).finished();
+    assert.equal((await animation()).id, 'original-exit');
+    await page.clock.runFor(118);
+    assert.equal(await panel.count(), 0);
+
+    serverOffset = 10450;
+    await page.reload();
+    assert.equal(await panel.count(), 0);
+    rosterExit = undefined;
+    presentation = timed(9, 11000);
+    serverOffset = 11000;
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await page.reload();
+    await panel.waitFor();
+    assert.equal(await animation(), undefined);
+    assertFills((await frame()).fills, 1);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    unavailable = true;
+    await page.clock.runFor(180);
+    await page.getByText('Инфографика: переподключение…').waitFor();
+    assert.equal(await panel.count(), 0);
+    unavailable = false;
+    serverOffset = 11500;
+    await page.clock.runFor(1000);
+    await panel.waitFor();
+    assert.equal(await animation(), undefined);
+
     if (mode === 'staff') {
       await page.emulateMedia({reducedMotion:'no-preference'});
       const staticUrl = origin + url + '&view=stats';
       await page.goto(staticUrl);
       assertFills((await frame()).fills, 1);
       assert.deepEqual((await frame()).numbers, exactNumbers);
+      assert.equal(await overlay.evaluate(element => element.getAnimations().length), 0);
       denied = true;
       await page.reload();
       await page.getByText('Ссылка недоступна').waitFor();
@@ -201,7 +296,7 @@ try {
     }
     assert.deepEqual(errors, []);
     await context.close();
-    console.log(`${mode}: server-clock motion, repeated snapshots, expiry, fresh manual show, and reduced motion`);
+    console.log(`${mode}: entry/reading/exit, repeated stop, replay, reconnect, reduced motion, and legacy snapshots`);
   }
 } finally {
   await browser.close();

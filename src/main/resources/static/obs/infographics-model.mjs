@@ -23,7 +23,8 @@ export function validateInfographics(value, matchId, origin = globalThis.locatio
   if (stats != null && (!finished || stats.kind !== 'STATS' ||
       !['AUTO','MANUAL'].includes(stats.origin) || stats.matchId !== matchId || !uuid.test(stats.generation) ||
       !Number.isInteger(stats.pageSeconds) || stats.pageSeconds <= 0 ||
-      Date.parse(stats.expiresAt) - Date.parse(stats.startedAt) !== stats.pageSeconds * 1000)) invalid();
+      Date.parse(stats.expiresAt) - Date.parse(stats.startedAt) !== stats.pageSeconds * 1000 ||
+      (stats.enterStartedAt != null && Date.parse(stats.startedAt) - Date.parse(stats.enterStartedAt) !== rosterMotionMs))) invalid();
   if (value.phase.lineupStartedAt != null && (!Number.isFinite(Date.parse(value.phase.lineupStartedAt)) ||
       !uuid.test(value.phase.pointId) || !Number.isSafeInteger(value.phase.lineupRevision) ||
       !['CONFIRMED','LEGACY_POINT_OPEN'].includes(value.phase.anchorKind))) invalid();
@@ -51,11 +52,12 @@ export function validateInfographics(value, matchId, origin = globalThis.locatio
   });
   validatePlayerPresentation(value, teams);
   const exit = value.rosterExit;
+  const nextEntry = stats?.enterStartedAt ?? value.playerPresentation?.enterStartedAt;
   if (exit != null && (!uuid.test(exit.generation) ||
+      (exit.kind != null && (exit.kind !== 'STATS' || !finished)) ||
       Date.parse(exit.endsAt) - Date.parse(exit.startsAt) !== rosterMotionMs ||
       Date.parse(exit.startsAt) > Date.parse(value.serverNow) ||
-      (value.playerPresentation?.enterStartedAt != null &&
-        Date.parse(value.playerPresentation.enterStartedAt) < Date.parse(exit.endsAt)))) invalid();
+      (nextEntry != null && Date.parse(nextEntry) < Date.parse(exit.endsAt)))) invalid();
   return {...value,postmatch,teams,leaderPresentation};
 }
 
@@ -131,26 +133,26 @@ const isOnAir = (command, now) =>
   command && now >= Date.parse(command.startedAt) && now < Date.parse(command.expiresAt);
 
 // Scheduled entry, reading and exit all use the original server epoch.
-export function rosterMotion(snapshot, now) {
+export function infographicMotion(snapshot, now) {
   const exit = snapshot?.rosterExit;
   if (exit && now < Date.parse(exit.endsAt)) {
-    return {phase:'exiting', generation:exit.generation, startsAt:Date.parse(exit.startsAt), endsAt:Date.parse(exit.endsAt)};
+    return {phase:'exiting', kind:exit.kind, generation:exit.generation, startsAt:Date.parse(exit.startsAt), endsAt:Date.parse(exit.endsAt)};
   }
-  const command = snapshot?.playerPresentation;
+  const command = snapshot?.statsPresentation ?? snapshot?.playerPresentation;
   if (command?.enterStartedAt == null) return null;
-  const {generation} = command;
+  const {generation, kind} = command;
   const enter = Date.parse(command.enterStartedAt);
   const reading = Date.parse(command.startedAt);
   const leave = Date.parse(command.expiresAt);
-  if (now < enter) return {phase:'pending', generation, endsAt:enter};
-  if (now < reading && now < leave) return {phase:'entering', generation, startsAt:enter, endsAt:reading};
-  if (now < leave) return {phase:'reading', generation, endsAt:leave};
-  if (now < leave + rosterMotionMs) return {phase:'exiting', generation, startsAt:leave, endsAt:leave+rosterMotionMs};
+  if (now < enter) return {phase:'pending', kind, generation, endsAt:enter};
+  if (now < reading && now < leave) return {phase:'entering', kind, generation, startsAt:enter, endsAt:reading};
+  if (now < leave) return {phase:'reading', kind, generation, endsAt:leave};
+  if (now < leave + rosterMotionMs) return {phase:'exiting', kind, generation, startsAt:leave, endsAt:leave+rosterMotionMs};
   return null;
 }
 
 export function infographicsPage(snapshot, serverNow) {
-  const motion = rosterMotion(snapshot, serverNow);
+  const motion = infographicMotion(snapshot, serverNow);
   if (motion?.phase === 'pending' || motion?.phase === 'exiting') return null;
   const command = snapshot?.leaderPresentation;
   if (isOnAir(command, serverNow)) {
@@ -168,7 +170,7 @@ export function infographicsPage(snapshot, serverNow) {
     }
   }
   const stats = snapshot?.statsPresentation;
-  if (isOnAir(stats, serverNow)) {
+  if (motion?.kind === 'STATS' || isOnAir(stats, serverNow)) {
     return {...snapshot,phase:{...snapshot.phase,kind:'POSTMATCH'}};
   }
   const players = snapshot?.playerPresentation;

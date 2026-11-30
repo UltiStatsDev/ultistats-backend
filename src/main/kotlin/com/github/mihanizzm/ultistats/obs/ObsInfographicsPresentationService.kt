@@ -22,7 +22,7 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
 
-private const val ROSTER_NOTICE_MILLIS = 1100L
+private const val PANEL_NOTICE_MILLIS = 1100L
 
 enum class ObsPresentationBinding { EXACT, AUTO }
 enum class ObsPresentationKind { LEADERS, STATS, ROSTER, POINT }
@@ -81,7 +81,7 @@ data class ObsPresentationReceipt(
     val generation: UUID, val matchId: UUID, val startedAt: Instant, val expiresAt: Instant, val pageSeconds: Int,
     val kind: ObsPresentationKind, val origin: ObsPresentationOrigin,
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
-    @field:Schema(description = "Server epoch for player infographic entry. startedAt begins reading")
+    @field:Schema(description = "Server epoch for panel entry. startedAt begins reading")
     val enterStartedAt: Instant? = null,
 )
 
@@ -89,6 +89,9 @@ data class ObsRosterExit(
     val generation: UUID,
     val startsAt: Instant,
     val endsAt: Instant = startsAt.plusMillis(PLAYER_MOTION_MILLIS),
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    @field:Schema(description = "STATS for a postmatch exit. Omitted for player panels", allowableValues = ["STATS"])
+    val kind: ObsPresentationKind? = null,
 )
 
 data class ObsLeaderPresentation(
@@ -122,6 +125,8 @@ class ObsInfographicsPresentationService(
         val rosterMotion: Boolean, val priorExit: ObsRosterExit?, val leaders: List<ObsTeamLeaders>,
         val baseRosterPhaseToken: String? = null,
         val previousPauseInput: String? = null,
+        @get:JsonInclude(JsonInclude.Include.NON_DEFAULT)
+        val statsMotion: Boolean = false,
     )
 
     private data class Command(
@@ -140,12 +145,15 @@ class ObsInfographicsPresentationService(
             if (prior != null) return prior
             val end = entry.expiresAt ?: return null
             return if (!hidden && entry.enterStartedAt != null && now >= end &&
-                now < end.plusMillis(PLAYER_MOTION_MILLIS)) ObsRosterExit(entry.generation, end) else null
+                now < end.plusMillis(PLAYER_MOTION_MILLIS)) panelExit(end) else null
         }
 
         fun interrupt(now: Instant): ObsRosterExit? =
             exiting(now) ?: entry.enterStartedAt?.takeIf { !hidden && now >= it && now < checkNotNull(entry.expiresAt) }
-                ?.let { ObsRosterExit(entry.generation, now) }
+                ?.let { panelExit(now) }
+
+        private fun panelExit(start: Instant) = ObsRosterExit(entry.generation, start,
+            kind = entry.kind.takeIf { it == ObsPresentationKind.STATS })
 
         fun takesOverRoster(phase: ObsActivePhase?) =
             phase?.kind == ObsPresentationKind.ROSTER && content?.baseRosterPhaseToken == phase.phaseToken
@@ -278,11 +286,14 @@ class ObsInfographicsPresentationService(
         val ratings = leaders.exact(matchId)
         check(ratings.status == MatchStatus.FINISHED)
         val policy = settings.get()
-        val start = launchTime()
+        val now = launchTime()
         for ((binding, selectionRevision) in listOf(exact to null, automatic to selection?.revision)) {
             if (binding == automatic && selectionRevision == null) continue
-            val entry = finiteEntry(matchId, ObsPresentationKind.STATS, ObsPresentationOrigin.AUTO, start, policy.statsSeconds, 1)
-            check(append(entry, UUID.randomUUID(), binding, latest(binding), input(ratings, selectionRevision), policy.revision))
+            val entry = panelEntry(matchId, ObsPresentationKind.STATS, ObsPresentationOrigin.AUTO, now,
+                policy.statsSeconds, 1, priorExit = null)
+            val content = PresentationContent(false, null, emptyList(), statsMotion = true)
+            check(append(entry, UUID.randomUUID(), binding, latest(binding), input(ratings, selectionRevision),
+                policy.revision, mapper.writeValueAsString(content)))
         }
     }
 
@@ -346,15 +357,12 @@ class ObsInfographicsPresentationService(
         val pause = pauseCommand(base, selectionRevision)
         val priorExit = previous?.takeIf { it.entry.matchId == ratings.matchId && it.appliesTo(revision, pause) }?.interrupt(now)
         val roster = request.kind == ObsPresentationKind.ROSTER
-        // Announce a fresh entry during the normal 1 s idle poll, without accelerating idle readers.
-        val start = priorExit?.endsAt ?: if (roster) now.plusMillis(ROSTER_NOTICE_MILLIS) else now
-        val entry = finiteEntry(ratings.matchId, request.kind, ObsPresentationOrigin.MANUAL,
-            if (roster) start.plusMillis(PLAYER_MOTION_MILLIS) else start, seconds, slotCount)
-            .copy(enterStartedAt = start.takeIf { roster })
+        val stats = request.kind == ObsPresentationKind.STATS
+        val entry = panelEntry(ratings.matchId, request.kind, ObsPresentationOrigin.MANUAL, now, seconds, slotCount, priorExit)
         val teams = if (request.kind == ObsPresentationKind.LEADERS) ratings.teams else emptyList()
         val rosterPhase = currentPhase(base, selectionRevision)?.takeIf { roster && it.kind == ObsPresentationKind.ROSTER }
-        val teamsJson = mapper.writeValueAsString(if (roster || priorExit != null)
-            PresentationContent(roster, priorExit, teams, rosterPhase?.phaseToken) else teams)
+        val teamsJson = mapper.writeValueAsString(if (roster || stats || priorExit != null)
+            PresentationContent(roster, priorExit, teams, rosterPhase?.phaseToken, statsMotion = stats) else teams)
         if (!append(entry, request.operationId, binding, previous, revision, currentSettings.revision, teamsJson)) {
             // Global operation IDs can race across bindings even though each binding is serialized.
             return retry(request, binding) ?: conflict("OBS_PRESENTATION_GENERATION_STALE")
@@ -363,6 +371,18 @@ class ObsInfographicsPresentationService(
     }
 
     private fun launchTime() = clock.instant().truncatedTo(ChronoUnit.MICROS)
+
+    private fun panelEntry(
+        matchId: UUID, kind: ObsPresentationKind, origin: ObsPresentationOrigin, now: Instant,
+        seconds: Int, slots: Long, priorExit: ObsRosterExit?,
+    ): Entry {
+        // Announce a fresh entry during the normal 1 s idle poll.
+        val moving = kind == ObsPresentationKind.ROSTER || kind == ObsPresentationKind.STATS
+        val start = priorExit?.endsAt ?: if (moving) now.plusMillis(PANEL_NOTICE_MILLIS) else now
+        val reading = if (moving) start.plusMillis(PLAYER_MOTION_MILLIS) else start
+        return finiteEntry(matchId, kind, origin, reading, seconds, slots)
+            .copy(enterStartedAt = start.takeIf { moving })
+    }
 
     private fun finiteEntry(
         matchId: UUID, kind: ObsPresentationKind, origin: ObsPresentationOrigin, start: Instant, seconds: Int, slots: Long,
@@ -393,7 +413,7 @@ class ObsInfographicsPresentationService(
             ?: conflict("OBS_PRESENTATION_GENERATION_STALE")
         if (current.hidden) return
         val content = current.content
-        val teamsJson = if (content?.rosterMotion == true)
+        val teamsJson = if (current.entry.enterStartedAt != null && content != null)
             mapper.writeValueAsString(content.copy(priorExit = current.interrupt(launchTime()))) else current.teamsJson
         jdbc.update("UPDATE obs_infographics_presentations SET hidden = TRUE, teams_json = ? WHERE generation = ?", teamsJson, generation)
     }
@@ -515,7 +535,7 @@ class ObsInfographicsPresentationService(
                 ObsPresentationKind.valueOf(rs.getString("kind")), ObsPresentationOrigin.valueOf(rs.getString("origin")),
                 start, rs.getTimestamp("expires_at")?.toInstant(),
                 rs.getObject("page_seconds", Int::class.javaObjectType), rs.getString("phase_token"),
-                start.minusMillis(PLAYER_MOTION_MILLIS).takeIf { content?.rosterMotion == true })
+                start.minusMillis(PLAYER_MOTION_MILLIS).takeIf { content?.rosterMotion == true || content?.statsMotion == true })
             Command(entry, rs.getString("binding"), rs.getLong("ordinal"), rs.getObject("prior_generation", UUID::class.java),
                 rs.getString("input_revision"), rs.getLong("settings_revision"), rs.getBoolean("hidden"), teamsJson, content)
         }, value,

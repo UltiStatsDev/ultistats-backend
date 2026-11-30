@@ -8,7 +8,7 @@
   height: 24em;
   min-height: 0;
   font-size: clamp(5px, min(1.45vw, 3.7vh), 28px);
-  animation: postmatch-appear 220ms ease-out;
+  animation: none;
 }
 
 .postmatch-panel {
@@ -113,11 +113,6 @@
     right: 5%;
     font-size: clamp(5px, min(1.75vw, 3.7vh), 13px);
   }
-}
-
-@keyframes postmatch-appear { from { opacity: 0; } to { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) {
-  #infographics[data-graphic-kind="postmatch"] { animation: none; }
 }
 
 .postmatch-scramble-slot {
