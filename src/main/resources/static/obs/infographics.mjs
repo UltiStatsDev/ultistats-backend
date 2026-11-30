@@ -207,7 +207,7 @@ function setLeaderValue(cell, target, previous = target) {
     if (index) run.append(node('span',passSeparator,'leader-separator'));
     const segment = fraction ? node('span','','leader-fraction-part') : run;
     const old = before.length === parts.length ? before[index] : '';
-    const shift = old.length - part.length;
+    const shift = fraction && index === 1 ? 0 : old.length - part.length;
     for (const [i,character] of Array.from(part).entries()) {
       if (!/[0-9]/.test(character) || character === old[i + shift]) {
         segment.append(character);
@@ -464,7 +464,12 @@ function settleSwipe(view) {
 }
 function accept(value) {
   if (disposed) return;
+  const advance = value && snapshot?.matchId === value.matchId ? Date.parse(value.serverNow) - clock.current() : 0;
   if (!clock.accept(value)) return;
+  // Only a forward server correction moves mounted swipes. Duplicate polls keep their timeline.
+  if (advance > 0) {
+    leaderView?.sides.forEach(side => side.slide?.forEach(slide => {slide.startTime -= advance;}));
+  }
   if (snapshot?.matchId !== value?.matchId) {clear();keepPhotos(null);}
   snapshot=value;render();
   keepPhotos(value);

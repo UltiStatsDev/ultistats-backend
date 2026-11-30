@@ -176,6 +176,18 @@ try {
     await page.clock.runFor(190);
     assert.deepEqual(await names(),['Борис','Юрий']);
     assert.equal(await plate.locator('.leader-symbol').count(),0);
+    server = 2390;
+    await open();
+    const beforeJump = await animations();
+    server = 2660;
+    await pollAfter(175);
+    const afterJump = await animations();
+    assert.equal(afterJump.length,2);
+    assert.ok(afterJump.every((animation,i) => beforeJump[i].start-animation.start >= 80),
+      JSON.stringify({beforeJump,afterJump}));
+    await page.clock.runFor(50);
+    assert.deepEqual(await animations(),[]);
+
     server = 2850;
     await open();
     assert.deepEqual(await names(),['Борис','Юрий']);
@@ -189,6 +201,17 @@ try {
       await page.locator('[data-leader-motion=entering][data-category=defense]').waitFor();
       assert.deepEqual(await names(),['Вера']);
       assert.equal(await plate.locator('.leader-symbol').count(),0);
+
+      presentation = structuredClone(scheduled);
+      presentation.teams[0].attack[1].components.ordinaryPassAttempts = 129;
+      server = 350;
+      await open();
+      const originalSlash = (await geometry()).separator;
+      await page.clock.runFor(2000);
+      assert.deepEqual((await geometry()).separator,originalSlash);
+      const denominator = plate.locator('.leader-fraction-part').nth(1);
+      assert.equal(await denominator.evaluate(part=>part.firstChild.nodeValue),'1');
+      assert.equal(await denominator.locator('.leader-symbol').count(),2);
     }
 
     if (mode === 'AUTO') {
