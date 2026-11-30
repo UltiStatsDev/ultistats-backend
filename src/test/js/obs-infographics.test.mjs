@@ -341,6 +341,22 @@ test('scheduled leader categories read on separate clocks with no overlap or ski
   assert.deepEqual([1100,3449,3450,5449,5800].map(ms => page(ms).teams.map(t=>t.leader?.number)),
     [[1,3],[1,3],[2,3],[2,3],[undefined,4]]);
   assert.equal(page(1450).nextPageChangeAt,epoch+3450);
+  const swipe = page(3550).swipe;
+  assert.equal(swipe.startsAt,epoch+3450);
+  assert.equal(swipe.endsAt,epoch+3800);
+  assert.deepEqual(swipe.outgoing.map(player=>player?.number ?? null),[1,null]);
+  assert.equal(page(3449).swipe,null);
+  assert.equal(page(3800).swipe,null);
+  assert.equal(page(5800).swipe,null);
+
+  const old = {...value.leaderPresentation,categoryCycles:undefined,expiresAt:iso(7450)};
+  const legacy = validateInfographics({...value,leaderPresentation:old},id(1));
+  const legacyPage = ms => infographicsPage(legacy,epoch+ms);
+  assert.equal(legacyPage(1450).nextPageChangeAt,epoch+3450);
+  assert.deepEqual(legacyPage(3550).swipe,swipe);
+  assert.equal(legacyPage(5450).category,'defense');
+  assert.equal(legacyPage(5450).swipe,null);
+
   assert.equal(motion(5799).category,'attack');
   assert.equal(motion(5800).category,'defense');
   assert.equal(page(5450),null);
