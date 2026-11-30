@@ -96,7 +96,7 @@ try {
   const context=await browser.newContext({viewport:{width:1920,height:1080}}), page=await context.newPage(), errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.goto(key.url);await page.waitForSelector('.person');
-  assert.equal(await page.locator('h2').textContent(),'Состав поинта');
+  assert.equal(await page.locator('h2').textContent(),'Состав розыгрыша');
   assert.deepEqual(await page.locator('.team-grid').evaluateAll(ns=>ns.map(n=>n.children.length)),[5,4]);
   const bounds=await page.locator('#infographics').boundingBox();
   await page.waitForFunction(()=>document.querySelector('.team-strip p')?.textContent==='6–7 из 7');
@@ -106,7 +106,7 @@ try {
   assert.equal(await card.locator('.name').textContent(),'Игрок неизвестен');
   await page.waitForTimeout(250);await page.screenshot({path:`${evidence}/lineup-1920.png`});
   await page.reload();await page.waitForSelector('.person');
-  assert.equal(await page.locator('h2').textContent(),'Состав поинта');
+  assert.equal(await page.locator('h2').textContent(),'Состав розыгрыша');
   await page.setViewportSize({width:320,height:180});await page.emulateMedia({reducedMotion:'reduce'});
   const small=await page.locator('#infographics').boundingBox();assert.ok(small.x>=0&&small.y>=0&&small.x+small.width<=320&&small.y+small.height<=180);
   assert.equal(await page.locator('.team-grid').first().evaluate(n=>getComputedStyle(n).animationName),'none');
@@ -120,7 +120,7 @@ try {
   const empty={expectedLogRevision:4,teams:teams.map(teamId=>({teamId,entries:[]}))};
   await confirm(next.pointId,empty);snapshot=await read();assert.equal(snapshot.phase.kind,'LINEUP');
   assert.deepEqual(snapshot.teams.map(t=>t.places),[[],[]]);
-  await page.waitForFunction(()=>document.querySelector('h2')?.textContent==='Состав поинта'&&document.querySelectorAll('.person').length===0);
+  await page.waitForFunction(()=>document.querySelector('h2')?.textContent==='Состав розыгрыша'&&document.querySelectorAll('.person').length===0);
   await call(`${path}/point-lineups/${point.pointId}/slots/${slot}`,{method:'PATCH',headers:capability,body:{participantId:players[0][6],expectedLineupRevision:1,expectedClosingEventId:goal.id}});
   await undo();assert.equal((await read()).phase.kind,'HIDDEN');
   for(let i=0;i<3;i++) await undo();
@@ -136,7 +136,7 @@ try {
   snapshot=await read();assert.equal(snapshot.phase.kind,'ROSTER');
   await page.waitForFunction(()=>document.querySelector('h2')?.textContent==='Ростер команд');
   sql(`UPDATE matches SET started_at=now()-interval '16 seconds' WHERE id='${match}';`);
-  await page.waitForFunction(()=>document.querySelector('h2')?.textContent==='Состав поинта');
+  await page.waitForFunction(()=>document.querySelector('h2')?.textContent==='Состав розыгрыша');
   assert.equal((await read()).phase.kind,'LINEUP');
   assert.deepEqual(errors,[]);
   results.push('real served renderer: five-card pages/short side hold, TEMP exact label/no jersey, stable frame, reload, narrow/reduced motion, empty state, first roster pass, legacy NULL stable fallback');
