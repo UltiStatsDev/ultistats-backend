@@ -45,3 +45,5 @@ h3{font-size:.85em;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:n
 @keyframes leader-swap {from{opacity:0;transform:translateX(12px)}to{opacity:1;transform:translateX(0)}}
 @container (max-width:700px) {#infographics[data-graphic-kind=leaders] {left:5%;right:5%}}
 @media(prefers-reduced-motion:reduce) {#infographics[data-graphic-kind=leaders],.leader-detail {animation:none}}
+
+#infographics[data-roster-motion]{animation:none}

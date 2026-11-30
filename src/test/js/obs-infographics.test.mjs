@@ -210,3 +210,40 @@ test('phase hide keeps the next scheduled phase playable without a fresh poll', 
   assert.equal(at(14),null);
   assert.equal(at(15).phase.kind,'LINEUP');
 });
+
+test('motion roster reads from the end of entry and honors its full page budget', async () => {
+  const {rosterMotion} = await import('../../main/resources/static/obs/infographics-model.mjs');
+  const value = fixture();
+  const t = Date.parse(started);
+  const iso = ms => new Date(t+ms).toISOString();
+  value.playerPresentation = {kind:'ROSTER',origin:'MANUAL',generation:id(500),matchId:id(1),
+    enterStartedAt:iso(0),startedAt:iso(350),expiresAt:iso(6350),pageSeconds:2};
+  const checked = validateInfographics(value,id(1));
+  assert.equal(infographicsPage(checked,t+20).playerGeneration,id(500));
+  assert.equal(rosterMotion(checked,t+349).phase,'entering');
+  assert.equal(rosterMotion(checked,t+350).phase,'reading');
+  assert.equal(infographicsPage(checked,t+2349).page,0);
+  assert.equal(infographicsPage(checked,t+2350).page,1);
+  assert.equal(infographicsPage(checked,t+6349).page,2);
+  assert.equal(rosterMotion(checked,t+6350).phase,'exiting');
+  assert.equal(rosterMotion(checked,t+6699).endsAt,t+6700);
+  assert.equal(rosterMotion(checked,t+6700),null);
+  value.playerPresentation.enterStartedAt = iso(1);
+  assert.throws(()=>validateInfographics(value,id(1)));
+});
+
+test('a replacement is gated by the authoritative outgoing generation and ends on the same boundary', async () => {
+  const {rosterMotion} = await import('../../main/resources/static/obs/infographics-model.mjs');
+  const value = fixture();
+  const t = Date.parse(started);
+  const iso = ms => new Date(t+ms).toISOString();
+  value.serverNow = iso(120);
+  value.rosterExit = {generation:id(500),startsAt:iso(110),endsAt:iso(460)};
+  value.playerPresentation = {kind:'ROSTER',origin:'MANUAL',generation:id(501),matchId:id(1),
+    enterStartedAt:iso(460),startedAt:iso(810),expiresAt:iso(6810),pageSeconds:2};
+  const checked = validateInfographics(value,id(1));
+  assert.equal(rosterMotion(checked,t+120).generation,id(500));
+  assert.equal(infographicsPage(checked,t+459),null);
+  assert.equal(rosterMotion(checked,t+460).generation,id(501));
+  assert.equal(infographicsPage(checked,t+460).page,0);
+});

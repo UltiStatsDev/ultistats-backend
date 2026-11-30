@@ -21,6 +21,9 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
 
+private const val ROSTER_MOTION_MILLIS = 350L
+private const val ROSTER_NOTICE_MILLIS = 1100L
+
 enum class ObsPresentationBinding { EXACT, AUTO }
 enum class ObsPresentationKind { LEADERS, STATS, ROSTER, POINT }
 enum class ObsPresentationOrigin { MANUAL, AUTO }
@@ -77,6 +80,15 @@ data class ObsPresentationControl(
 data class ObsPresentationReceipt(
     val generation: UUID, val matchId: UUID, val startedAt: Instant, val expiresAt: Instant, val pageSeconds: Int,
     val kind: ObsPresentationKind, val origin: ObsPresentationOrigin,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    @field:Schema(description = "Server epoch for manual roster entry. startedAt begins reading")
+    val enterStartedAt: Instant? = null,
+)
+
+data class ObsRosterExit(
+    val generation: UUID,
+    val startsAt: Instant,
+    val endsAt: Instant = startsAt.plusMillis(ROSTER_MOTION_MILLIS),
 )
 
 data class ObsLeaderPresentation(
@@ -98,20 +110,44 @@ class ObsInfographicsPresentationService(
     private data class Entry(
         val generation: UUID, val matchId: UUID, val kind: ObsPresentationKind, val origin: ObsPresentationOrigin,
         val startedAt: Instant, val expiresAt: Instant?, val pageSeconds: Int?, val phaseToken: String? = null,
+        val enterStartedAt: Instant? = null,
     ) {
         fun receipt() = expiresAt?.let {
-            ObsPresentationReceipt(generation, matchId, startedAt, it, checkNotNull(pageSeconds), kind, origin)
+            ObsPresentationReceipt(generation, matchId, startedAt, it, checkNotNull(pageSeconds), kind, origin, enterStartedAt)
         }
     }
+
+    // Object-shaped command content carries lifecycle timing. Existing arrays are read as before.
+    private data class PresentationContent(
+        val rosterMotion: Boolean, val priorExit: ObsRosterExit?, val leaders: List<ObsTeamLeaders>,
+        val baseRosterPhaseToken: String? = null,
+    )
 
     private data class Command(
         val entry: Entry, val binding: String, val ordinal: Long, val prior: UUID?,
         val input: String, val settingsRevision: Long, val hidden: Boolean, val teamsJson: String,
+        val content: PresentationContent?,
     ) {
         fun active(matchId: UUID, revision: Long, now: Instant) = entry.receipt()?.takeIf {
-            !hidden && it.matchId == matchId && now >= it.startedAt && now < it.expiresAt &&
-                (it.kind != ObsPresentationKind.LEADERS || settingsRevision == revision)
+            !hidden && it.matchId == matchId &&
+                (now >= it.startedAt || it.enterStartedAt != null || content?.priorExit != null) &&
+                now < it.expiresAt && (it.kind != ObsPresentationKind.LEADERS || settingsRevision == revision)
         }
+
+        fun exiting(now: Instant): ObsRosterExit? {
+            val prior = content?.priorExit?.takeIf { now < it.endsAt }
+            if (prior != null) return prior
+            val end = entry.expiresAt ?: return null
+            return if (!hidden && entry.enterStartedAt != null && now >= end &&
+                now < end.plusMillis(ROSTER_MOTION_MILLIS)) ObsRosterExit(entry.generation, end) else null
+        }
+
+        fun interrupt(now: Instant): ObsRosterExit? =
+            exiting(now) ?: entry.enterStartedAt?.takeIf { !hidden && now >= it && now < checkNotNull(entry.expiresAt) }
+                ?.let { ObsRosterExit(entry.generation, now) }
+
+        fun takesOverRoster(phase: ObsActivePhase?) =
+            phase?.kind == ObsPresentationKind.ROSTER && content?.baseRosterPhaseToken == phase.phaseToken
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -131,8 +167,11 @@ class ObsInfographicsPresentationService(
         val input = input(ratings, selectionRevision)
         val isAuto = selectionRevision != null
         val latest = latest(binding(matchId, isAuto))
-        val active = latest?.takeIf { it.input == input }?.active(matchId, revision, now)
-        val phase = currentPhase(base, selectionRevision)?.takeUnless { active != null || latest?.entry?.phaseToken == it.phaseToken }
+        val applicable = latest?.takeIf { it.input == input }
+        val active = applicable?.active(matchId, revision, now)
+        val phase = currentPhase(base, selectionRevision)?.takeUnless {
+            active != null || latest?.entry?.phaseToken == it.phaseToken || latest?.takesOverRoster(it) == true
+        }
         val availability = ObsPresentationKind.entries.associateWith { pages(it, ratings, base) > 0 }
         return ratings.copy(teams = base.withCurrentLeaderPhotos(ratings.teams),
             presentation = ObsPresentationControl(input, revision, latest?.entry?.generation,
@@ -143,28 +182,36 @@ class ObsInfographicsPresentationService(
     internal data class Active(
         val leaders: ObsLeaderPresentation? = null, val stats: ObsPresentationReceipt? = null,
         val players: ObsPresentationReceipt? = null, val suppressedPhase: String? = null,
+        val rosterExit: ObsRosterExit? = null,
     )
 
     // Called inside the original source/preview repeatable-read snapshot, after source authorization.
     internal fun effective(base: ObsInfographicsBase, isAuto: Boolean, now: Instant): Active? {
         val matchId = base.match.id
-        val current = latest(binding(matchId, isAuto)) ?: return null
+        val current = latest(binding(matchId, isAuto))?.takeIf { it.entry.matchId == matchId } ?: return null
         val phaseToken = current.entry.phaseToken
         val receipt = current.active(matchId, base.settings.revision, now)
-        if (phaseToken == null && receipt == null) return null
+        val exit = current.exiting(now)
+        val couldSuppressRoster = base.phase.kind == "ROSTER" && current.content?.baseRosterPhaseToken != null
+        if (phaseToken == null && receipt == null && exit == null && !couldSuppressRoster) return null
         val selection = if (isAuto) auto.presentationSelection()?.takeIf { it.matchId == matchId } ?: return null else null
-        if (phaseToken != null) {
-            return if (currentPhase(base, selection?.revision)?.phaseToken == phaseToken) Active(suppressedPhase = base.phase.kind) else null
+        val phase = currentPhase(base, selection?.revision)
+        val suppressed = base.phase.kind.takeIf { current.takesOverRoster(phase) }
+        if (phaseToken != null || (receipt == null && exit == null)) {
+            return (base.phase.kind.takeIf { phaseToken != null && phase?.phaseToken == phaseToken } ?: suppressed)
+                ?.let { Active(suppressedPhase = it) }
         }
-        if (receipt == null || current.input != input(leaders.exact(matchId), selection?.revision)) return null
-        return when (receipt.kind) {
-            ObsPresentationKind.STATS -> Active(stats = receipt)
-            ObsPresentationKind.ROSTER, ObsPresentationKind.POINT -> Active(players = receipt)
+        if (current.input != input(leaders.exact(matchId), selection?.revision)) return null
+        return when (receipt?.kind) {
+            null -> Active(suppressedPhase = suppressed, rosterExit = exit)
+            ObsPresentationKind.STATS -> Active(stats = receipt, rosterExit = exit)
+            ObsPresentationKind.ROSTER, ObsPresentationKind.POINT -> Active(players = receipt, rosterExit = exit)
             ObsPresentationKind.LEADERS -> Active(leaders = ObsLeaderPresentation(
                 receipt.generation, receipt.startedAt, receipt.expiresAt, receipt.pageSeconds,
                 // Ratings and page timing are frozen by the command. Media follows the live player catalog.
-                base.withCurrentLeaderPhotos(mapper.readValue(current.teamsJson, object : TypeReference<List<ObsTeamLeaders>>() {})),
-            ))
+                base.withCurrentLeaderPhotos(current.content?.leaders ?:
+                    mapper.readValue(current.teamsJson, object : TypeReference<List<ObsTeamLeaders>>() {})),
+            ), rosterExit = exit)
         }
     }
 
@@ -242,8 +289,18 @@ class ObsInfographicsPresentationService(
             ObsPresentationKind.ROSTER -> currentSettings.rosterPageSeconds
             ObsPresentationKind.POINT -> currentSettings.pointPageSeconds
         }
-        val entry = finiteEntry(ratings.matchId, request.kind, ObsPresentationOrigin.MANUAL, launchTime(), seconds, slotCount)
-        val teamsJson = if (request.kind == ObsPresentationKind.LEADERS) mapper.writeValueAsString(ratings.teams) else "[]"
+        val now = launchTime()
+        val priorExit = previous?.takeIf { it.entry.matchId == ratings.matchId && it.input == revision }?.interrupt(now)
+        val roster = request.kind == ObsPresentationKind.ROSTER
+        // Announce a fresh entry during the normal 1 s idle poll, without accelerating idle readers.
+        val start = priorExit?.endsAt ?: if (roster) now.plusMillis(ROSTER_NOTICE_MILLIS) else now
+        val entry = finiteEntry(ratings.matchId, request.kind, ObsPresentationOrigin.MANUAL,
+            if (roster) start.plusMillis(ROSTER_MOTION_MILLIS) else start, seconds, slotCount)
+            .copy(enterStartedAt = start.takeIf { roster })
+        val teams = if (request.kind == ObsPresentationKind.LEADERS) ratings.teams else emptyList()
+        val rosterPhase = currentPhase(base, selectionRevision)?.takeIf { roster && it.kind == ObsPresentationKind.ROSTER }
+        val teamsJson = mapper.writeValueAsString(if (roster || priorExit != null)
+            PresentationContent(roster, priorExit, teams, rosterPhase?.phaseToken) else teams)
         if (!append(entry, request.operationId, binding, previous, revision, currentSettings.revision, teamsJson)) {
             // Global operation IDs can race across bindings even though each binding is serialized.
             return retry(request, binding) ?: conflict("OBS_PRESENTATION_GENERATION_STALE")
@@ -276,7 +333,11 @@ class ObsInfographicsPresentationService(
         lockBinding(command.binding)
         val current = latest(command.binding)?.takeIf { it.entry.generation == generation }
             ?: conflict("OBS_PRESENTATION_GENERATION_STALE")
-        if (!current.hidden) jdbc.update("UPDATE obs_infographics_presentations SET hidden = TRUE WHERE generation = ?", generation)
+        if (current.hidden) return
+        val content = current.content
+        val teamsJson = if (content?.rosterMotion == true)
+            mapper.writeValueAsString(content.copy(priorExit = current.interrupt(launchTime()))) else current.teamsJson
+        jdbc.update("UPDATE obs_infographics_presentations SET hidden = TRUE, teams_json = ? WHERE generation = ?", teamsJson, generation)
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -350,12 +411,16 @@ class ObsInfographicsPresentationService(
     private fun find(predicate: String, value: Any) = jdbc.query(
         "SELECT * FROM obs_infographics_presentations WHERE $predicate",
         { rs, _ ->
+            val teamsJson = rs.getString("teams_json")
+            val content = teamsJson.takeIf { it.startsWith("{") }?.let { mapper.readValue(it, PresentationContent::class.java) }
+            val start = rs.getTimestamp("started_at").toInstant()
             val entry = Entry(rs.getObject("generation", UUID::class.java), rs.getObject("match_id", UUID::class.java),
                 ObsPresentationKind.valueOf(rs.getString("kind")), ObsPresentationOrigin.valueOf(rs.getString("origin")),
-                rs.getTimestamp("started_at").toInstant(), rs.getTimestamp("expires_at")?.toInstant(),
-                rs.getObject("page_seconds", Int::class.javaObjectType), rs.getString("phase_token"))
+                start, rs.getTimestamp("expires_at")?.toInstant(),
+                rs.getObject("page_seconds", Int::class.javaObjectType), rs.getString("phase_token"),
+                start.minusMillis(ROSTER_MOTION_MILLIS).takeIf { content?.rosterMotion == true })
             Command(entry, rs.getString("binding"), rs.getLong("ordinal"), rs.getObject("prior_generation", UUID::class.java),
-                rs.getString("input_revision"), rs.getLong("settings_revision"), rs.getBoolean("hidden"), rs.getString("teams_json"))
+                rs.getString("input_revision"), rs.getLong("settings_revision"), rs.getBoolean("hidden"), teamsJson, content)
         }, value,
     ).singleOrNull()
 

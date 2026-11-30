@@ -49,9 +49,16 @@ export function validateInfographics(value, matchId, origin = globalThis.locatio
     return {...team,roster:players(team.roster),places};
   });
   validatePlayerPresentation(value, teams);
+  const exit = value.rosterExit;
+  if (exit != null && (!uuid.test(exit.generation) ||
+      Date.parse(exit.endsAt) - Date.parse(exit.startsAt) !== rosterMotionMs ||
+      Date.parse(exit.startsAt) > Date.parse(value.serverNow) ||
+      (value.playerPresentation?.enterStartedAt != null &&
+        Date.parse(value.playerPresentation.enterStartedAt) < Date.parse(exit.endsAt)))) invalid();
   return {...value,postmatch,teams,leaderPresentation};
 }
 
+const rosterMotionMs = 350;
 const pageSize = 5;
 const pageCount = players => Math.ceil(players.length/pageSize);
 function validatePlayerPresentation(value, teams) {
@@ -61,6 +68,8 @@ function validatePlayerPresentation(value, teams) {
   if ((!lineup && command.kind !== 'ROSTER') || command.origin !== 'MANUAL' ||
       command.matchId !== value.matchId || !uuid.test(command.generation) ||
       !Number.isInteger(command.pageSeconds) || command.pageSeconds < 2 || command.pageSeconds > 15) invalid();
+  if (command.enterStartedAt != null && (lineup ||
+      Date.parse(command.startedAt) - Date.parse(command.enterStartedAt) !== rosterMotionMs)) invalid();
   if (lineup && (value.status !== 'IN_PROGRESS' || !uuid.test(value.phase.pointId) ||
       !Number.isSafeInteger(value.phase.lineupRevision) || value.phase.lineupRevision <= 0)) invalid();
   const pages = Math.max(...teams.map(team=>pageCount(lineup ? team.places : team.roster)));
@@ -97,7 +106,28 @@ function validatePresentation(command, teams, origin) {
 const isOnAir = (command, now) =>
   command && now >= Date.parse(command.startedAt) && now < Date.parse(command.expiresAt);
 
+// Scheduled entry, reading and exit all use the original server epoch.
+export function rosterMotion(snapshot, now) {
+  const exit = snapshot?.rosterExit;
+  if (exit && now < Date.parse(exit.endsAt)) {
+    return {phase:'exiting', generation:exit.generation, startsAt:Date.parse(exit.startsAt), endsAt:Date.parse(exit.endsAt)};
+  }
+  const command = snapshot?.playerPresentation;
+  if (command?.enterStartedAt == null) return null;
+  const {generation} = command;
+  const enter = Date.parse(command.enterStartedAt);
+  const reading = Date.parse(command.startedAt);
+  const leave = Date.parse(command.expiresAt);
+  if (now < enter) return {phase:'pending', generation, endsAt:enter};
+  if (now < reading) return {phase:'entering', generation, startsAt:enter, endsAt:reading};
+  if (now < leave) return {phase:'reading', generation, endsAt:leave};
+  if (now < leave + rosterMotionMs) return {phase:'exiting', generation, startsAt:leave, endsAt:leave+rosterMotionMs};
+  return null;
+}
+
 export function infographicsPage(snapshot, serverNow) {
+  const motion = rosterMotion(snapshot, serverNow);
+  if (motion?.phase === 'pending' || motion?.phase === 'exiting') return null;
   const command = snapshot?.leaderPresentation;
   if (isOnAir(command, serverNow)) {
     let page = Math.floor((serverNow - Date.parse(command.startedAt)) / (command.pageSeconds * 1000));
@@ -118,8 +148,8 @@ export function infographicsPage(snapshot, serverNow) {
     return {...snapshot,phase:{...snapshot.phase,kind:'POSTMATCH'}};
   }
   const players = snapshot?.playerPresentation;
-  if (isOnAir(players, serverNow)) {
-    const page = Math.floor((serverNow-Date.parse(players.startedAt))/(players.pageSeconds*1000));
+  if (motion || isOnAir(players, serverNow)) {
+    const page = Math.max(0, Math.floor((serverNow-Date.parse(players.startedAt))/(players.pageSeconds*1000)));
     const kind = players.kind === 'POINT' ? 'LINEUP' : 'ROSTER';
     return {...playerPage(snapshot,kind,playerTeams(snapshot,kind),page),playerGeneration:players.generation};
   }
@@ -133,7 +163,8 @@ export function rosterPage(snapshot, serverNow) {
   const kind = lineup ? 'LINEUP' : snapshot.phase.kind;
   const startedAt = lineup ? snapshot.phase.lineupStartedAt : snapshot.phase.startedAt;
   const seconds = lineup ? (snapshot.phase.lineupPageSeconds ?? snapshot.phase.pageSeconds ?? snapshot.settings.pointPageSeconds) : (snapshot.phase.pageSeconds ?? snapshot.settings.rosterPageSeconds);
-  if (kind === snapshot.suppressedPhase) return null;
+  if (kind === snapshot.suppressedPhase ||
+      (kind === 'ROSTER' && snapshot.playerPresentation?.enterStartedAt != null)) return null;
   const teams = playerTeams(snapshot,kind);
   const pages = Math.max(1,...teams.map(t=>pageCount(t.roster)));
   const page = Math.floor(Math.max(0,serverNow-Date.parse(startedAt))/(seconds*1000)) % pages;

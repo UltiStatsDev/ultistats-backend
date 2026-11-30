@@ -92,7 +92,7 @@ export function watchProtectedSource(source, onSnapshot, onStatus = () => {}, op
     const active = new AbortController();
     controller = active;
     const timeout = setTimeout(() => active.abort(), timeoutMs);
-    let delay = pollMs;
+    let delay;
     try {
       const response = await (transport?.request ?? request)(source.path, {
         ...(transport ? {} : { headers: { Authorization: `Bearer ${source.key}` }, credentials: 'omit' }),
@@ -127,7 +127,10 @@ export function watchProtectedSource(source, onSnapshot, onStatus = () => {}, op
     } finally {
       clearTimeout(timeout);
       if (controller === active) controller = null;
-      if (!closed) timer = setTimeout(read, Math.max(1, delay));
+      if (!closed) {
+        const next = delay ?? (typeof pollMs === 'function' ? pollMs() : pollMs);
+        timer = setTimeout(read, Math.max(1, next));
+      }
     }
   }
   void read();
