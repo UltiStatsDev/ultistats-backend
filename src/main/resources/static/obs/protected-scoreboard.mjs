@@ -1,7 +1,7 @@
 import { parseSource, watchProtectedSource } from './protected-source-client.mjs';
 import { ClockAnchor, goalMotionTeams, readGoalMotion } from './scoreboard-model.mjs';
-import { createScoreboardBar, createScoreboardScore, createScoreboardTiming, scoreboardNotices } from './scoreboard-renderer.mjs';
-import { dominantColor } from './colors.mjs';
+import { createScoreboardBar, createScoreboardScore, createScoreboardTiming, scoreboardNotices, updateScoreboardPalette } from './scoreboard-renderer.mjs';
+import { dominantColor, isValidMatchPalette } from './colors.mjs';
 const root = document.getElementById('scoreboard'),
   stage = document.getElementById('stage'),
   status = document.getElementById('status');
@@ -42,6 +42,7 @@ function reset() {
   }
   photos.clear();
   for (const id of Object.keys(auto)) delete auto[id];
+  if (root.dataset.sharedPalette) updateScoreboardPalette(root, null);
   root.replaceChildren();
   root.hidden = true;
 }
@@ -69,6 +70,7 @@ function render({ rebuildBar = true, animate = true, goals = new Set() } = {}) {
     if (first) root.replaceChildren(bar, timing.node);
     else root.firstElementChild.replaceWith(bar);
   }
+  if (snapshot.palette || root.dataset.sharedPalette) updateScoreboardPalette(root, snapshot.palette);
   root.hidden = false;
   timing.clock.textContent = clock.label();
   timing.update(scoreboardNotices(snapshot), animate && !first && !reducedMotion.matches);
@@ -118,7 +120,9 @@ function accept(value) {
   const previous = value && value.matchId === snapshot?.matchId ? snapshot : null;
   if (!previous) reset();
   if (value) {
-    value = { ...value, goalMotion: readGoalMotion(value) };
+    const palette = value.palette && isValidMatchPalette(value.palette, value.teams.map(team => team.teamId))
+      ? value.palette : null;
+    value = { ...value, palette, goalMotion: readGoalMotion(value) };
     if (previous) {
       const revision = value.goalMotion?.revision;
       const priorRevision = previous.goalMotion?.revision;
@@ -135,7 +139,7 @@ function accept(value) {
   sequenceWatermark = Math.max(sequenceWatermark, value.goalMotion?.lastSequenceNumber ?? 0);
   clock.accept(value);
   const nextBar = JSON.stringify([value.teams.map(({ teamId, teamName, photoUrl }) => [teamId, teamName, photoUrl]), value.profile]);
-  const nextView = JSON.stringify([value.status, value.activePauses, value.teams.map(team => team.score)]);
+  const nextView = JSON.stringify([value.status, value.activePauses, value.teams.map(team => team.score), value.palette]);
   const rebuildBar = nextBar !== barKey;
   if (rebuildBar) {
     barKey = nextBar;

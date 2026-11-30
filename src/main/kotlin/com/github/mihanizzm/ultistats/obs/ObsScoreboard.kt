@@ -72,6 +72,9 @@ data class ObsExactScoreboardSnapshot(
         requiredMode = Schema.RequiredMode.NOT_REQUIRED,
     )
     val goalMotion: ObsScoreboardGoalMotion? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    @field:Schema(description = "Active broadcast palette keyed by canonical match-team UUID", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+    val palette: ObsMatchPalette? = null,
 )
 
 data class ScoreboardProfileChanged(val matchId: UUID)

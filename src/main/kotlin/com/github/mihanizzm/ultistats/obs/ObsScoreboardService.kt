@@ -34,6 +34,7 @@ class ObsScoreboardService(
     private val sequencePolicy: EventSequencePolicy,
     private val participants: SpringDataMatchParticipantRepository,
     private val lineups: PointLineupRepository,
+    private val sharedPalette: ObsSharedPaletteService,
 ) {
     // Multiple reads must describe one committed match, including concurrent score/finish changes.
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -49,12 +50,15 @@ class ObsScoreboardService(
         val match = matches.findByIdAndDeletedAtIsNull(matchId)
             ?: throw EntityNotFoundException("Match $matchId not found")
         val scoreboard = readSnapshot(matchId, match.effectiveStartedAt, match.effectiveEndedAt)
-        val teamIds = scoreboard.teams.map { it.teamId }.toSet()
+        val canonicalTeamIds = scoreboard.teams.map { it.teamId }
+        val teamIds = canonicalTeamIds.toSet()
         val rows = events.findAllByMatchIdAndDeletedAtIsNullOrderBySequenceNumber(matchId)
         val activePauses = if (match.status == MatchStatus.IN_PROGRESS) {
             activePauses(matchId, teamIds, rows)
         } else emptyList()
-        return ObsExactScoreboardSnapshot(scoreboard, activePauses, goalMotion(match, teamIds, rows))
+        return ObsExactScoreboardSnapshot(
+            scoreboard, activePauses, goalMotion(match, teamIds, rows), sharedPalette.get().forTeams(canonicalTeamIds),
+        )
     }
 
     private fun goalMotion(match: Match, teamIds: Set<UUID>, rows: List<EventEntity>): ObsScoreboardGoalMotion {

@@ -22,8 +22,11 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.*
+import org.springframework.transaction.annotation.Transactional
 import org.springframework.transaction.support.TransactionTemplate
+import java.security.MessageDigest
 import java.time.Instant
+import java.util.HexFormat
 import java.util.UUID
 
 @Import(LegacyDomainHttpSecurity::class)
@@ -75,6 +78,56 @@ class ObsScoreboardIntegrationTest {
             .andExpect(jsonPath("$.endedAt").value("2026-01-01T01:03:12Z"))
             .andExpect(jsonPath("$.teams[0].score").value(7))
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM obs_scoreboard_profiles WHERE match_id = ?", Int::class.java, match)).isZero()
+    }
+
+    @Test
+    @Transactional
+    fun `protected exact and auto scoreboards and previews project the current canonical palette`() {
+        save(profile()).andExpect(status().isOk)
+        val started = Instant.parse("2099-01-01T00:00:00Z")
+        matches.startMatch(match, started)
+        jdbc.update("UPDATE match_teams SET score = 7 WHERE match_id = ? AND team_id = ?", match, first)
+
+        fun key(scope: String, matchId: UUID?): String {
+            val secret = UUID.randomUUID().toString().padEnd(43, 'A')
+            val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(secret.toByteArray()))
+            jdbc.update(
+                """INSERT INTO obs_source_keys(key_id, match_id, scope, secret_digest, created_at)
+                    VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)""",
+                UUID.randomUUID(), matchId, scope, digest,
+            )
+            return secret
+        }
+        val exactKey = key("EXACT_SCOREBOARD", match)
+        val autoKey = key("AUTO_SCOREBOARD", null)
+        val requests = listOf(
+            get("/api/v1/obs/sources/scoreboard/$match").header("Authorization", "Bearer $exactKey") to "$",
+            get("/api/v1/obs/sources/scoreboard/auto").header("Authorization", "Bearer $autoKey") to "$.snapshot",
+            get("/api/v1/obs/previews/scoreboard/$match") to "$",
+            get("/api/v1/obs/previews/scoreboard/auto") to "$.snapshot",
+        )
+        jdbc.update("UPDATE obs_shared_palette SET active = TRUE WHERE id = 1")
+        for ((request, path) in requests) {
+            mvc.perform(request).andExpect(status().isOk)
+                .andExpect(jsonPath("$path.matchId").value(match.toString()))
+                .andExpect(jsonPath("$path.teams[0].teamId").value(first.toString()))
+                .andExpect(jsonPath("$path.teams[0].photoUrl").value("/uploads/logo.png"))
+                .andExpect(jsonPath("$path.teams[0].score").value(7))
+                .andExpect(jsonPath("$path.profile.shortNames['$first']").value("Эфир"))
+                .andExpect(jsonPath("$path.profile.teamColors['$first']").value("#ffffff"))
+                .andExpect(jsonPath("$path.profile.swapped").value(true))
+                .andExpect(jsonPath("$path.palette.background").value("#1B3028"))
+                .andExpect(jsonPath("$path.palette.text").value("#FCF8EA"))
+                .andExpect(jsonPath("$path.palette.teamAccents['$first']").value("#A3CA84"))
+                .andExpect(jsonPath("$path.palette.teamAccents['$second']").value("#E3A97A"))
+        }
+        mvc.perform(get(url())).andExpect(status().isOk).andExpect(jsonPath("$.palette").doesNotHaveJsonPath())
+        jdbc.update("UPDATE obs_shared_palette SET active = FALSE WHERE id = 1")
+        for ((request, path) in requests) {
+            mvc.perform(request).andExpect(status().isOk)
+                .andExpect(jsonPath("$path.palette").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$path.profile.teamColors['$first']").value("#ffffff"))
+        }
     }
 
     @Test fun `protected goal motion uses the active scoring actor and canonical total`() {

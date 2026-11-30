@@ -7,7 +7,8 @@ export function createScoreboardBar(snapshot,profile,auto,score = null) {
  const plate=(team,side)=>{
   const node=element('div',`scoreboard-team ${side}`);node.dataset.teamId=team.teamId;
   const color=teamAccent(team.teamId,profile.teamColors,auto);
-  node.style.backgroundColor=color;node.style.color=readableText(color);
+  node.style.setProperty('--scoreboard-team-legacy-background', color);
+  node.style.setProperty('--scoreboard-team-legacy-text', readableText(color));
   const logo=element('div','scoreboard-logo');
   const initials=element('span','scoreboard-initials',team.teamName.trim().split(/\s+/u).slice(0,2).map(s=>Array.from(s)[0]??'').join('').toLocaleUpperCase());
   logo.append(initials);
@@ -28,6 +29,16 @@ export function createScoreboardBar(snapshot,profile,auto,score = null) {
  return bar;
 }
 
+export function updateScoreboardPalette(root, palette) {
+ if (palette) root.dataset.sharedPalette = 'true';
+ else delete root.dataset.sharedPalette;
+ root.style.setProperty('--scoreboard-background', palette?.background ?? '');
+ root.style.setProperty('--scoreboard-text', palette?.text ?? '');
+ for (const plate of root.querySelectorAll('.scoreboard-team')) {
+  plate.style.setProperty('--scoreboard-team-accent', palette?.teamAccents[plate.dataset.teamId] ?? '');
+ }
+}
+
 function scoreSlot(teamId) {
  const node = element('span', 'scoreboard-score-slot');
  node.dataset.teamId = teamId;
@@ -42,13 +53,14 @@ function scoreSlot(teamId) {
   outgoing = null;
  }
 
- function update(score, accent) {
+ function update(score, accent, animate) {
+  node.style.setProperty('--scoreboard-goal-accent', accent);
   const next = String(score);
   const previous = current.textContent;
   if (previous === next) return;
   finish();
   current.textContent = next;
-  if (!accent || !previous) return;
+  if (!animate || !previous) return;
   const old = element('span', 'scoreboard-score-outgoing');
   old.dataset.score = previous;
   old.setAttribute('aria-hidden', 'true');
@@ -56,9 +68,10 @@ function scoreSlot(teamId) {
   outgoing = old;
   const options = { duration: 300, easing };
   old.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(-105%)' }], { ...options, fill: 'forwards' });
+  // Resolve the palette on the running animation so a recolor keeps its current position.
   const incoming = current.animate([
-   { transform: 'translateY(105%)', color: accent },
-   { transform: 'translateY(0)', color: getComputedStyle(current).color },
+   { transform: 'translateY(105%)', color: 'var(--scoreboard-goal-accent)' },
+   { transform: 'translateY(0)', color: 'var(--scoreboard-text, #fff)' },
   ], options);
   void incoming.finished.then(() => { if (outgoing === old) finish(); }, () => {});
  }
@@ -83,7 +96,8 @@ export function createScoreboardScore() {
   const [left, right] = teams.map(({ teamId, score }) => {
    if (!slots.has(teamId)) slots.set(teamId, scoreSlot(teamId));
    const slot = slots.get(teamId);
-   slot.update(score, goals.has(teamId) ? teamAccent(teamId, profile.teamColors, auto) : null);
+   const accent = snapshot.palette?.teamAccents[teamId] ?? teamAccent(teamId, profile.teamColors, auto);
+   slot.update(score, accent, goals.has(teamId));
    return slot.node;
   });
   if (node.firstChild !== left || node.lastChild !== right) node.replaceChildren(left, separator, right);
