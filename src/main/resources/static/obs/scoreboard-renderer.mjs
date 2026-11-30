@@ -27,9 +27,16 @@ export function renderScoreboard(root,snapshot,profile=snapshot.profile,auto={})
  const clock=element('div','scoreboard-clock','00:00');clock.setAttribute('aria-label','Время матча');
  const timing=element('div','scoreboard-timing');timing.append(clock);
  const labels={TIMEOUT:'Таймаут',HALFTIME:'Халфтайм',ANNOUNCEMENT:'Объявление'};
+ const noticeLabel=pause=>{
+  if(pause.type==='TIMEOUT'){
+   const name=snapshot.teams.find(team=>team.teamId===pause.teamId)?.teamName;
+   if(name?.trim())return `Таймаут «${name}»`;
+  }
+  return labels[pause.type];
+ };
  // Older public snapshots omit activePauses. Never infer a phase from the clock.
  const notices=snapshot.status==='FINISHED'?['Матч завершён']:
-  snapshot.status==='IN_PROGRESS'?[...new Set((snapshot.activePauses??[]).map(p=>labels[p.type]).filter(Boolean))]:[];
+  snapshot.status==='IN_PROGRESS'?[...new Set((snapshot.activePauses??[]).map(noticeLabel).filter(Boolean))]:[];
  for(const label of notices) timing.append(element('span','scoreboard-notice',label));
  root.replaceChildren(bar,timing);root.hidden=false;
  return clock;

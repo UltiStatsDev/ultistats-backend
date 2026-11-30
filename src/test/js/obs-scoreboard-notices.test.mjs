@@ -41,6 +41,29 @@ test('confirmed pause types and permitted pairs render next to time without losi
     assert.deepEqual(labels(root), expected, 'repeated snapshot does not duplicate notices');
   }
 }));
+test('timeout uses the snapshot team name by ID across side swaps and falls back for unknown attribution', () => withDocument(() => {
+  const root = new Element();
+  const snapshot = sample(['TIMEOUT', 'ANNOUNCEMENT']);
+  snapshot.teams[0].teamName = 'Кедр';
+  snapshot.teams[1].teamName = 'Сосна';
+  snapshot.profile.shortNames.a = 'К';
+  const pause = snapshot.activePauses[0];
+  for (const [teamId, swapped, name] of [['a', false, 'Кедр'], ['a', true, 'Кедр'], ['b', true, 'Сосна']]) {
+    pause.teamId = teamId;
+    snapshot.profile.swapped = swapped;
+    renderScoreboard(root, snapshot);
+    assert.equal(root.querySelectorAll('.left')[0].dataset.teamId, swapped ? 'b' : 'a');
+    assert.deepEqual(labels(root), [`Таймаут «${name}»`, 'Объявление']);
+  }
+  for (const teamId of ['foreign', null]) {
+    pause.teamId = teamId;
+    renderScoreboard(root, snapshot);
+    assert.deepEqual(labels(root), ['Таймаут', 'Объявление']);
+  }
+  delete pause.teamId;
+  renderScoreboard(root, snapshot);
+  assert.deepEqual(labels(root), ['Таймаут', 'Объявление']);
+}));
 test('phase is confirmed status only; legacy, planned and resumed have no pauses; finished suppresses stale pauses', () => withDocument(() => {
   const root = new Element();
   for (const state of [sample([], 'PLANNED'), sample(), { ...sample(), activePauses: undefined }]) {
@@ -63,7 +86,10 @@ test('protected accept refreshes pause/status-only corrections, fresh/reconnect 
     addEventListener: (name, fn) => { if (name === 'pagehide') hide = fn; }, removeEventListener: () => {},
     setInterval: fn => { tick = fn; return 1; }, clearInterval: () => {},
   });
-  accept(sample(['TIMEOUT'])); assert.deepEqual(labels(root), ['Таймаут']);
+  const timeout = sample(['TIMEOUT']);
+  accept(timeout); assert.deepEqual(labels(root), ['Таймаут']);
+  timeout.activePauses[0].teamId = 'b';
+  accept(timeout); assert.deepEqual(labels(root), ['Таймаут «b»']);
   accept(sample(['HALFTIME', 'ANNOUNCEMENT'])); assert.deepEqual(labels(root), ['Халфтайм', 'Объявление']);
   accept(sample(['HALFTIME', 'ANNOUNCEMENT'])); assert.equal(labels(root).length, 2);
   mono += 5000; tick(); assert.equal(root.querySelectorAll('.scoreboard-clock')[0].textContent, '02:05');
