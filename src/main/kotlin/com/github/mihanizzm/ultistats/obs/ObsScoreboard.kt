@@ -40,6 +40,13 @@ data class ObsScoreboardPause(
     val id: UUID,
     val type: ObsScoreboardPauseType,
     val startedAt: Instant,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    @field:Schema(
+        description = "Match team recorded by the committed timeout start, when known",
+        format = "uuid",
+        requiredMode = Schema.RequiredMode.NOT_REQUIRED,
+    )
+    val teamId: UUID? = null,
 )
 
 data class ObsExactScoreboardSnapshot(

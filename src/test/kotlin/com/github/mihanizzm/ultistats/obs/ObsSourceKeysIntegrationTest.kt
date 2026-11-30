@@ -73,6 +73,7 @@ class ObsSourceKeysIntegrationTest {
     @Autowired private lateinit var jdbc: JdbcTemplate
     @Autowired private lateinit var auth: AuthService
     @Autowired private lateinit var dataSource: DataSource
+    @Autowired private lateinit var scoreboard: ObsScoreboardService
     @Autowired private lateinit var events: SpringDataEventRepository
     @Autowired private lateinit var announcements: MatchAnnouncementRepository
 
@@ -83,6 +84,7 @@ class ObsSourceKeysIntegrationTest {
     fun `exact scoreboard exposes committed pauses while public scoreboard keeps its shape`() {
         val match = UUID.randomUUID()
         val team = UUID.randomUUID()
+        val otherTeam = UUID.randomUUID()
         val timeout = UUID.randomUUID()
         val announcement = UUID.randomUUID()
         val startedAt = Instant.parse("2026-01-01T00:00:00Z")
@@ -93,6 +95,11 @@ class ObsSourceKeysIntegrationTest {
         jdbc.update(
             "INSERT INTO match_teams(match_id, team_id, position, score, team_name) VALUES (?, ?, 1, 3, 'Fixture')",
             match, team,
+        )
+        jdbc.update("INSERT INTO teams(id, name) VALUES (?, 'Other')", otherTeam)
+        jdbc.update(
+            "INSERT INTO match_teams(match_id, team_id, position, score, team_name) VALUES (?, ?, 2, 0, 'Other')",
+            match, otherTeam,
         )
         val secret = "A".repeat(43)
         val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(secret.toByteArray()))
@@ -123,15 +130,36 @@ class ObsSourceKeysIntegrationTest {
         assertEquals(3, paused["teams"][0]["score"].asInt())
         assertEquals(json.readTree("""
             [
-              {"id":"$timeout","type":"TIMEOUT","startedAt":"$timeoutAt"},
+              {"id":"$timeout","type":"TIMEOUT","startedAt":"$timeoutAt","teamId":"$team"},
               {"id":"$announcement","type":"ANNOUNCEMENT","startedAt":"$announcementAt"}
             ]
         """.trimIndent()), paused["activePauses"])
 
-        val public = mvc.perform(request(HttpMethod.GET, "/api/v1/obs/scoreboard/$match")).andReturn().response
-        assertEquals(200, public.status)
+        fun timeoutPause() = snapshot()["activePauses"].single { it["type"].asText() == "TIMEOUT" }
+        jdbc.update("UPDATE events SET team_id = ? WHERE id = ?", otherTeam, timeout)
+        assertEquals(otherTeam.toString(), timeoutPause()["teamId"].asText())
+        jdbc.update("UPDATE events SET team_id = NULL WHERE id = ?", timeout)
+        assertFalse(timeoutPause().has("teamId"))
+        events.save(EventEntity(
+            UUID.randomUUID(), match, 2, EventType.TIMEOUT_END, timeoutAt.plusSeconds(1),
+            teamId = otherTeam,
+        ))
+        assertEquals(listOf("ANNOUNCEMENT"), snapshot()["activePauses"].map { it["type"].asText() })
+        jdbc.update("UPDATE events SET deleted_at = CURRENT_TIMESTAMP WHERE match_id = ?", match)
+        assertEquals(listOf("ANNOUNCEMENT"), snapshot()["activePauses"].map { it["type"].asText() })
+        jdbc.update("UPDATE events SET deleted_at = NULL, team_id = ? WHERE id = ?", team, timeout)
+        assertEquals(team.toString(), timeoutPause()["teamId"].asText())
+        events.save(EventEntity(
+            UUID.randomUUID(), match, 3, EventType.TIMEOUT_START, timeoutAt.plusSeconds(2),
+            teamId = otherTeam,
+        ))
+        assertEquals(listOf("ANNOUNCEMENT"), snapshot()["activePauses"].map { it["type"].asText() })
+
+        val legacyPath = "/api/v1/obs/scoreboard/$match"
+        assertEquals(401, mvc.perform(request(HttpMethod.GET, legacyPath)).andReturn().response.status)
+        val legacySnapshot: JsonNode = json.valueToTree(scoreboard.snapshot(match))
         assertEquals(planned.fieldNames().asSequence().toSet() - "activePauses",
-            json.readTree(public.contentAsString).fieldNames().asSequence().toSet())
+            legacySnapshot.fieldNames().asSequence().toSet())
 
         jdbc.update("UPDATE matches SET ended_at = ? WHERE id = ?", java.sql.Timestamp.from(startedAt.plusSeconds(2)), match)
         jdbc.update("UPDATE match_teams SET score = 4 WHERE match_id = ?", match)
