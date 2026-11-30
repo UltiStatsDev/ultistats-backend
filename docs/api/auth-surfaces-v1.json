@@ -636,6 +636,22 @@
       "line": 60
     },
     {
+      "method": "POST",
+      "path": "/api/v1/matches/{matchId}/point-lineups/{pointId}/unknown-event-correction/preview",
+      "policy": "SPORTS_WRITE",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/UnknownEventCorrectionController.kt",
+      "line": 47
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/matches/{matchId}/point-lineups/{pointId}/unknown-event-correction",
+      "policy": "SPORTS_WRITE",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/UnknownEventCorrectionController.kt",
+      "line": 63
+    },
+    {
       "method": "GET",
       "path": "/api/v1/obs/sources/scoreboard/auto",
       "policy": "OBS_SOURCE_BEARER",

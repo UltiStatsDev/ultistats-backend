@@ -21,3 +21,31 @@ The preview returns `pointId`, `teamId`, the zero-based `entryIndex` within that
 PUT recomputes the preview under the match write lock and returns `correction` (the applied preview), `point` (the canonical updated lineup), and the new `logRevision`. Both revisions advance once, including for a participation-only change. Event IDs, types, order, occurrence times, scores, and adjacent points are preserved. Journal reads return corrected actors. Old receipts that depend on the superseded journal fail with a conflict.
 
 A stale log returns 409 `EVENT_LOG_STALE`. A stale lineup or closing event, an ineligible pair, overlapping participation, or an invalid replay returns 409 `POINT_LINEUP_CONFLICT`. A replacement may appear later as a raw PLAYER after leaving at the correction boundary, provided the suffix replays. A player already identified as an initial temporary actor or active introduced reserve cannot take the corrected starter entry. The portable lineup requires distinct identified players across those entries. If the outgoing starter pulled and a later BRICK refers to that original puller, the correction conflicts because preserving the BRICK reference would break its connection to the corrected PULL. Neither preview nor save changes state on conflict. Refresh the lineup and journal before submitting a new proposal.
+
+## Identify one UNKNOWN event role on a completed point
+
+GET `/api/v1/matches/{matchId}/point-lineups` advertises `unknownEventCorrectionsWriteEnabled` when point lineup writes are enabled. An older server omits the field. Use a completed point with a confirmed lineup, its current `closingEventId` and `lineup.revision`, and the snapshot's `logRevision`.
+
+POST `/api/v1/matches/{matchId}/point-lineups/{pointId}/unknown-event-correction/preview` and PUT the same path without `/preview` take the same JSON:
+
+```json
+{
+  "eventId": "00000000-0000-4000-8000-000000000001",
+  "role": "FROM",
+  "expectedUnknownParticipantId": "00000000-0000-4000-8000-000000000002",
+  "targetParticipantId": "00000000-0000-4000-8000-000000000003",
+  "expectedClosingEventId": "00000000-0000-4000-8000-000000000004",
+  "expectedLogRevision": 12,
+  "expectedLineupRevision": 1
+}
+```
+
+Both routes require a session with `SPORTS_WRITE`, CSRF and `X-UltiStats-Point-Lineups`. Send 1 for base lineups, 2 or higher for substitutions, 3 or higher for introduced reserves and 4 for POINT_RESULT. `FROM` denotes `participantId` on one-player events. `TO` requires a two-player event. The event must be part of the canonical point, and the selected role must still contain the expected match-wide UNKNOWN. The target must be a PLAYER in the match snapshot on that UNKNOWN's team.
+
+If the target is a named entry in the effective lineup immediately before the event, omit `wrongStarterId`. Otherwise send `wrongStarterId` identifying a named starter on the same team who was still on the field for that event. This option requires a full confirmed starting lineup for the UNKNOWN's team. It uses the starter-correction period from PULL through the starter's first outgoing substitution or point close. A named player represented by a TEMPORARY slot, an overlapping replacement or an edit that separates a PULL from its BRICK requires a different correction.
+
+Preview returns `pointId`, `teamId`, `eventId`, `role`, `expectedUnknownParticipantId`, `targetParticipantId`, the resulting initial `lineup`, `starterCorrection` (the known-starter preview or null), and `changedEvents`. Each change has `eventId`, `type` and `sides`. The top-level changes combine both operations in journal order and list a changed event once. Only the selected UNKNOWN role maps to the target as an identification. Other changed roles come from the optional starter correction.
+
+PUT independently recomputes the proposal under the match lock. It returns `logRevision`, the canonical updated `point` and `correction` (the applied preview). The log revision increases once. The lineup revision increases once only when the starter changes. Re-read the journal and statistics with the new revision. Preview and rejected requests leave the journal and lineup as they were.
+
+Malformed requests return 400, a missing session 401, rejected permission or CSRF 403, and a missing match 404. Conflict responses include `EVENT_LOG_STALE` (including an exact retry of an applied request), `POINT_LINEUP_WRITE_DISABLED`, `POINT_LINEUP_CLIENT_REQUIRED`, `POINT_RESULT_CLIENT_REQUIRED`, `POINT_SUBSTITUTION_WRITE_DISABLED`, `POSSESSION_CHANGE_WRITE_DISABLED`, `POINT_LINEUP_CONFLICT` (including stale point/lineup, conflicting roles and replay failures), and `POINT_COMPLETION_APPROVAL_LOCKED` for an approved point. Refresh the journal and point-lineups before retrying any stale command.

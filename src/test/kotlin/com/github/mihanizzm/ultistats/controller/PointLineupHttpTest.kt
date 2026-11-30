@@ -427,6 +427,23 @@ class PointLineupHttpTest {
         assertEquals(setOf("expectedLogRevision", "expectedLineupRevision", "expectedClosingEventId", "fromParticipantId", "toParticipantId"),
             schemas["PointStarterCorrectionRequest"]["required"].map { it.asText() }.toSet())
         assertTrue(schemas["PointLineupsResponse"]["required"].any { it.asText() == "starterCorrectionsWriteEnabled" })
+        val unknownPath = "/api/v1/matches/{matchId}/point-lineups/{pointId}/unknown-event-correction"
+        for ((operation, schema) in mapOf(
+            schemasByPath[unknownPath]["put"] to "UnknownEventCorrectionResponse",
+            schemasByPath["$unknownPath/preview"]["post"] to "UnknownEventCorrectionPreview",
+        )) {
+            assertEquals("#/components/schemas/$schema",
+                operation["responses"]["200"]["content"]["application/json"]["schema"]["\$ref"].asText())
+            val header = operation["parameters"].single { it["name"].asText() == POINT_LINEUPS_HEADER }
+            assertTrue(header["required"].asBoolean())
+            assertEquals(listOf("1", "2", "3", "4"), header["schema"]["enum"].map(JsonNode::asText))
+        }
+        assertEquals(setOf("eventId", "role", "expectedUnknownParticipantId", "targetParticipantId", "expectedClosingEventId",
+            "expectedLogRevision", "expectedLineupRevision"), schemas["UnknownEventCorrectionRequest"]["required"].map { it.asText() }.toSet())
+        val preview = schemas["UnknownEventCorrectionPreview"]
+        assertTrue(preview["required"].any { it.asText() == "starterCorrection" })
+        assertTrue(preview["properties"]["starterCorrection"]["anyOf"].any { it["type"]?.asText() == "null" })
+        assertTrue(schemas["PointLineupsResponse"]["required"].any { it.asText() == "unknownEventCorrectionsWriteEnabled" })
         assertTrue(schemas["PortableEvent"]["properties"]["type"]["enum"].any { it.asText() == "PLAYER_SUBSTITUTION" })
         val portableMatch = schemas["PortableMatch"]
         assertFalse(portableMatch["required"].any { it.asText() == "pointLineups" })
@@ -809,6 +826,281 @@ class PointLineupHttpTest {
         assertEquals(changed, get(fixture.path)["points"].single())
         assertEquals(historicRow, jdbc.queryForMap(query, fixture.id, archived))
     }
+
+    @Test
+    fun `unknown correction changes only the selected role and rejects an exact retry`() {
+        val fixture = fixture()
+        val (target, teammate) = fixture.leftPlayers
+        val unknown = unknown(fixture, 0)
+        val otherUnknown = unknown(fixture, 0, 2)
+        val point = confirm(fixture, listOf(player(target), player(teammate)), listOf(player(fixture.rightPlayers[0])))
+        val path = unknownCorrectionPath(fixture, point)
+        val journal = fixture.matchPath.replace("/v1/", "/v2/") + "/events"
+        val pull = eventBody(UUID.randomUUID(), "PULL", fixture.rightPlayers[0])
+        val pickup = eventBody(UUID.randomUUID(), "PICKUP", unknown).at(1)
+        val pass = eventBody(UUID.randomUUID(), "PASS", unknown, otherUnknown).at(2)
+        val goal = eventBody(UUID.randomUUID(), "GOAL", teammate, unknown).at(3)
+        response(send("POST", "$journal/batch", batch(0, 0, pull, pickup, pass, goal), login, capability = "1"), 201)
+        val before = get(fixture.path)
+        val oldJournal = response(send("GET", journal, capability = "1"), 200)
+        val score = get(fixture.matchPath)["teams"]
+        val body = unknownCorrectionBody(pass, goal, "FROM", unknown, target)
+
+        response(send("POST", "$path/preview", body, capability = "1"), 401)
+        response(send("PUT", path, body, capability = "1"), 401)
+        for ((method, route) in listOf("POST" to "$path/preview", "PUT" to path)) {
+            assertEquals("CSRF_INVALID", response(send(method, route, body, login, csrf = false,
+                capability = "1"), 403)["code"].asText())
+            assertEquals("POINT_LINEUP_CLIENT_REQUIRED", response(send(method, route, body, login),
+                409)["code"].asText())
+            val duplicate = unknownCorrectionBody(goal, goal, "TO", unknown, teammate)
+            assertConflict(send(method, route, duplicate, login, capability = "1"))
+        }
+        val preview = response(send("POST", "$path/preview", body, login, capability = "1",
+            capture = "unknown-active-preview"), 200)
+        assertTrue(before["unknownEventCorrectionsWriteEnabled"].asBoolean())
+        assertEquals(pass.getValue("eventId").toString(), preview["changedEvents"].single()["eventId"].asText())
+        assertEquals("FROM", preview["changedEvents"].single()["sides"].single().asText())
+        assertTrue(preview["starterCorrection"].isNull)
+        assertEquals(before["points"].first()["lineup"], preview["lineup"])
+        assertEquals(oldJournal, response(send("GET", journal, capability = "1"), 200))
+        val saved = response(send("PUT", path, body, login, capability = "1", capture = "unknown-active-write"), 200)
+        assertEquals(preview, saved["correction"])
+        assertEquals(before["points"].first(), saved["point"])
+        assertEquals(2, saved["logRevision"].asInt())
+        val expected = oldJournal["events"].deepCopy<ArrayNode>()
+        (expected[2] as ObjectNode).put("fromParticipantId", target.toString())
+        val changed = response(send("GET", journal, capability = "1", capture = "unknown-active-journal"), 200)
+        assertEquals(expected, changed["events"])
+        assertEquals(score, get(fixture.matchPath)["teams"])
+        val stale = send("PUT", path, body, login, capability = "1", capture = "unknown-stale")
+        assertEquals("EVENT_LOG_STALE", response(stale, 409)["code"].asText())
+        assertEquals(changed, response(send("GET", journal, capability = "1"), 200))
+    }
+
+    @Test
+    fun `unknown correction reuses the named starter period and preserves score clock and slots`() {
+        val fixture = fixture(rosterSize = 4)
+        val (wrong, teammate, replacement, target) = fixture.leftPlayers
+        val puller = fixture.rightPlayers[0]
+        val slot = UUID.randomUUID()
+        val unknown = unknown(fixture, 0)
+        val point = confirm(fixture, listOf(player(wrong), player(teammate)), listOf(temporary(slot)))
+        val path = unknownCorrectionPath(fixture, point)
+        val v2 = fixture.matchPath.replace("/v1/", "/v2/") + "/events"
+        val pull = eventBody(UUID.randomUUID(), "PULL", slot)
+        val pickup = eventBody(UUID.randomUUID(), "PICKUP", wrong).plus(
+            "occurredAt" to startedAt.plusSeconds(1).plusNanos(123456789).toString(),
+        )
+        val pass = eventBody(UUID.randomUUID(), "PASS", unknown, teammate).at(2)
+        val outgoing = eventBody(UUID.randomUUID(), "PLAYER_SUBSTITUTION", wrong, replacement).at(3)
+        val later = eventBody(UUID.randomUUID(), "PASS", teammate, unknown).at(4)
+        val goal = eventBody(UUID.randomUUID(), "GOAL", unknown, teammate).at(5)
+        val append = batch(0, 0, pull, pickup, pass, outgoing, later, goal)
+        response(send("POST", "$v2/batch", append, login, capability = "2"), 201)
+        val before = get(fixture.path)
+        val match = get(fixture.matchPath)
+        val oldStats = response(send("GET", "${fixture.matchPath}/statistics", session = login), 200)
+        val rows = journalRows(fixture)
+        val journal = response(send("GET", v2, capability = "2"), 200)
+        val body = unknownCorrectionBody(pass, goal, "FROM", unknown, target) + ("wrongStarterId" to wrong)
+        val afterBoundary = unknownCorrectionBody(later, goal, "TO", unknown, target) + ("wrongStarterId" to wrong)
+        val boundary = unknownCorrectionBody(outgoing, goal, "FROM", unknown, target) + ("wrongStarterId" to wrong)
+        val activeAfterBoundary = unknownCorrectionBody(later, goal, "TO", unknown, replacement)
+        val active = response(send("POST", "$path/preview", activeAfterBoundary, login, capability = "2"), 200)
+        assertTrue(active["starterCorrection"].isNull)
+        assertEquals("POINT_LINEUP_CLIENT_REQUIRED",
+            response(send("POST", "$path/preview", body, login, capability = "1"), 409)["code"].asText())
+        for ((method, route) in listOf("POST" to "$path/preview", "PUT" to path)) {
+            for (conflicting in listOf(
+                afterBoundary, boundary, body - "wrongStarterId", body + ("wrongStarterId" to teammate),
+                body + ("wrongStarterId" to puller), body + ("targetParticipantId" to puller),
+                body + ("targetParticipantId" to UUID.randomUUID()), body + ("expectedClosingEventId" to UUID.randomUUID()),
+                body + ("expectedLineupRevision" to 0), body + ("expectedUnknownParticipantId" to unknown(fixture, 0, 2)),
+                body + ("eventId" to UUID.randomUUID()), body + ("role" to "TO"),
+                body + ("targetParticipantId" to replacement),
+            )) assertConflict(send(method, route, conflicting, login, capability = "2"))
+            for (invalid in listOf(body - "expectedLineupRevision", body + ("role" to 0), body + ("wrongStarterId" to 1))) {
+                response(send(method, route, invalid, login, capability = "2"), 400)
+            }
+        }
+        assertEquals(before, get(fixture.path))
+        assertEquals(rows, journalRows(fixture))
+        val preview = response(send("POST", "$path/preview", body, login, capability = "2",
+            capture = "unknown-starter-preview"), 200)
+        assertEquals("OUTGOING_SUBSTITUTION", preview["starterCorrection"]["boundary"]["kind"].asText())
+        assertEquals(outgoing.getValue("eventId").toString(), preview["starterCorrection"]["boundary"]["eventId"].asText())
+        assertEquals(listOf(pickup, pass, outgoing).map { it.getValue("eventId").toString() },
+            preview["changedEvents"].map { it["eventId"].asText() })
+        assertEquals(listOf("FROM", "FROM", "FROM"), preview["changedEvents"].map { it["sides"].single().asText() })
+        assertEquals(before, get(fixture.path))
+        val applied = response(send("PUT", path, body, login, capability = "2", capture = "unknown-starter-write"), 200)
+        assertEquals(preview, applied["correction"])
+        assertEquals(2L, applied["logRevision"].asLong())
+        assertEquals(2L, applied["point"]["lineup"]["revision"].asLong())
+        assertEquals(before["points"][0]["lineup"]["teams"][1], applied["point"]["lineup"]["teams"][1])
+        assertEquals(get(fixture.path)["points"].first(), applied["point"])
+        val expected = journal["events"].deepCopy<ArrayNode>()
+        (expected[1] as ObjectNode).put("participantId", target.toString())
+        (expected[2] as ObjectNode).put("fromParticipantId", target.toString())
+        (expected[3] as ObjectNode).put("fromParticipantId", target.toString())
+        val updated = response(send("GET", v2, capability = "2", capture = "unknown-starter-journal"), 200)
+        assertEquals(expected, updated["events"])
+        assertEquals(journal["lastSequenceNumber"], updated["lastSequenceNumber"])
+        assertEquals(match, get(fixture.matchPath))
+        val stats = response(send("GET", "${fixture.matchPath}/statistics", session = login,
+            capture = "unknown-starter-stats"), 200)
+        assertEquals(5000L, stats["time"]["pureGameTimeMs"].asLong())
+        assertEquals(oldStats["time"], stats["time"])
+        assertEquals(participant(oldStats, wrong)["time"]["possessionTimeMs"],
+            participant(stats, target)["time"]["possessionTimeMs"])
+        assertEquals("EVENT_IDEMPOTENCY_CONFLICT", response(send("POST", "$v2/batch", append, login,
+            capability = "2"), 409)["code"].asText())
+        assertEquals("EVENT_LOG_STALE", response(send("PUT", path, body, login, capability = "2"), 409)["code"].asText())
+    }
+
+    @Test
+    fun `unknown correction rejects a detached BRICK and a named identity represented by a temporary slot`() {
+        val fixture = fixture(rosterSize = 3)
+        val (puller, identified, candidate) = fixture.rightPlayers
+        val (receiver, teammate) = fixture.leftPlayers
+        val slot = UUID.randomUUID()
+        val point = confirm(fixture, listOf(player(receiver), player(teammate)), listOf(player(puller), temporary(slot)))
+        val unknown = unknown(fixture, 1)
+        val pull = eventBody(UUID.randomUUID(), "PULL", unknown)
+        val brick = eventBody(UUID.randomUUID(), "BRICK", unknown).at(1)
+        val pickup = eventBody(UUID.randomUUID(), "PICKUP", receiver).at(2)
+        val goal = eventBody(UUID.randomUUID(), "GOAL", receiver, teammate).at(3)
+        val journal = fixture.matchPath.replace("/v1/", "/v2/") + "/events"
+        response(send("POST", "$journal/batch", batch(0, 0, pull, brick, pickup, goal), login, capability = "1"), 201)
+        response(send("PATCH", slotPath(fixture, point, slot), identification(identified, 1, goal.getValue("eventId")),
+            login, capability = "1"), 200)
+        val before = get(fixture.path)
+        val rows = journalRows(fixture)
+        val path = unknownCorrectionPath(fixture, point)
+        for ((method, route) in listOf("POST" to "$path/preview", "PUT" to path)) {
+            for ((event, target, description) in listOf(
+                Triple(pull, puller, "BRICK"),
+                Triple(brick, puller, "BRICK"),
+                Triple(pull, identified, "TEMPORARY"),
+                Triple(pull, candidate, "off-field"),
+            )) {
+                val body = unknownCorrectionBody(event, goal, "FROM", unknown, target) + ("expectedLineupRevision" to 2)
+                val rejection = response(send(method, route, body, login, capability = "1",
+                    capture = if (event == brick) "unknown-replay-$method" else null), 409)
+                assertEquals("POINT_LINEUP_CONFLICT", rejection["code"].asText())
+                assertTrue(rejection["detail"].asText().contains(description), rejection.toString())
+            }
+        }
+        assertEquals(before, get(fixture.path))
+        assertEquals(rows, journalRows(fixture))
+    }
+
+    @Test
+    fun `unknown correction on marker point uses capability four and closes to approved immutable history`() {
+        val fixture = fixture()
+        val (target, receiver) = fixture.leftPlayers
+        val puller = fixture.rightPlayers[0]
+        val point = confirm(fixture, listOf(player(target), player(receiver)), listOf(player(puller)))
+        val unknownPuller = unknown(fixture, 1)
+        val unknownPickup = unknown(fixture, 0)
+        val pull = eventBody(UUID.randomUUID(), "PULL", unknownPuller)
+        val pickup = eventBody(UUID.randomUUID(), "PICKUP", unknownPickup).at(1)
+        val v2 = fixture.matchPath.replace("/v1/", "/v2/") + "/events"
+        val pointPath = "${fixture.path}/${point["pointId"].asText()}"
+        val correction = unknownCorrectionPath(fixture, point)
+        val marker = UUID.randomUUID()
+        response(send("POST", "$v2/batch", batch(0, 0, pull, pickup), login, capability = "4"), 201)
+        response(send("PUT", "$pointPath/result", resultBody(marker, fixture.teamIds[0], 2, 1),
+            login, capability = "4"), 200)
+        response(send("POST", "${fixture.matchPath}/end", mapOf("timestamp" to Instant.now().plusSeconds(1)),
+            login, capability = "4"), 200)
+        val revision = get(fixture.path)["logRevision"].asLong()
+        val close = mapOf("eventId" to marker)
+        val identify = unknownCorrectionBody(pickup, close, "FROM", unknownPickup, target) + ("expectedLogRevision" to revision)
+        assertEquals("POINT_RESULT_CLIENT_REQUIRED", response(send("POST", "$correction/preview", identify, login,
+            capability = "3", capture = "unknown-capability"), 409)["code"].asText())
+        assertConflict(send("PUT", correction, identify + ("eventId" to marker), login, capability = "4"))
+        val accepted = response(send("PUT", correction, identify, login, capability = "4",
+            capture = "unknown-marker-write"), 200)
+        val draftPath = "$pointPath/completion-draft"
+        val draftBase = mapOf("expectedClosingEventId" to marker, "expectedLogRevision" to accepted["logRevision"],
+            "expectedLineupRevision" to 1, "expectedDraftRevision" to 0)
+        val goal = UUID.randomUUID()
+        val saved = response(send("PUT", draftPath, draftBase + ("insertions" to listOf(
+            mapOf("id" to goal, "type" to "GOAL", "fromActorId" to target, "toActorId" to receiver,
+                "afterEventId" to pickup["eventId"], "elapsedOffsetMs" to 2000),
+        )), login, capability = "4"), 200)
+        assertTrue(saved["diagnostics"].isEmpty, saved.toString())
+        val approved = response(send("PUT", "$draftPath/approval", draftBase +
+            mapOf("operationId" to UUID.randomUUID(), "expectedDraftRevision" to saved["draftRevision"]),
+            login, capability = "4", capture = "unknown-approved-publish"), 200)
+        val history = v2.replace("/v2/", "/v3/")
+        val before = response(send("GET", history, capability = "4"), 200)
+        val rows = journalRows(fixture)
+        val next = unknownCorrectionBody(pull, close, "FROM", unknownPuller, puller) +
+            ("expectedLogRevision" to approved["logRevision"])
+        for ((method, route) in listOf("POST" to "$correction/preview", "PUT" to correction)) {
+            val problem = response(send(method, route, next, login, capability = "4", capture = "unknown-approved-$method"), 409)
+            assertEquals("POINT_COMPLETION_APPROVAL_LOCKED", problem["code"].asText())
+        }
+        assertEquals(rows, journalRows(fixture))
+        assertEquals(before, response(send("GET", history, capability = "4"), 200))
+    }
+
+    @Test
+    fun `unknown correction can identify the finishing role at a point close`() =
+        verifyUnknownCorrectionAtPointClose(verifyRollback = false)
+
+    protected fun verifyUnknownCorrectionAtPointClose(verifyRollback: Boolean) {
+        val fixture = fixture(rosterSize = 3)
+        val (wrong, teammate, target) = fixture.leftPlayers
+        val puller = fixture.rightPlayers[0]
+        val point = confirm(fixture, listOf(player(wrong), player(teammate)), listOf(player(puller)))
+        val unknown = unknown(fixture, 0)
+        val pull = eventBody(UUID.randomUUID(), "PULL", puller)
+        val pickup = eventBody(UUID.randomUUID(), "PICKUP", teammate).at(1)
+        val goal = eventBody(UUID.randomUUID(), "GOAL", teammate, unknown).at(2)
+        val v2 = fixture.matchPath.replace("/v1/", "/v2/") + "/events"
+        response(send("POST", "$v2/batch", batch(0, 0, pull, pickup, goal), login, capability = "1"), 201)
+        val body = unknownCorrectionBody(goal, goal, "TO", unknown, target) + ("wrongStarterId" to wrong)
+        val path = unknownCorrectionPath(fixture, point)
+        val preview = response(send("POST", "$path/preview", body, login, capability = "1"), 200)
+        assertEquals("POINT_CLOSE", preview["starterCorrection"]["boundary"]["kind"].asText())
+        assertEquals("TO", preview["changedEvents"].single()["sides"].single().asText())
+        if (verifyRollback) {
+            val before = get(fixture.path)
+            val rows = journalRows(fixture)
+            jdbc.execute("""ALTER TABLE events ADD CONSTRAINT test_issue_306_event_write
+                CHECK (id <> CAST('${goal["eventId"]}' AS UUID) OR to_participant_id <> CAST('$target' AS UUID))""")
+            try {
+                response(send("PUT", path, body, login, capability = "1"), 500)
+                assertEquals(before, get(fixture.path))
+                assertEquals(rows, journalRows(fixture))
+            } finally {
+                jdbc.execute("ALTER TABLE events DROP CONSTRAINT test_issue_306_event_write")
+            }
+        }
+        val saved = response(send("PUT", path, body, login, capability = "1", capture = "unknown-point-close"), 200)
+        assertEquals(preview, saved["correction"])
+        val journal = response(send("GET", v2, capability = "1"), 200)
+        assertEquals(target.toString(), journal["events"].last()["toParticipantId"].asText())
+    }
+
+    private fun unknown(fixture: Fixture, teamIndex: Int, slot: Int = 1) =
+        matches.getOrThrow(fixture.id).participantsByTeam.getValue(fixture.teamIds[teamIndex])
+            .single { it.unknownSlot == slot }.participantId
+
+    private fun unknownCorrectionPath(fixture: Fixture, point: JsonNode) =
+        "${fixture.path}/${point["pointId"].asText()}/unknown-event-correction"
+
+    private fun unknownCorrectionBody(
+        event: Map<String, Any>, close: Map<String, Any>, role: String, unknown: UUID, target: UUID,
+    ) = mapOf(
+        "eventId" to event.getValue("eventId"), "role" to role,
+        "expectedUnknownParticipantId" to unknown, "targetParticipantId" to target,
+        "expectedClosingEventId" to close.getValue("eventId"), "expectedLogRevision" to 1, "expectedLineupRevision" to 1,
+    )
 
     @Test
     fun `starter correction previews exact sides and commits through the outgoing substitution`() {
@@ -2785,6 +3077,12 @@ class PointLineupHttpTest {
             assertFalse(log["writesEnabled"].asBoolean())
             assertFalse(log["nextLineupEditsWriteEnabled"].asBoolean())
             assertFalse(log["starterCorrectionsWriteEnabled"].asBoolean())
+            assertFalse(log["unknownEventCorrectionsWriteEnabled"].asBoolean())
+            val unknownBody = unknownCorrectionBody(mapOf("eventId" to UUID.randomUUID()),
+                mapOf("eventId" to UUID.randomUUID()), "FROM", unknown(fixture, 1), fixture.rightPlayers[0])
+            val unknownWrite = send("PUT", "$path/unknown-event-correction", unknownBody, login,
+                targetPort = restartedPort, capability = "1")
+            assertEquals("POINT_LINEUP_WRITE_DISABLED", response(unknownWrite, 409)["code"].asText())
             val correction = starterCorrectionBody(1, 1, UUID.randomUUID(), fixture.rightPlayers[0], fixture.rightPlayers[1])
             val correctionPath = "$path/starter-correction"
             for ((method, route) in listOf("POST" to "$correctionPath/preview", "PUT" to correctionPath)) {
@@ -2914,6 +3212,10 @@ class PointLineupPostgresTest : PointLineupHttpTest() {
     @Test
     fun `failed starter correction event write rolls back the starter and journal`() =
         verifyStarterCorrectionRollsBackOnEventWriteFailure()
+
+    @Test
+    fun `failed unknown correction event write rolls back the starter and revision`() =
+        verifyUnknownCorrectionAtPointClose(verifyRollback = true)
 
     @Test
     fun `failed lineup entry write rolls back both teams and the revision`() =
