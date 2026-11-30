@@ -49,6 +49,16 @@ data class ObsScoreboardPause(
     val teamId: UUID? = null,
 )
 
+data class ObsScoreboardGoal(val id: UUID, val teamId: UUID, val sequenceNumber: Int)
+
+data class ObsScoreboardGoalMotion(
+    val revision: Long,
+    val lastInvalidationRevision: Long,
+    val lastSequenceNumber: Int,
+    @field:Schema(description = "Latest active scoring result per team, when that result is a GOAL or CALLAHAN")
+    val latestGoals: List<ObsScoreboardGoal>,
+)
+
 data class ObsExactScoreboardSnapshot(
     @get:JsonUnwrapped val scoreboard: ObsScoreboardSnapshot,
     @field:Schema(
@@ -56,6 +66,12 @@ data class ObsExactScoreboardSnapshot(
         requiredMode = Schema.RequiredMode.REQUIRED,
     )
     val activePauses: List<ObsScoreboardPause>,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    @field:Schema(
+        description = "Committed journal cursor and goal cues for motion. The team scores remain authoritative.",
+        requiredMode = Schema.RequiredMode.NOT_REQUIRED,
+    )
+    val goalMotion: ObsScoreboardGoalMotion? = null,
 )
 
 data class ScoreboardProfileChanged(val matchId: UUID)

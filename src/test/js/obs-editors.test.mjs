@@ -16,6 +16,7 @@ for(const kind of ['scoreboard','event-log'])test(`${kind} editor messages requi
   ClockAnchor:class{accept(){}label(){return '00:00'}},Feed:class{constructor(){this.config=snapshot.config}configure(c){this.config=c}reconcile(){}rows(){return[]}serverNow(){return 0}},
   Renderer:class{dispose(){renders.push('clear')}render(rows){renders.push(rows.length)}},eventLogMatch:s=>s,validateEventLog:s=>s,
   matchMedia:()=>({matches:true,addEventListener(){},removeEventListener(){}}),
+  readGoalMotion:()=>null, goalMotionTeams:()=>new Set(), createScoreboardScore:()=>({update(){},finish(){}}),
   createScoreboardBar:(s,p)=>{renders.push(p);return{children:[]}},createScoreboardTiming:()=>({clock:{},update(){},cancel(){}}),scoreboardNotices:()=>[],
   parseSource(){throw Error('viewer parser cannot read editor')},
   openPreview:async()=>({source:{},transport:{isCurrent:()=>current,dispose(){}}}),

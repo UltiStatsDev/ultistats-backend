@@ -3,10 +3,15 @@ package com.github.mihanizzm.ultistats.obs
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.github.mihanizzm.ultistats.exception.EntityNotFoundException
 import com.github.mihanizzm.ultistats.exception.InvalidPatchException
+import com.github.mihanizzm.ultistats.model.EventEntity
+import com.github.mihanizzm.ultistats.model.Match
 import com.github.mihanizzm.ultistats.model.MatchStatus
 import com.github.mihanizzm.ultistats.model.events.EventType
+import com.github.mihanizzm.ultistats.model.events.scoringTeam
 import com.github.mihanizzm.ultistats.repository.jpa.MatchAnnouncementRepository
+import com.github.mihanizzm.ultistats.repository.jpa.PointLineupRepository
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
+import com.github.mihanizzm.ultistats.repository.jpa.SpringDataMatchParticipantRepository
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataMatchRepository
 import com.github.mihanizzm.ultistats.validation.event.EventSequencePolicy
 import com.github.mihanizzm.ultistats.validation.event.EventSequenceState
@@ -27,6 +32,8 @@ class ObsScoreboardService(
     private val events: SpringDataEventRepository,
     private val announcements: MatchAnnouncementRepository,
     private val sequencePolicy: EventSequencePolicy,
+    private val participants: SpringDataMatchParticipantRepository,
+    private val lineups: PointLineupRepository,
 ) {
     // Multiple reads must describe one committed match, including concurrent score/finish changes.
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -42,21 +49,48 @@ class ObsScoreboardService(
         val match = matches.findByIdAndDeletedAtIsNull(matchId)
             ?: throw EntityNotFoundException("Match $matchId not found")
         val scoreboard = readSnapshot(matchId, match.effectiveStartedAt, match.effectiveEndedAt)
+        val teamIds = scoreboard.teams.map { it.teamId }.toSet()
+        val rows = events.findAllByMatchIdAndDeletedAtIsNullOrderBySequenceNumber(matchId)
         val activePauses = if (match.status == MatchStatus.IN_PROGRESS) {
-            activePauses(matchId, scoreboard.teams.map { it.teamId }.toSet())
+            activePauses(matchId, teamIds, rows)
         } else emptyList()
-        return ObsExactScoreboardSnapshot(scoreboard, activePauses)
+        return ObsExactScoreboardSnapshot(scoreboard, activePauses, goalMotion(match, teamIds, rows))
     }
 
-    private fun activePauses(matchId: UUID, teamIds: Set<UUID>): List<ObsScoreboardPause> = buildList {
-        eventPause(matchId, teamIds)?.let(::add)
+    private fun goalMotion(match: Match, teamIds: Set<UUID>, rows: List<EventEntity>): ObsScoreboardGoalMotion {
+        val results = rows.filter { it.eventType.closesPoint }
+        val actorTeams = results.mapNotNull { it.toParticipantId }.distinct().chunked(1000)
+            .flatMap { participants.findAllByMatchIdAndParticipantIdIn(match.id, it) }
+            .associate { it.participantId to it.teamId }
+        val slotTeams = if (results.any { it.toSlotId != null }) lineups.slots(match.id) else emptyMap()
+        val latestResult = mutableMapOf<UUID, EventEntity>()
+        for (row in results) {
+            val teamId = try {
+                row.toDomain().scoringTeam { slotTeams[it]?.teamId ?: actorTeams[it] }
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+            if (teamId != null && teamId in teamIds) latestResult[teamId] = row
+        }
+        val goals = latestResult.mapNotNull { (teamId, row) ->
+            when (row.eventType) {
+                EventType.GOAL, EventType.CALLAHAN -> ObsScoreboardGoal(row.id, teamId, row.sequenceNumber)
+                else -> null
+            }
+        }.sortedBy { it.sequenceNumber }
+        return ObsScoreboardGoalMotion(
+            match.eventLogRevision, match.lastEventLogInvalidationRevision, rows.lastOrNull()?.sequenceNumber ?: 0, goals,
+        )
+    }
+
+    private fun activePauses(matchId: UUID, teamIds: Set<UUID>, rows: List<EventEntity>): List<ObsScoreboardPause> = buildList {
+        eventPause(rows, teamIds)?.let(::add)
         announcements.list(matchId).filter { it.endedAt == null }.forEach {
             add(ObsScoreboardPause(it.id, ObsScoreboardPauseType.ANNOUNCEMENT, it.startedAt))
         }
     }.sortedWith(compareBy({ it.startedAt }, { it.id }))
 
-    private fun eventPause(matchId: UUID, teamIds: Set<UUID>): ObsScoreboardPause? {
-        val rows = events.findAllByMatchIdAndDeletedAtIsNullOrderBySequenceNumber(matchId)
+    private fun eventPause(rows: List<EventEntity>, teamIds: Set<UUID>): ObsScoreboardPause? {
         var state: EventSequenceState = EventSequenceState.BeforeFirstPull
         try {
             for (row in rows) {
