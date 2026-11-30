@@ -34,6 +34,10 @@ class PointLineupOpenApiConfig {
             addAnyOfItem(ArraySchema().items(Schema<Any>().`$ref`("#/components/schemas/PointLineupTeam")))
             addAnyOfItem(Schema<Any>().apply { types = setOf("null") })
         })
+        schemas["UnknownEventCorrectionPreview"]?.properties?.set("starterCorrection", ComposedSchema().apply {
+            addAnyOfItem(Schema<Any>().`$ref`("#/components/schemas/PointStarterCorrectionPreview"))
+            addAnyOfItem(Schema<Any>().apply { types = setOf("null") })
+        })
         val pointLineups = "/api/v1/matches/{matchId}/point-lineups"
         api.paths["$pointLineups/{pointId}"]?.put?.lineupProtocol(lineupMutation = true)
         api.paths["$pointLineups/{pointId}/slots/{slotId}"]?.patch?.lineupProtocol(lineupMutation = true)

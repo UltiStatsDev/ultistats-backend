@@ -5,10 +5,13 @@ import com.github.mihanizzm.ultistats.dto.request.ConfirmPointLineupRequest
 import com.github.mihanizzm.ultistats.dto.request.ConfirmPointLineupTemporary
 import com.github.mihanizzm.ultistats.dto.request.IdentifyPointLineupSlotRequest
 import com.github.mihanizzm.ultistats.dto.request.PointStarterCorrectionRequest
+import com.github.mihanizzm.ultistats.dto.request.UnknownEventCorrectionRequest
 import com.github.mihanizzm.ultistats.dto.response.PointLineupResponse
 import com.github.mihanizzm.ultistats.dto.response.PointLineupsResponse
 import com.github.mihanizzm.ultistats.dto.response.PointStarterCorrectionPreview
 import com.github.mihanizzm.ultistats.dto.response.PointStarterCorrectionResponse
+import com.github.mihanizzm.ultistats.dto.response.UnknownEventCorrectionPreview
+import com.github.mihanizzm.ultistats.dto.response.UnknownEventCorrectionResponse
 import com.github.mihanizzm.ultistats.dto.response.realtime.MatchRealtimeOperation
 import com.github.mihanizzm.ultistats.model.EventEntity
 import com.github.mihanizzm.ultistats.model.Match
@@ -21,6 +24,8 @@ import com.github.mihanizzm.ultistats.model.PointLineupTeam
 import com.github.mihanizzm.ultistats.model.PointLineupTemporary
 import com.github.mihanizzm.ultistats.model.PointSubstitutionSlot
 import com.github.mihanizzm.ultistats.model.events.PointBoundary
+import com.github.mihanizzm.ultistats.model.events.EventType
+import com.github.mihanizzm.ultistats.model.events.OnePlayerEvent
 import com.github.mihanizzm.ultistats.model.events.PointStatus
 import com.github.mihanizzm.ultistats.model.events.PointTimeline
 import com.github.mihanizzm.ultistats.model.events.StoredEvent
@@ -55,6 +60,7 @@ class PointLineupService(
     private val completionApprovals: PointCompletionApprovalRepository,
     private val clock: Clock,
     private val sequencePolicy: EventSequencePolicy,
+    private val possessionChangeWrites: PossessionChangeWrites,
     private val realtimePublisher: MatchRealtimePublisher,
     @Value("\${ultistats.point-lineups.write-enabled:false}") private val writesEnabled: Boolean,
     @Value("\${ultistats.point-results.write-enabled:false}") private val pointResultWritesEnabled: Boolean,
@@ -71,6 +77,7 @@ class PointLineupService(
             match.eventLogRevision, writesEnabled, policy.substitutionsWriteEnabled, policy.incomingReservesWriteEnabled,
             nextLineupEditsWriteEnabled = writesEnabled,
             starterCorrectionsWriteEnabled = writesEnabled,
+            unknownEventCorrectionsWriteEnabled = writesEnabled,
             pointResultsReadSupported = true,
             pointResultsWriteEnabled = pointResultWritesEnabled,
             pointCompletionDraftsReadSupported = true,
@@ -160,69 +167,153 @@ class PointLineupService(
         val (point, correction, pointJournal, slots) = prepareStarterCorrection(match, pointId, request, client)
         protectApprovedPoint(matchId, pointId)
         lineups.replaceStarter(matchId, pointId, request.fromParticipantId, request.toParticipantId)
-        events.saveAll(correction.changedRows.values)
-        match.eventLogRevision++
-        match.lastEventLogInvalidationRevision = match.eventLogRevision
-
-        val changedEvent = correction.preview.changedEvents.firstOrNull()
-        if (changedEvent == null) {
-            realtimePublisher.matchChanged(matchId)
-        } else {
-            realtimePublisher.eventLogChanged(matchId, MatchRealtimeOperation.UPDATED, changedEvent.eventId)
-        }
+        persistCorrection(match, correction.changedRows, correction.preview.changedEvents.firstOrNull()?.eventId)
         return PointStarterCorrectionResponse(
             match.eventLogRevision, point.toResponse(correction.lineup, pointJournal.substitutions(), slots), correction.preview,
         )
     }
 
-    private data class PreparedStarterCorrection(
+    @Transactional
+    fun previewUnknownEventCorrection(
+        matchId: UUID, pointId: UUID, request: UnknownEventCorrectionRequest, client: PointLineupClient,
+    ): UnknownEventCorrectionPreview? {
+        val match = matches.findByIdForUpdate(matchId) ?: return null
+        return prepareUnknownEventCorrection(match, pointId, request, client).correction.preview
+    }
+
+    @Transactional
+    fun correctUnknownEvent(
+        matchId: UUID, pointId: UUID, request: UnknownEventCorrectionRequest, client: PointLineupClient,
+    ): UnknownEventCorrectionResponse? {
+        val match = matches.findByIdForUpdate(matchId) ?: return null
+        val (point, correction, pointJournal, slots) = prepareUnknownEventCorrection(match, pointId, request, client)
+        val preview = correction.preview
+        preview.starterCorrection?.let { lineups.replaceStarter(matchId, pointId, it.fromParticipantId, it.toParticipantId) }
+        persistCorrection(match, correction.changedRows, preview.eventId)
+        return UnknownEventCorrectionResponse(
+            match.eventLogRevision, point.toResponse(preview.lineup, pointJournal.substitutions(), slots), preview,
+        )
+    }
+
+    private fun persistCorrection(match: Match, changedRows: Map<UUID, EventEntity>, eventId: UUID?) {
+        events.saveAll(changedRows.values)
+        match.eventLogRevision++
+        match.lastEventLogInvalidationRevision = match.eventLogRevision
+        if (eventId == null) realtimePublisher.matchChanged(match.id)
+        else realtimePublisher.eventLogChanged(match.id, MatchRealtimeOperation.UPDATED, eventId)
+    }
+
+    private data class PreparedCorrection<T>(
         val point: PointBoundary,
-        val correction: PointStarterCorrection,
+        val correction: T,
         val pointJournal: List<StoredEvent>,
         val slots: List<PointSubstitutionSlot>,
     )
 
-    /** Both callers hold the same match-row lock as event writes. */
     private fun prepareStarterCorrection(
         match: Match, pointId: UUID, request: PointStarterCorrectionRequest, client: PointLineupClient,
-    ): PreparedStarterCorrection {
+    ): PreparedCorrection<PointStarterCorrection> {
         policy.requireSubstitutionReadClient(match.id, client)
-        if (!writesEnabled) reject(PointLineupProblemCode.POINT_LINEUP_WRITE_DISABLED, "Point lineup writes are disabled")
-        if (request.expectedLogRevision < 0 || request.expectedLineupRevision < 0) invalid("Expected revisions must be nonnegative integers")
+        requireCorrectionRevisions(match, request.expectedLogRevision, request.expectedLineupRevision)
         if (request.fromParticipantId == request.toParticipantId) invalid("The two starter participants must be different")
-        if (match.eventLogRevision != request.expectedLogRevision) {
+        val context = correctionContext(match, pointId, request.expectedClosingEventId, request.expectedLineupRevision)
+        // Portable lineups apply point-wide uniqueness to identified reserve identities.
+        if (context.introduced.any { it.slot.resolvedParticipantId == request.toParticipantId }) {
+            conflict("The replacement player is already identified as an incoming reserve in this point")
+        }
+        val correction = PointStarterCorrection.propose(context.point, context.pointRows, context.lineup,
+            request.fromParticipantId, request.toParticipantId, context.rosterTeams)
+        val proposedPoint = replayCorrection(match, context, correction.lineup, correction.changedRows)
+        return PreparedCorrection(context.point, correction, proposedPoint, context.introduced.map { it.slot })
+    }
+
+    private fun prepareUnknownEventCorrection(
+        match: Match, pointId: UUID, request: UnknownEventCorrectionRequest, client: PointLineupClient,
+    ): PreparedCorrection<UnknownEventCorrection> {
+        policy.requireWriteClient(match.id, client)
+        if (client == PointLineupClient.LEGACY) reject(
+            PointLineupProblemCode.POINT_LINEUP_CLIENT_REQUIRED, "This correction requires a point-lineup-aware client",
+        )
+        requireCorrectionRevisions(match, request.expectedLogRevision, request.expectedLineupRevision)
+        protectApprovedPoint(match.id, pointId)
+        val context = correctionContext(match, pointId, request.expectedClosingEventId, request.expectedLineupRevision)
+        val correction = UnknownEventCorrection.propose(
+            context.point, context.pointRows, context.lineup, context.confirmedJournal(context.lineup),
+            context.rosterTeams, context.unknownTeams, context.introduced, match.playersPerTeam, request,
+        )
+        for (row in correction.changedRows.values) {
+            if (row.eventType == EventType.PLAYER_SUBSTITUTION && !policy.substitutionsWriteEnabled) {
+                reject(PointLineupProblemCode.POINT_SUBSTITUTION_WRITE_DISABLED, "Point substitution writes are disabled")
+            }
+            possessionChangeWrites.rejection(row.eventType)?.let {
+                reject(PointLineupProblemCode.POSSESSION_CHANGE_WRITE_DISABLED, it.detail)
+            }
+        }
+        val proposedPoint = replayCorrection(match, context, correction.preview.lineup, correction.changedRows)
+        if (correction.changedRows.values.any { it.eventType == EventType.PULL || it.eventType == EventType.BRICK }) {
+            val pull = proposedPoint.firstOrNull { it.id == context.point.pullEventId }?.event as? OnePlayerEvent
+            if (proposedPoint.any { it.event.type == EventType.BRICK && (it.event as OnePlayerEvent).participant != pull?.participant }) {
+                conflict("The correction would separate a BRICK from its PULL")
+            }
+        }
+        return PreparedCorrection(context.point, correction, proposedPoint, context.introduced.map { it.slot })
+    }
+
+    private fun requireCorrectionRevisions(match: Match, logRevision: Long, lineupRevision: Long) {
+        if (!writesEnabled) reject(PointLineupProblemCode.POINT_LINEUP_WRITE_DISABLED, "Point lineup writes are disabled")
+        if (logRevision < 0 || lineupRevision < 0) invalid("Expected revisions must be nonnegative integers")
+        if (match.eventLogRevision != logRevision) {
             reject(PointLineupProblemCode.EVENT_LOG_STALE, "The event log revision has changed")
         }
+    }
+
+    private data class CorrectionContext(
+        val point: PointBoundary,
+        val lineup: PointLineup,
+        val rows: List<EventEntity>,
+        val pointIndices: IntRange,
+        val introduced: List<IntroducedPointSlot>,
+        val rosterTeams: Map<UUID, UUID>,
+        val unknownTeams: Map<UUID, UUID>,
+    ) {
+        val pointRows: List<EventEntity> get() = rows.slice(pointIndices)
+        fun confirmedJournal(proposed: PointLineup) =
+            ConfirmedJournal(mapOf(point.pointId to proposed), unknownTeams.keys, rosterTeams, true, introduced)
+    }
+
+    /** Callers hold the same match-row lock as event writes. */
+    private fun correctionContext(match: Match, pointId: UUID, closingId: UUID, lineupRevision: Long): CorrectionContext {
         val rows = events.findAllByMatchIdAndDeletedAtIsNullOrderBySequenceNumber(match.id)
         val journal = rows.map { it.toStored() }
         val point = PointTimeline.from(match.id, match.status, journal).firstOrNull { it.pointId == pointId }
             ?: conflict("Point is no longer canonical for this match")
-        if (point.status != PointStatus.COMPLETED || point.closingEventId != request.expectedClosingEventId) {
+        if (point.status != PointStatus.COMPLETED || point.closingEventId != closingId) {
             conflict("The point must be completed with the expected closing event")
         }
         val saved = lineups.list(match.id, teamIds(match.id))[pointId] ?: conflict("Point has no confirmed lineup")
-        if (saved.revision != request.expectedLineupRevision) conflict("The point lineup revision has changed")
+        if (saved.revision != lineupRevision) conflict("The point lineup revision has changed")
 
         val openingIndex = rows.indexOfFirst { it.id == point.openingEventId }
         val closingIndex = rows.indexOfFirst { it.id == point.closingEventId }
-        val pointRows = rows.subList(openingIndex + 1, closingIndex + 1)
-        val pointEventIds = pointRows.map { it.id }.toSet()
+        val range = (openingIndex + 1)..closingIndex
+        val pointEventIds = range.map { rows[it].id }.toSet()
         val introduced = lineups.introducedSlots(match.id).filter {
             it.pointId == pointId && it.slot.introducedByEventId in pointEventIds
         }
-        // Portable lineups apply point-wide uniqueness to identified reserve identities.
-        if (introduced.any { it.slot.resolvedParticipantId == request.toParticipantId }) {
-            conflict("The replacement player is already identified as an incoming reserve in this point")
-        }
         val roster = participants.findAllByMatchId(match.id)
         val rosterTeams = roster.filter { it.kind == MatchParticipantKind.PLAYER }.associate { it.participantId to it.teamId }
-        val unknownIds = roster.filter { it.kind == MatchParticipantKind.UNKNOWN }.map { it.participantId }.toSet()
-        val correction = PointStarterCorrection.propose(point, pointRows, saved, request, rosterTeams)
-        val proposedJournal = journal.map { correction.changedRows[it.id]?.toStored() ?: it }
-        val proposedPoint = proposedJournal.subList(openingIndex + 1, closingIndex + 1)
-        val confirmed = ConfirmedJournal(mapOf(pointId to correction.lineup), unknownIds, rosterTeams, writesEnabled, introduced)
+        val unknownTeams = roster.filter { it.kind == MatchParticipantKind.UNKNOWN }.associate { it.participantId to it.teamId }
+        return CorrectionContext(point, saved, rows, range, introduced, rosterTeams, unknownTeams)
+    }
+
+    private fun replayCorrection(
+        match: Match, context: CorrectionContext, lineup: PointLineup, changedRows: Map<UUID, EventEntity>,
+    ): List<StoredEvent> {
+        val proposedJournal = context.rows.map { (changedRows[it.id] ?: it).toStored() }
+        val proposedPoint = proposedJournal.slice(context.pointIndices)
+        val confirmed = context.confirmedJournal(lineup)
         try {
-            confirmed.validateSubstitutionPoint(pointId, proposedPoint)
+            confirmed.validateSubstitutionPoint(context.point.pointId, proposedPoint)
         } catch (error: PointLineupRejectedException) {
             conflict("The corrected point cannot be replayed: ${error.message}")
         }
@@ -231,7 +322,7 @@ class PointLineupService(
             val violation = decision.violation
             conflict("The corrected journal cannot be replayed at event index ${violation.eventIndex} in state ${violation.currentState}")
         }
-        return PreparedStarterCorrection(point, correction, proposedPoint, introduced.map { it.slot })
+        return proposedPoint
     }
 
     private fun EventEntity.toStored() = StoredEvent(id, sequenceNumber, toDomain())
@@ -429,7 +520,7 @@ class PointLineupService(
 
 enum class PointLineupProblemCode {
     INVALID_REQUEST, EVENT_LOG_STALE, POINT_LINEUP_CONFLICT, POINT_LINEUP_WRITE_DISABLED, POINT_LINEUP_CLIENT_REQUIRED,
-    POINT_SUBSTITUTION_WRITE_DISABLED, POINT_SUBSTITUTION_CONFLICT,
+    POINT_SUBSTITUTION_WRITE_DISABLED, POINT_SUBSTITUTION_CONFLICT, POSSESSION_CHANGE_WRITE_DISABLED,
 }
 
 class PointLineupRejectedException(

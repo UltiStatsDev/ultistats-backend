@@ -1,6 +1,5 @@
 package com.github.mihanizzm.ultistats.service
 
-import com.github.mihanizzm.ultistats.dto.request.PointStarterCorrectionRequest
 import com.github.mihanizzm.ultistats.dto.response.PointStarterCorrectionBoundary
 import com.github.mihanizzm.ultistats.dto.response.PointStarterCorrectionBoundaryKind.OUTGOING_SUBSTITUTION
 import com.github.mihanizzm.ultistats.dto.response.PointStarterCorrectionBoundaryKind.POINT_CLOSE
@@ -26,11 +25,10 @@ internal data class PointStarterCorrection(
             point: PointBoundary,
             rows: List<EventEntity>,
             lineup: PointLineup,
-            request: PointStarterCorrectionRequest,
+            from: UUID,
+            to: UUID,
             rosterTeams: Map<UUID, UUID>,
         ): PointStarterCorrection {
-            val from = request.fromParticipantId
-            val to = request.toParticipantId
             val teamId = rosterTeams[from]
             if (teamId == null || rosterTeams[to] != teamId) {
                 conflict("Both participants must be known roster players on the same match team")
