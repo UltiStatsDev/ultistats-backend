@@ -119,3 +119,12 @@
 @media (prefers-reduced-motion: reduce) {
   #infographics[data-graphic-kind="postmatch"] { animation: none; }
 }
+
+.postmatch-scramble-slot {
+  display: inline-grid;
+  width: 1ch;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+}
+.postmatch-scramble-glyph { width: max-content; }
+.postmatch-scramble-mark { transform: scaleX(.55); }
