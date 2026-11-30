@@ -7,7 +7,7 @@ let statsOnly=false, snapshot=null, disposed=false, viewKey='', stop=()=>{};
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const offstage = 'translateY(calc(100% + 5vh + 30px))';
 const easing = 'cubic-bezier(0.22, 0.75, 0.25, 1)';
-let viewGeneration, viewCategory, motionKey, animation, boundary, playerView;
+let viewGeneration, viewCategory, motionKey, animation, boundary, playerView, leaderView;
 const photos = new Map();
 const photoTypes = new Set(['image/jpeg','image/png','image/webp']);
 const maxPhotoBytes = 10 * 1024 * 1024;
@@ -39,7 +39,7 @@ function trimInactivePhotos() {
 }
 
 function keepPhotos(value) {
-  const urls = new Set(panelExiting() ? visiblePhotos : []);
+  const urls = new Set(panelExiting() || leaderView ? visiblePhotos : []);
   if (!statsOnly && value) {
     for (const team of value.teams) for (const player of team.roster) urls.add(player.photoUrl);
   }
@@ -141,6 +141,7 @@ function applyMotion(motion, now) {
 
 function clear() {
   clearMotion();
+  clearLeaderView();
   viewGeneration = viewCategory = playerView = undefined;
   if (!viewKey) return;
   root.hidden=true;root.replaceChildren();viewKey='';
@@ -182,43 +183,165 @@ function leaderValues(player, attack) {
   return [stats.blocks + stats.blocksAsMarker + stats.blocksAsFieldPlayer,stats.interceptions,stats.callahans];
 }
 
-function renderLeaders(page) {
-  const attack = page.category === 'attack';
-  const pair = node('div','','team-pair leader-pair');
-  for (const team of page.teams) {
-    const side = node('section','','team-side');
-    side.append(node('h3',team.name));
-    const player = team.leader;
-    if (player) {
-      const detail = node('div','','leader-detail');
-      detail.append(playerCard(player));
-      side.append(detail);
-    } else {
-      side.append(node('p',team.state === 'UNAVAILABLE' ? 'Статистика недоступна' : 'Нет результативных действий','no-leader'));
-    }
-    pair.append(side);
-  }
-  const labels = attack ? ['Пасы','Голевые пасы','Голы'] : ['Блоки','Перехваты','Кэллаханы'];
-  const [home,away] = page.teams.map(team => leaderValues(team.leader,attack));
-  const comparison = node('div','','leader-comparison');
-  const value = count => {
-    const text = String(count);
-    const cell = node('strong',text);
-    cell.style.setProperty('--leader-value-length',text.length);
-    return cell;
-  };
-  labels.forEach((label,index) => {
-    const row = node('p','','leader-stat');
-    const caption = node('span',label);
-    if (attack && index === 0) caption.append(' ',node('small','Точные / всего'));
-    row.append(value(home[index]),caption,value(away[index]));
-    comparison.append(row);
-  });
-  root.dataset.graphicKind = 'leaders';
-  root.dataset.category = page.category;
-  root.replaceChildren(node('h2',attack ? 'Лучшие в атаке' : 'Лучшие в защите'),pair,comparison);
-  root.hidden = false;
+function leaderDetail(team, player) {
+  const detail = node('div','','leader-detail');
+  detail.append(player ? playerCard(player)
+    : node('p',team.state === 'UNAVAILABLE' ? 'Статистика недоступна' : 'Нет результативных действий','no-leader'));
+  return detail;
 }
+
+const leaderSymbols = '!?%@#&';
+const passSeparator = ' / ';
+
+function setLeaderValue(cell, target, previous = target) {
+  const parts = target.split(passSeparator), before = previous.split(passSeparator);
+  const fraction = parts.length === 2;
+  // Manrope's 700-weight tabular digits and spaced slash, in em with the applied letter spacing.
+  const widest = Math.max(...parts.map(part => part.length));
+  const width = fraction ? 1.19 * widest + .758 : .595 * widest;
+  cell.style.setProperty('--leader-value-width',width);
+  cell.dataset.value = target;
+  const run = node('span','','leader-value-run');
+  const digits = [];
+  parts.forEach((part,index) => {
+    if (index) run.append(node('span',passSeparator,'leader-separator'));
+    const segment = fraction ? node('span','','leader-fraction-part') : run;
+    const old = before.length === parts.length ? before[index] : '';
+    const shift = old.length - part.length;
+    for (const [i,character] of Array.from(part).entries()) {
+      if (!/[0-9]/.test(character) || character === old[i + shift]) {
+        segment.append(character);
+        continue;
+      }
+      const slot = node('span','','leader-digit');
+      const symbol = node('span','','leader-symbol');
+      slot.append(node('span',character),symbol);
+      segment.append(slot);
+      digits.push({slot,symbol,character});
+    }
+    if (fraction) run.append(segment);
+  });
+  if (fraction) run.classList.add('leader-fraction');
+  cell.replaceChildren(run);
+  if (digits.length) {
+    run.setAttribute('aria-hidden','true');
+    cell.prepend(node('span',target,'leader-accessible-value'));
+  }
+  return digits;
+}
+
+function runLeaderDigits(view, swipe, digits) {
+  let last = -1;
+  const duration = swipe.endsAt - swipe.startsAt;
+  function frame() {
+    const elapsed = clock.current() - swipe.startsAt;
+    const phase = Math.floor(elapsed / 62);
+    if (elapsed >= duration) {
+      settleLeaderSwipe(view);
+      return;
+    }
+    if (phase !== last) {
+      last = phase;
+      digits.forEach(({symbol,character},index) => {
+        const stop = duration * (.42 + .52 * (index + 1) / digits.length);
+        symbol.textContent = elapsed >= stop ? character : leaderSymbols[(phase + index) % leaderSymbols.length];
+      });
+      for (const {slot,symbol} of digits) {
+        const fit = Math.min(1,slot.getBoundingClientRect().width / symbol.offsetWidth);
+        symbol.style.setProperty('--leader-glyph-fit',fit);
+      }
+    }
+    view.frame = requestAnimationFrame(frame);
+  }
+  frame();
+}
+
+function settleLeaderSwipe(view) {
+  settleSwipe(view);
+  cancelAnimationFrame(view.frame);
+  view.frame = undefined;
+  for (const cell of view.values) {
+    if (cell.querySelector('.leader-symbol')) setLeaderValue(cell,cell.dataset.value);
+  }
+}
+
+function clearLeaderView() {
+  leaderView?.sides.forEach(settleLeaderSwipe);
+  leaderView = undefined;
+}
+
+function renderLeaders(page, swipe, now) {
+  const attack = page.category === 'attack';
+  const identity = JSON.stringify([page.matchId,page.generation,page.category]);
+  if (leaderView?.identity !== identity) {
+    clearLeaderView();
+    const pair = node('div','','team-pair leader-pair');
+    const sides = page.teams.map(() => {
+      const side = node('section','','team-side'), name = node('h3'), clip = node('div','','leader-clip');
+      side.append(name,clip);
+      pair.append(side);
+      return {name,clip,values:[]};
+    });
+    const labels = attack ? ['Пасы','Голевые пасы','Голы'] : ['Блоки','Перехваты','Кэллаханы'];
+    const comparison = node('div','','leader-comparison');
+    labels.forEach((label,index) => {
+      const row = node('p','','leader-stat');
+      const caption = node('span',label);
+      if (attack && index === 0) caption.append(' ',node('small','Точные / всего'));
+      const values = sides.map(side => {
+        const cell = node('strong','','leader-value');
+        side.values.push(cell);
+        return cell;
+      });
+      row.append(values[0],caption,values[1]);
+      comparison.append(row);
+    });
+    leaderView = {identity,sides};
+    root.dataset.graphicKind = 'leaders';
+    root.dataset.category = page.category;
+    root.replaceChildren(node('h2',attack ? 'Лучшие в атаке' : 'Лучшие в защите'),pair,comparison);
+    root.hidden = false;
+  }
+
+  page.teams.forEach((team,index) => {
+    const view = leaderView.sides[index];
+    if (view.name.textContent !== team.name) view.name.textContent = team.name;
+    const key = JSON.stringify(team.leader ?? team.state);
+    const previous = swipe?.outgoing[index];
+    if (key === view.key) {
+      if (!previous) settleLeaderSwipe(view);
+      return;
+    }
+    settleLeaderSwipe(view);
+    view.key = key;
+    const mounted = view.clip.firstElementChild;
+    const incoming = leaderDetail(team,team.leader);
+    view.clip.replaceChildren(incoming);
+    if (previous) {
+      const outgoing = mounted?.firstElementChild.dataset.participantId === previous.participantId
+        ? mounted : leaderDetail(team,previous);
+      outgoing.setAttribute('aria-hidden','true');
+      view.clip.prepend(outgoing);
+      view.outgoing = outgoing;
+      view.slide = [outgoing,incoming].map((detail,i) => {
+        const slide = detail.animate([
+          {transform:`translateY(${100*i}%)`},
+          {transform:`translateY(${100*(i-1)}%)`},
+        ],{duration:swipe.endsAt-swipe.startsAt,easing,fill:'both'});
+        slide.startTime = document.timeline.currentTime - (now-swipe.startsAt);
+        return slide;
+      });
+    }
+    const old = previous ? leaderValues(previous,attack) : [];
+    const digits = leaderValues(team.leader,attack).flatMap((value,i) => {
+      const cell = view.values[i], target = String(value);
+      if (cell.dataset.value === target) return [];
+      return setLeaderValue(cell,target,old[i] == null ? target : String(old[i]));
+    });
+    if (digits.length) runLeaderDigits(view,swipe,digits);
+  });
+}
+
 function render() {
   clearTimeout(boundary);
   const now = clock.current(), motion = !statsOnly && infographicMotion(snapshot,now);
@@ -226,6 +349,7 @@ function render() {
     boundary = setTimeout(render,Math.max(1,motion.endsAt-now));
     if (motion.phase === 'exiting' && motion.generation === viewGeneration && motion.category === viewCategory && !reducedMotion.matches) {
       playerView?.sides.forEach(settleSwipe);
+      leaderView?.sides.forEach(settleLeaderSwipe);
       applyMotion(motion,now);
     } else clear();
     return;
@@ -251,7 +375,7 @@ function renderPage(page,swipe,now) {
     ? JSON.stringify([page.matchId,page.phase.kind,statsOnly ? null : page.statsPresentation?.generation,
       page.teams.map(team=>team.name),page.postmatch])
     : page.generation
-      ? JSON.stringify([page.generation,page.category,page.page,page.teams.map(team=>team.leader?.photoUrl)])
+      ? JSON.stringify([page.matchId,page.generation,page.category,page.page,page.teams,swipe?.startsAt])
       : JSON.stringify([page.matchId,page.playerGeneration ?? page.presentationRevision,page.phase.kind,page.page,page.teams,swipe]);
   if (key===viewKey) return;
   viewKey=key;
@@ -260,7 +384,8 @@ function renderPage(page,swipe,now) {
   const outgoingPlayers = swipe?.outgoing.filter(Boolean).flat() ?? [];
   visiblePhotos = new Set([...visiblePlayers,...outgoingPlayers].map(player => player?.photoUrl).filter(Boolean));
   trimInactivePhotos();
-  if (page.generation) {playerView=undefined;renderLeaders(page);return;}
+  if (page.generation) {playerView=undefined;renderLeaders(page,swipe,now);return;}
+  clearLeaderView();
   delete root.dataset.category;
   root.dataset.graphicKind = page.phase.kind.toLowerCase();
   if (isPostmatch) {

@@ -50,7 +50,7 @@ const snapshot = {
 const assets = [
   '/obs-sources/infographics.html', '/obs-preview/infographics.html',
   '/obs/infographics.mjs', '/obs/infographics-model.mjs', '/obs/infographics-postmatch.mjs',
-  '/obs/infographics.css', '/obs/infographics-postmatch.css',
+  '/obs/infographics.css', '/obs/infographics-postmatch.css', '/obs/Manrope-Variable.woff2',
   '/obs/protected-source-client.mjs', '/obs/scoreboard-model.mjs', '/obs/staff-preview.mjs',
 ];
 const previewHelper = `
@@ -77,7 +77,8 @@ try {
     const {origin:requestOrigin,pathname} = new URL(request.url());
     if (requestOrigin !== origin) return route.abort();
     if (assets.includes(pathname)) {
-      const contentType = pathname.endsWith('.mjs') ? 'text/javascript' : pathname.endsWith('.css') ? 'text/css' : 'text/html';
+      const contentType = pathname.endsWith('.woff2') ? 'font/woff2' : pathname.endsWith('.mjs') ? 'text/javascript'
+        : pathname.endsWith('.css') ? 'text/css' : 'text/html';
       return route.fulfill({contentType,body:readFileSync(new URL('../../main/resources/static' + pathname,import.meta.url))});
     }
     if (pathname === '/auth/staff-session.mjs') return route.fulfill({contentType:'text/javascript',body:previewHelper});
