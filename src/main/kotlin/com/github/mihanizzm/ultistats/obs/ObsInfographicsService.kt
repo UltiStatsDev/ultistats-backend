@@ -62,6 +62,9 @@ data class ObsInfographicsSnapshot(
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     @field:Schema(description = "Outgoing panel lifecycle, with an explicit kind for postmatch")
     val rosterExit: ObsRosterExit? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    @field:Schema(description = "Active broadcast palette with accents scoped to the current match teams.")
+    val palette: ObsMatchPalette? = null,
 )
 @JsonInclude(JsonInclude.Include.ALWAYS)
 data class ObsAutoInfographicsSnapshot(val snapshot: ObsInfographicsSnapshot?)
@@ -74,6 +77,7 @@ class ObsInfographicsService(
     private val keys: ObsSourceKeyService,
     private val auto: ObsAutoSourceService,
     private val clock: Clock,
+    private val sharedPalette: ObsSharedPaletteService,
 ) {
     // The first key lookup and all selected-match reads share the original snapshot.
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -94,7 +98,8 @@ class ObsInfographicsService(
     internal fun buildSnapshot(matchId: UUID, isAuto: Boolean = false): ObsInfographicsSnapshot {
         val now = clock.instant()
         val base = baseService.read(matchId, now)
-        val postmatch = if (base.match.status == MatchStatus.FINISHED) postmatchService.finished(matchId, base.teams.map { it.teamId }) else null
+        val teamIds = base.teams.map { it.teamId }
+        val postmatch = if (base.match.status == MatchStatus.FINISHED) postmatchService.finished(matchId, teamIds) else null
         val input = "${base.match.eventLogRevision}:${base.match.status}:${base.match.effectiveStartedAt}:${base.phase}:${base.teams}:${base.settings.revision}:$postmatch"
         val revision = obsInfographicsDigest(input)
         val presentation = presentations.effective(base, isAuto, now)
@@ -105,7 +110,7 @@ class ObsInfographicsService(
         }?.receipt(matchId, base.phase.pageSeconds)
         return ObsInfographicsSnapshot(matchId, now, revision, base.match.status, base.phase, base.teams, base.settings,
             presentation?.leaders, postmatch, presentation?.stats, presentation?.players ?: automatic,
-            presentation?.suppressedPhase, exit)
+            presentation?.suppressedPhase, exit, palette = sharedPalette.get().forTeams(teamIds))
     }
 }
 

@@ -17,6 +17,11 @@ const fakeToken = 'A'.repeat(43);
 const exact = `https://obs.test/obs-sources/infographics.html?matchId=${id(1)}#key=${fakeToken}`;
 const auto = `https://obs.test/obs-sources/infographics.html?mode=auto#key=${fakeToken}`;
 const preview = `https://obs.test/obs-preview/infographics.html?matchId=${id(1)}`;
+const previewAuto = 'https://obs.test/obs-preview/infographics.html?mode=auto';
+const palette = {
+  background:'#1B3028',text:'#FCF8EA',caption:'#D1DBCB',
+  teamAccents:{[id(3)]:'#E3A97A',[id(2)]:'#A3CA84'},
+};
 const fixture = (lineup = false) => {
   const teams = [12,2].map((count,side) => ({teamId:id(2+side),name:side ? 'Юг' : 'Север',
     roster:Array.from({length:count},(_,i)=>({participantId:id(100+side*20+i),
@@ -47,7 +52,7 @@ const errors = [];
 try {
   for (const {url, lineup, reducedMotion, single} of [
     {url:exact,lineup:false}, {url:auto,lineup:true}, {url:auto,lineup:true,single:true},
-    {url:preview,lineup:false,reducedMotion:'reduce'},
+    {url:preview,lineup:false,reducedMotion:'reduce'}, {url:previewAuto,lineup:true},
   ]) {
     const page = await browser.newPage({viewport:{width:1920,height:1080},reducedMotion});
     const value = fixture(lineup);
@@ -59,10 +64,11 @@ try {
       const request = route.request();
       const path = new URL(request.url()).pathname;
       if (path.startsWith('/api/v1/obs/')) {
-        const isPreview = url === preview;
-        assert.equal(path,`/api/v1/obs/${isPreview ? 'previews' : 'sources'}/infographics/${url===auto ? 'auto' : id(1)}`);
+        const isPreview = url === preview || url === previewAuto;
+        const isAuto = url === auto || url === previewAuto;
+        assert.equal(path,`/api/v1/obs/${isPreview ? 'previews' : 'sources'}/infographics/${isAuto ? 'auto' : id(1)}`);
         assert.equal(request.headers().authorization,isPreview ? undefined : 'Bearer '+fakeToken);
-        return route.fulfill({json:url===auto ? {snapshot:value} : value});
+        return route.fulfill({json:isAuto ? {snapshot:value} : value});
       }
       if (path === '/staff-auth-v1.mjs') return route.fulfill({contentType:'text/javascript',body:previewSession});
       const extension = path.slice(path.lastIndexOf('.'));
@@ -77,15 +83,57 @@ try {
     });
     const counts = () => page.locator(activeGrid).evaluateAll(grids=>grids.map(grid=>grid.children.length));
     const mode = phase => page.locator(`${panel}[data-roster-motion=${phase}]`).waitFor();
+    const colors = () => page.locator(panel).evaluate(element=>{
+      const style = (selector, property) => getComputedStyle(element.querySelector(selector))[property];
+      return {
+        background:getComputedStyle(element).backgroundColor,
+        text:style('h2','color'),
+        name:style('.name','color'),
+        caption:style('.team-strip p','color'),
+        accents:[...element.querySelectorAll('.team-side')].map(side=>getComputedStyle(side).borderTopColor),
+      };
+    });
+    const shared = {
+      background:'rgb(27, 48, 40)',text:'rgb(252, 248, 234)',name:'rgb(252, 248, 234)',
+      caption:'rgb(209, 219, 203)',accents:['rgb(163, 202, 132)','rgb(227, 169, 122)'],
+    };
+    const legacy = {
+      background:'rgb(20, 30, 48)',text:'rgb(241, 244, 251)',name:'rgb(241, 244, 251)',
+      caption:'rgb(167, 181, 202)',accents:['rgb(83, 199, 237)','rgb(212, 184, 255)'],
+    };
+    const sharedRoot = page.locator(`${panel}[style*="--infographic-background"]`);
+    const rememberMotion = selector => page.locator(selector).evaluateAll(nodes=>{
+      window.motionNodes = nodes;
+      window.motionAnimations = nodes.flatMap(node=>node.getAnimations());
+      window.motionStarts = window.motionAnimations.map(animation=>animation.startTime);
+    });
+    const sameMotion = selector => page.locator(selector).evaluateAll(nodes=>{
+      const animations = nodes.flatMap(node=>node.getAnimations());
+      return nodes.length === window.motionNodes.length && nodes.every((node,i)=>node===window.motionNodes[i]) &&
+        animations.length === window.motionAnimations.length &&
+        animations.every((animation,i)=>animation===window.motionAnimations[i] && animation.startTime===window.motionStarts[i]);
+    });
     await page.goto(url);
     await mode('entering');
     assert.deepEqual(await counts(),single ? [7,1] : lineup ? [10,1] : [10,2]);
+    assert.deepEqual(await colors(),legacy);
     assert.equal(await page.locator('.team-grid[aria-hidden=true]').count(),0);
-    await page.clock.runFor(350);
+    const entering = `${panel}, ${activeGrid}`;
+    await rememberMotion(entering);
+    value.palette = palette;
+    await page.clock.runFor(175);
+    await sharedRoot.waitFor({state:'attached',timeout:4000});
+    await mode('entering');
+    assert.ok(await sameMotion(entering));
+    assert.deepEqual(await colors(),shared);
+    await page.clock.runFor(175);
     await mode('reading');
     assert.equal(await page.locator(panel+' h2').textContent(),lineup ? 'Состав розыгрыша' : 'Ростер команд');
     const bounds = await page.locator(panel).boundingBox();
     assert.deepEqual(bounds,{x:120,y:468,width:1680,height:558});
+    if (process.env.OBS_EVIDENCE && (url===exact || url===auto && !single)) {
+      await page.screenshot({path:`${process.env.OBS_EVIDENCE}/${lineup ? 'lineup' : 'roster'}-1920.png`});
+    }
     if (single) {
       const firstGrid = page.locator(activeGrid).first();
       await firstGrid.evaluate(grid=>window.initialGrid=grid);
@@ -120,7 +168,13 @@ try {
         {duration:350,keyframes:['translateY(100%)','translateY(0%)']},
       ]);
     }
-    await page.clock.runFor(350);
+    await rememberMotion('.team-grid');
+    delete value.palette;
+    await page.clock.runFor(175);
+    await sharedRoot.waitFor({state:'detached',timeout:4000});
+    assert.deepEqual(await colors(),legacy);
+    assert.ok(await sameMotion('.team-grid'));
+    await page.clock.runFor(175);
     assert.equal(await page.locator('.team-grid[aria-hidden=true]').count(),0);
     assert.equal(await page.locator('.team-grid').evaluateAll(grids=>grids.flatMap(grid=>grid.getAnimations()).length),0);
     assert.deepEqual(await page.locator(panel).boundingBox(),bounds);
@@ -133,9 +187,12 @@ try {
       assert.equal(await chosen.locator('.number').count(),0);
     }
     value.serverNow=iso(2750);
+    value.palette = palette;
+    value.teams.reverse();
     await page.reload();
     await mode('reading');
     assert.deepEqual(await counts(),lineup ? [1,1] : [2,2]);
+    assert.deepEqual(await colors(),{...shared,accents:shared.accents.toReversed()});
     assert.equal(await page.locator('.team-grid[aria-hidden=true]').count(),0);
     await page.setViewportSize({width:320,height:180});
     const small = await page.locator(panel).boundingBox();
@@ -151,4 +208,4 @@ try {
 } finally {
   await browser.close();
 }
-console.log('EXACT manual roster, AUTO lineup and reduced-motion staff preview: fixed grid, deadline, swipe and reload verified.');
+console.log('EXACT, AUTO, staff EXACT and staff AUTO: palette roles, UUID reversal, fixed grid, deadlines and in-place motion verified.');

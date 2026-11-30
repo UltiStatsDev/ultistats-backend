@@ -34,6 +34,7 @@ const snapshot = {
   matchId:match, serverNow:instant(0), status:'IN_PROGRESS', presentationRevision:'leaders-fixture',
   phase:{kind:'HIDDEN',startedAt:null},
   settings:{rosterPageSeconds:8,pointPageSeconds:8,leaderPageSeconds:8},
+  palette:{background:'#1B3028',text:'#FCF8EA',caption:'#D1DBCB',teamAccents:{[id(2)]:'#A3CA84',[id(3)]:'#E3A97A'}},
   teams:[
     {teamId:id(2),name:'Север',roster:[accurate,zero,defender]},
     {teamId:id(3),name:'Юг',roster:[legacy]},
@@ -51,7 +52,7 @@ const assets = [
   '/obs-sources/infographics.html', '/obs-preview/infographics.html',
   '/obs/infographics.mjs', '/obs/infographics-model.mjs', '/obs/infographics-postmatch.mjs',
   '/obs/infographics.css', '/obs/infographics-postmatch.css', '/obs/Manrope-Variable.woff2',
-  '/obs/protected-source-client.mjs', '/obs/scoreboard-model.mjs', '/obs/staff-preview.mjs',
+  '/obs/protected-source-client.mjs', '/obs/scoreboard-model.mjs', '/obs/staff-preview.mjs', '/obs/colors.mjs',
 ];
 const previewHelper = `
 export function createStaffSession() {
@@ -116,6 +117,7 @@ try {
     await page.goto(origin + url);
     const plate = page.locator('#infographics[data-graphic-kind=leaders]');
     await plate.waitFor();
+    assert.equal(await plate.evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(20, 30, 48)');
     assert.ok(observed.has(path));
     const labels = () => plate.locator('.leader-stat > span').allTextContents();
     const values = () => plate.locator('.leader-stat > strong').allTextContents();
