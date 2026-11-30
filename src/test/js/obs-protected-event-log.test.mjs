@@ -207,3 +207,50 @@ test("team results preserve the protected source and never create player cards",
   update();
   assert.deepEqual(feed.rows().map(row => row.event.type), ["CALLAHAN", "GOAL"]);
 });
+
+test("legacy large values cap physical rows without changing settings or replaying evictions", () => {
+  const {feed, reconcile, time} = protectedFixture({maxRows:12, ttlSeconds:3});
+  reconcile();
+  const events=Array.from({length:7}, (_, i)=>event(i+1));
+  reconcile(events);
+  assert.deepEqual(feed.rows().map(r=>r.event.id), [7,6,5,4,3].map(n=>event(n).id));
+  assert.equal(feed.config.maxRows,12);
+  time(1000);
+  const remaining=events.filter(e=>e.id!==event(5).id);
+  const cancellation={event:event(5),cancelledAt:instant(1000)};
+  reconcile(remaining,[cancellation]);
+  assert.deepEqual(feed.rows().map(r=>[r.event.id,r.kind]), [
+    [5,'cancellation'],[5,'original'],[7,'original'],[6,'original'],[4,'original'],
+  ].map(([n,kind])=>[event(n).id,kind]));
+  const [cancel, original]=feed.rows();
+  assert.notEqual(cancel.key,original.key);
+  assert.equal(cancel.deadline-original.deadline,1000);
+  time(3000);
+  reconcile(remaining,[cancellation],500);
+  assert.deepEqual(feed.rows(),[cancel]);
+  time(4000);
+  reconcile(remaining,[cancellation],500);
+  assert.deepEqual(feed.rows(),[]);
+});
+
+test("a fake-clock expiry at the instant of a new event is separate from capacity displacement", () => {
+  const {feed, reconcile, time} = protectedFixture({maxRows:2,ttlSeconds:3});
+  reconcile();
+  reconcile([event(1)]);
+  const first=feed.rows()[0];
+  time(1000);
+  reconcile([event(1),event(2)]);
+  const second=feed.rows()[0];
+  time(3000);
+  const events=[event(1),event(2),event(4),event(3)];
+  const evicted=reconcile(events);
+  assert.ok(!evicted.has(first.key),"first left because it expired");
+  assert.ok(evicted.has(second.key),"second still had TTL and was displaced");
+  const after=feed.rows();
+  assert.deepEqual(after.map(row=>row.event.id),[event(4).id,event(3).id]);
+  time(3200);
+  assert.equal(reconcile(events,[],2800).size,0);
+  assert.deepEqual(feed.rows(),after);
+  time(6000);
+  assert.deepEqual(feed.rows(),[]);
+});

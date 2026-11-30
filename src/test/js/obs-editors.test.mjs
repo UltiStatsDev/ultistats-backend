@@ -12,8 +12,8 @@ for(const kind of ['scoreboard','event-log'])test(`${kind} editor messages requi
   .replace(/^import .*;\n/gm,'').replace("await (await import('./staff-preview.mjs')).openPreview(url,",'await openPreview(url,');
  const context=vm.createContext({URL,Map,Object,Date,structuredClone,performance,innerWidth:1000,innerHeight:160,parent,window:{},
   document:{getElementById:()=>root},location:{href:`https://localhost/obs-editor/${kind}.html?matchId=id`,pathname:`/obs-editor/${kind}.html`,origin:'https://localhost'},
-  addEventListener:(name,fn)=>events[name]=fn,removeEventListener(){},setInterval:()=>1,clearInterval(){},
-  ClockAnchor:class{accept(){}label(){return '00:00'}},Feed:class{constructor(){this.config=snapshot.config}configure(c){this.config=c}reconcile(){}rows(){return[]}},
+  addEventListener:(name,fn)=>events[name]=fn,removeEventListener(){},setInterval:()=>1,clearInterval(){},setTimeout:()=>1,clearTimeout(){},maxPhysicalRows:5,
+  ClockAnchor:class{accept(){}label(){return '00:00'}},Feed:class{constructor(){this.config=snapshot.config}configure(c){this.config=c}reconcile(){}rows(){return[]}serverNow(){return 0}},
   Renderer:class{dispose(){renders.push('clear')}render(rows){renders.push(rows.length)}},eventLogMatch:s=>s,validateEventLog:s=>s,
   renderScoreboard:(root,s,p)=>{renders.push(p);return{}},parseSource(){throw Error('viewer parser cannot read editor')},
   openPreview:async()=>({source:{},transport:{isCurrent:()=>current,dispose(){}}}),
