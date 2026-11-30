@@ -8,6 +8,7 @@ import com.github.mihanizzm.ultistats.auth.security.AuthProblem
 import com.github.mihanizzm.ultistats.model.MatchStatus
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataMatchRepository
 import com.github.mihanizzm.ultistats.service.MatchFinishApplied
+import com.github.mihanizzm.ultistats.service.MatchPauseStarted
 import io.swagger.v3.oas.annotations.media.Schema
 import org.springframework.context.event.EventListener
 import org.springframework.jdbc.core.JdbcTemplate
@@ -120,6 +121,7 @@ class ObsInfographicsPresentationService(
     private data class PresentationContent(
         val rosterMotion: Boolean, val priorExit: ObsRosterExit?, val leaders: List<ObsTeamLeaders>,
         val baseRosterPhaseToken: String? = null,
+        val previousPauseInput: String? = null,
     )
 
     private data class Command(
@@ -167,8 +169,9 @@ class ObsInfographicsPresentationService(
         val isAuto = selectionRevision != null
         val binding = binding(matchId, isAuto)
         val latest = latest(binding)
-        val applicable = latest?.takeIf { it.input == input }
-        val active = applicable?.active(matchId, revision, now)
+        val pause = pauseCommand(base, selectionRevision)
+        val applicable = latest?.takeIf { it.appliesTo(input, pause) }
+        val active = applicable?.active(matchId, revision, now) ?: pause?.pauseReceipt(base, now)
         val phase = currentPhase(base, selectionRevision)?.takeUnless {
             active != null || phaseStopped(binding, it, latest) || latest?.takesOverRoster(it) == true
         }
@@ -189,31 +192,57 @@ class ObsInfographicsPresentationService(
     internal fun effective(base: ObsInfographicsBase, isAuto: Boolean, now: Instant): Active? {
         val matchId = base.match.id
         val binding = binding(matchId, isAuto)
-        val current = latest(binding)?.takeIf { it.entry.matchId == matchId } ?: return null
-        val receipt = current.active(matchId, base.settings.revision, now)
-        val exit = current.exiting(now)
-        if (base.automatic.current == null && receipt == null && exit == null) return null
+        val current = latest(binding)?.takeIf { it.entry.matchId == matchId }
+        val receipt = current?.active(matchId, base.settings.revision, now)
+        val exit = current?.exiting(now)
+        if (base.leaderPause == null && (current == null ||
+                (base.automatic.current == null && receipt == null && exit == null))) return null
         val selection = if (isAuto) auto.presentationSelection()?.takeIf { it.matchId == matchId } ?: return null else null
+        val pause = pauseCommand(base, selection?.revision)
         val phase = currentPhase(base, selection?.revision)
-        val suppressed = base.phase.kind.takeIf { phaseStopped(binding, phase, current) || current.takesOverRoster(phase) }
-        if (current.entry.phaseToken != null || (receipt == null && exit == null)) {
-            return if (suppressed != null || exit != null) Active(suppressedPhase = suppressed, rosterExit = exit) else null
+        val suppressed = base.phase.kind.takeIf { phaseStopped(binding, phase, current) || current?.takesOverRoster(phase) == true }
+        if (current != null && (receipt != null || exit != null) &&
+            (current.entry.phaseToken != null || current.appliesTo(input(leaders.exact(matchId), selection?.revision), pause))) {
+            return when (receipt?.kind) {
+                null -> Active(suppressedPhase = suppressed, rosterExit = exit)
+                ObsPresentationKind.STATS -> Active(stats = receipt, rosterExit = exit)
+                ObsPresentationKind.ROSTER, ObsPresentationKind.POINT -> Active(players = receipt, rosterExit = exit)
+                ObsPresentationKind.LEADERS -> Active(leaders = leaderPresentation(base, receipt, current), rosterExit = exit)
+            }
         }
-        if (current.input != input(leaders.exact(matchId), selection?.revision)) {
-            return suppressed?.let { Active(suppressedPhase = it) }
-        }
-        return when (receipt?.kind) {
-            null -> Active(suppressedPhase = suppressed, rosterExit = exit)
-            ObsPresentationKind.STATS -> Active(stats = receipt, rosterExit = exit)
-            ObsPresentationKind.ROSTER, ObsPresentationKind.POINT -> Active(players = receipt, rosterExit = exit)
-            ObsPresentationKind.LEADERS -> Active(leaders = ObsLeaderPresentation(
-                receipt.generation, receipt.startedAt, receipt.expiresAt, receipt.pageSeconds,
-                // Ratings and page timing are frozen by the command. Media follows the live player catalog.
-                base.withCurrentLeaderPhotos(current.content?.leaders ?:
-                    mapper.readValue(current.teamsJson, object : TypeReference<List<ObsTeamLeaders>>() {})),
-            ), rosterExit = exit)
+        val automatic = pause?.pauseReceipt(base, now)
+        if (automatic != null) return Active(leaders = leaderPresentation(base, automatic, pause))
+        return suppressed?.let { Active(suppressedPhase = it) }
+    }
+
+    private fun leaderPresentation(base: ObsInfographicsBase, receipt: ObsPresentationReceipt, command: Command) =
+        ObsLeaderPresentation(receipt.generation, receipt.startedAt, receipt.expiresAt, receipt.pageSeconds,
+            // Ratings and page timing are frozen by the command. Media follows the live player catalog.
+            base.withCurrentLeaderPhotos(command.content?.leaders ?:
+                mapper.readValue(command.teamsJson, object : TypeReference<List<ObsTeamLeaders>>() {})))
+
+    private fun Command.appliesTo(currentInput: String, pause: Command?) =
+        input == currentInput || (pause?.input == currentInput && pause.content?.previousPauseInput == input)
+
+    private fun pauseCommand(base: ObsInfographicsBase, selectionRevision: String?): Command? {
+        val pause = base.leaderPause ?: return null
+        val generation = pauseGeneration(base.match.id, pause.id, selectionRevision != null)
+        return find("generation = ?", generation)?.takeIf {
+            it.entry.kind == ObsPresentationKind.LEADERS && it.entry.origin == ObsPresentationOrigin.AUTO &&
+                it.input.substringAfter('.', "") == selectionRevision.orEmpty()
         }
     }
+
+    private fun Command.pauseReceipt(base: ObsInfographicsBase, now: Instant): ObsPresentationReceipt? {
+        val start = base.leaderPause?.startedAt ?: return null
+        val receipt = entry.receipt() ?: return null
+        // Restore canonical nanoseconds after reading the command's database timestamps.
+        val expiresAt = start.plusSeconds(receipt.expiresAt.epochSecond - receipt.startedAt.epochSecond)
+        return receipt.copy(startedAt = start, expiresAt = expiresAt).takeIf { !hidden && now >= start && now < expiresAt }
+    }
+
+    private fun pauseGeneration(matchId: UUID, eventId: UUID, isAuto: Boolean): UUID =
+        UUID.nameUUIDFromBytes("ultistats:obs:pause-leaders:$matchId:$eventId:$isAuto".toByteArray(Charsets.UTF_8))
 
     private fun currentPhase(base: ObsInfographicsBase, selectionRevision: String?): ObsActivePhase? {
         val phase = base.phase
@@ -257,6 +286,30 @@ class ObsInfographicsPresentationService(
         }
     }
 
+    // The append writer invokes this inside the match lock. Store the frozen cycle per
+    // pause and binding so it cannot advance the manual command stream or restart on reads.
+    @EventListener
+    @Transactional(propagation = Propagation.MANDATORY)
+    internal fun autoShowPauseLeaders(signal: MatchPauseStarted) {
+        val policy = settings.at(signal.startedAt)
+        val seconds = policy.leaderPageSeconds
+        val (ratings, previousInput) = leaders.read(signal.matchId, signal.previousLogRevision)
+        val count = slots(ratings.teams)
+        if (count == 0L || clock.instant() >= signal.startedAt.plusSeconds(seconds * count)) return
+        val selection = auto.presentationSelection()?.takeIf { it.matchId == signal.matchId }
+        for (revision in listOf(null, selection?.revision).distinct()) {
+            val generation = pauseGeneration(signal.matchId, signal.eventId, revision != null)
+            val entry = finiteEntry(signal.matchId, ObsPresentationKind.LEADERS, ObsPresentationOrigin.AUTO,
+                signal.startedAt, seconds, count).copy(generation = generation)
+            val content = PresentationContent(false, null, ratings.teams,
+                previousPauseInput = previousInput?.let { input(it, revision) })
+            // Prefix isolates the frozen cycle from EXACT/AUTO operator command ordinals.
+            val storage = "P:${generation.toString().replace("-", "")}"
+            check(append(entry, UUID.randomUUID(), storage, null, input(ratings, revision), policy.revision,
+                mapper.writeValueAsString(content)))
+        }
+    }
+
     @Transactional(isolation = Isolation.READ_COMMITTED)
     fun show(request: ObsPresentationRequest): ObsPresentationReceipt {
         if (request.expectedSettingsRevision == null || request.expectedSettingsRevision < 0 || !request.expectedInputRevision.matches(revisionPattern)) {
@@ -290,7 +343,8 @@ class ObsInfographicsPresentationService(
             ObsPresentationKind.POINT -> currentSettings.pointPageSeconds
         }
         val now = launchTime()
-        val priorExit = previous?.takeIf { it.entry.matchId == ratings.matchId && it.input == revision }?.interrupt(now)
+        val pause = pauseCommand(base, selectionRevision)
+        val priorExit = previous?.takeIf { it.entry.matchId == ratings.matchId && it.appliesTo(revision, pause) }?.interrupt(now)
         val roster = request.kind == ObsPresentationKind.ROSTER
         // Announce a fresh entry during the normal 1 s idle poll, without accelerating idle readers.
         val start = priorExit?.endsAt ?: if (roster) now.plusMillis(ROSTER_NOTICE_MILLIS) else now
@@ -330,6 +384,10 @@ class ObsInfographicsPresentationService(
     @Transactional(isolation = Isolation.READ_COMMITTED)
     fun hide(generation: UUID) {
         val command = find("generation = ?", generation)?.takeIf { it.entry.phaseToken == null } ?: conflict("OBS_PRESENTATION_GENERATION_STALE")
+        if (command.entry.kind == ObsPresentationKind.LEADERS && command.entry.origin == ObsPresentationOrigin.AUTO) {
+            hidePauseLeader(command)
+            return
+        }
         lockBinding(command.binding)
         val current = latest(command.binding)?.takeIf { it.entry.generation == generation }
             ?: conflict("OBS_PRESENTATION_GENERATION_STALE")
@@ -338,6 +396,31 @@ class ObsInfographicsPresentationService(
         val teamsJson = if (content?.rosterMotion == true)
             mapper.writeValueAsString(content.copy(priorExit = current.interrupt(launchTime()))) else current.teamsJson
         jdbc.update("UPDATE obs_infographics_presentations SET hidden = TRUE, teams_json = ? WHERE generation = ?", teamsJson, generation)
+    }
+
+    private fun hidePauseLeader(command: Command) {
+        val (generation, matchId) = command.entry
+        if (command.hidden) return
+        val isAuto = '.' in command.input
+        val binding = binding(matchId, isAuto)
+        matches.findByIdForUpdate(matchId) ?: conflict("OBS_PRESENTATION_GENERATION_STALE")
+        lockBinding(binding)
+        val current = find("generation = ?", generation) ?: conflict("OBS_PRESENTATION_GENERATION_STALE")
+        if (current.hidden) return
+        val now = clock.instant()
+        val base = baseService.read(matchId, now)
+        val selectionRevision = if (isAuto) auto.presentationSelection()?.takeIf { it.matchId == matchId }?.revision
+            ?: conflict("OBS_PRESENTATION_GENERATION_STALE") else null
+        val pause = pauseCommand(base, selectionRevision)
+        if (pause?.entry?.generation != generation || pause.pauseReceipt(base, now) == null) {
+            conflict("OBS_PRESENTATION_GENERATION_STALE")
+        }
+        val manual = latest(binding)
+        if (manual?.active(matchId, base.settings.revision, now) != null &&
+            manual.appliesTo(input(leaders.exact(matchId), selectionRevision), pause)) {
+            conflict("OBS_PRESENTATION_GENERATION_STALE")
+        }
+        jdbc.update("UPDATE obs_infographics_presentations SET hidden = TRUE WHERE generation = ?", generation)
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -358,8 +441,9 @@ class ObsInfographicsPresentationService(
         val phase = currentPhase(base, selectionRevision)?.takeIf { it.phaseToken == request.phaseToken }
             ?: conflict("OBS_PRESENTATION_PHASE_STALE")
         val revision = input(leaders.exact(request.expectedMatchId), selectionRevision)
-        if (phaseStopped(binding, phase, previous) ||
-            previous?.takeIf { it.input == revision }?.active(request.expectedMatchId, base.settings.revision, now) != null) {
+        val pause = pauseCommand(base, selectionRevision)
+        if (phaseStopped(binding, phase, previous) || pause?.pauseReceipt(base, now) != null ||
+            previous?.takeIf { it.appliesTo(revision, pause) }?.active(request.expectedMatchId, base.settings.revision, now) != null) {
             conflict("OBS_PRESENTATION_PHASE_STALE")
         }
         val entry = Entry(UUID.randomUUID(), request.expectedMatchId, phase.kind, ObsPresentationOrigin.MANUAL,
@@ -402,8 +486,10 @@ class ObsInfographicsPresentationService(
         if (isAuto) auto.presentationSelection()?.takeIf { it.matchId == matchId }?.revision
             ?: conflict("OBS_PRESENTATION_INPUT_STALE") else null
 
-    private fun input(ratings: ObsLeadersSnapshot, selection: String?) =
-        if (selection == null) ratings.inputRevision else "${ratings.inputRevision}.$selection"
+    private fun input(ratings: ObsLeadersSnapshot, selection: String?) = input(ratings.inputRevision, selection)
+
+    private fun input(ratingRevision: String, selection: String?) =
+        if (selection == null) ratingRevision else "$ratingRevision.$selection"
 
     private fun slots(teams: List<ObsTeamLeaders>) =
         teams.maxOfOrNull { it.attack.size.toLong() }.orZero() + teams.maxOfOrNull { it.defense.size.toLong() }.orZero()

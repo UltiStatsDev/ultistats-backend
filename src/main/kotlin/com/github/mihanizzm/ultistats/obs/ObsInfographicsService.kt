@@ -2,10 +2,12 @@ package com.github.mihanizzm.ultistats.obs
 
 import com.fasterxml.jackson.annotation.JsonInclude
 import com.github.mihanizzm.ultistats.auth.security.AuthProblem
+import com.github.mihanizzm.ultistats.model.EventEntity
 import com.github.mihanizzm.ultistats.model.Match
 import com.github.mihanizzm.ultistats.model.MatchStatus
 import com.github.mihanizzm.ultistats.model.PointLineupPlayer
 import com.github.mihanizzm.ultistats.model.PointLineupTemporary
+import com.github.mihanizzm.ultistats.model.events.EventType
 import com.github.mihanizzm.ultistats.model.events.PointStatus
 import com.github.mihanizzm.ultistats.service.PointLineupService
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
@@ -113,6 +115,7 @@ internal data class ObsInfographicsBase(
     val settings: ObsInfographicsSettings,
     val automatic: ObsAutomaticPlayers,
     val canShowManualPoint: Boolean,
+    val leaderPause: ObsScoreboardPause?,
 ) {
     fun withCurrentLeaderPhotos(leaderTeams: List<ObsTeamLeaders>): List<ObsTeamLeaders> {
         val roster = teams.associate { team -> team.teamId to team.roster.associateBy { it.participantId } }
@@ -145,6 +148,7 @@ class ObsInfographicsBaseService(
     private val jdbc: JdbcTemplate,
     private val lineups: PointLineupService,
     private val events: SpringDataEventRepository,
+    private val scoreboard: ObsScoreboardService,
 ) {
     internal fun read(matchId: UUID, now: Instant): ObsInfographicsBase {
         val match = matches.findByIdAndDeletedAtIsNull(matchId) ?: throw AuthProblem(404, "OBS_SOURCE_MATCH_NOT_FOUND")
@@ -206,7 +210,23 @@ class ObsInfographicsBaseService(
             })
         }
         return ObsInfographicsBase(match, phase, projected, settings, automatic,
-            selected != null && point.status == PointStatus.NEXT)
+            selected != null && point.status == PointStatus.NEXT, leaderPause(matchId, journal, teams.map { it.teamId }.toSet()))
+    }
+
+    private fun leaderPause(matchId: UUID, journal: List<EventEntity>,
+                            teamIds: Set<UUID>): ObsScoreboardPause? {
+        // A substitution may occur during a timeout without ending it.
+        val tail = journal.lastOrNull()?.eventType
+        if (tail != EventType.TIMEOUT_START && tail != EventType.HALFTIME_START && tail != EventType.PLAYER_SUBSTITUTION) return null
+        val pause = scoreboard.eventPause(journal, teamIds) ?: return null
+        val endType = when (pause.type) {
+            ObsScoreboardPauseType.TIMEOUT -> EventType.TIMEOUT_END
+            ObsScoreboardPauseType.HALFTIME -> EventType.HALFTIME_END
+            ObsScoreboardPauseType.ANNOUNCEMENT -> return null
+        }
+        val start = journal.first { it.id == pause.id }
+        // A recorded resume ends the on-air cycle even if that END is later undone.
+        return pause.takeUnless { events.existsByMatchIdAndEventTypeAndSequenceNumberGreaterThan(matchId, endType, start.sequenceNumber) }
     }
 
     private fun confirmationTimes(matchId: UUID): Map<UUID, Instant> = jdbc.query(

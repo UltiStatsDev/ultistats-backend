@@ -22,5 +22,6 @@ interface SpringDataEventRepository : JpaRepository<EventEntity, UUID>, EventIns
     fun countByMatchIdAndDeletedAtIsNull(matchId: UUID): Long
     fun findAllByMatchIdAndIdIn(matchId: UUID, ids: Collection<UUID>): List<EventEntity>
     fun existsByMatchIdAndIdIn(matchId: UUID, ids: Collection<UUID>): Boolean
+    fun existsByMatchIdAndEventTypeAndSequenceNumberGreaterThan(matchId: UUID, eventType: EventType, sequenceNumber: Int): Boolean
     fun existsByMatchIdAndEventTypeAndDeletedAtIsNull(matchId: UUID, eventType: EventType): Boolean
 }
