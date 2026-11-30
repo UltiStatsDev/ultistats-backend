@@ -60,8 +60,18 @@ export function validateInfographics(value, matchId, origin = globalThis.locatio
 }
 
 const rosterMotionMs = 350;
-const pageSize = 5;
-const pageCount = players => Math.ceil(players.length/pageSize);
+const pageSize = 10;
+const legacyPageSize = 5;
+const pageCount = (players, size) => Math.ceil(players.length/size);
+const teamPageCount = (teams, size) => Math.max(...teams.map(team=>pageCount(team.roster,size)));
+const receiptDuration = command => Date.parse(command.expiresAt) - Date.parse(command.startedAt);
+function receiptPageSize(command, teams) {
+  // Receipts already recorded with five-card pages retain their original reading duration and slices.
+  if (command.origin === 'MANUAL' && receiptDuration(command) !== teamPageCount(teams,pageSize)*command.pageSeconds*1000) {
+    return legacyPageSize;
+  }
+  return pageSize;
+}
 function validatePlayerPresentation(value, teams) {
   const command = value.playerPresentation;
   if (command == null) return;
@@ -78,7 +88,8 @@ function validatePlayerPresentation(value, teams) {
   if (command.enterStartedAt != null && ((!automatic && lineup) || read - enter !== rosterMotionMs)) invalid();
   if (lineup && (value.status !== 'IN_PROGRESS' || !uuid.test(value.phase.pointId) ||
       !Number.isSafeInteger(value.phase.lineupRevision) || value.phase.lineupRevision <= 0)) invalid();
-  const pages = Math.max(...teams.map(team=>pageCount(lineup ? team.places : team.roster)));
+  const playerLists = playerTeams({teams},lineup ? 'LINEUP' : 'ROSTER');
+  const pages = teamPageCount(playerLists,receiptPageSize(command,playerLists));
   const duration = expires - read;
   const pageDuration = pages * command.pageSeconds * 1000;
   const validDuration = !automatic ? duration === pageDuration
@@ -160,9 +171,11 @@ export function infographicsPage(snapshot, serverNow) {
   }
   const players = snapshot?.playerPresentation;
   if (motion || isOnAir(players, serverNow)) {
-    const page = Math.max(0, Math.floor((serverNow-Date.parse(players.startedAt))/(players.pageSeconds*1000)));
     const kind = players.kind === 'POINT' ? 'LINEUP' : 'ROSTER';
-    return {...playerPage(snapshot,kind,playerTeams(snapshot,kind),page),playerGeneration:players.generation};
+    const teams = playerTeams(snapshot,kind);
+    const page = playerPage(snapshot,kind,teams,serverNow,Date.parse(players.startedAt),players.pageSeconds,
+      Date.parse(players.expiresAt), receiptPageSize(players,teams));
+    return {...page,playerGeneration:players.generation};
   }
   return rosterPage(snapshot, serverNow);
 }
@@ -177,20 +190,35 @@ export function rosterPage(snapshot, serverNow) {
   if (kind === snapshot.suppressedPhase ||
       (kind === 'ROSTER' && snapshot.playerPresentation?.enterStartedAt != null)) return null;
   const teams = playerTeams(snapshot,kind);
-  const pages = Math.max(1,...teams.map(t=>pageCount(t.roster)));
-  const page = Math.floor(Math.max(0,serverNow-Date.parse(startedAt))/(seconds*1000)) % pages;
-  return playerPage(snapshot,kind,teams,page);
+  const nextPhase = !lineup && snapshot.phase.lineupStartedAt != null ? Date.parse(snapshot.phase.lineupStartedAt) : Infinity;
+  return playerPage(snapshot,kind,teams,serverNow,Date.parse(startedAt),seconds,nextPhase,pageSize,true);
 }
 
 function playerTeams(snapshot, kind) {
   return kind === 'LINEUP' ? snapshot.teams.map(team=>({...team,roster:team.places})) : snapshot.teams;
 }
 
-function playerPage(snapshot, kind, teams, page) {
-  return {...snapshot,phase:{...snapshot.phase,kind},page,teams:teams.map(team => {
-    const first = Math.max(0,Math.min(page,pageCount(team.roster)-1))*pageSize;
-    return {...team,total:team.roster.length,first,roster:team.roster.slice(first,first+pageSize)};
-  })};
+function playerPage(snapshot, kind, teams, now, startsAt, seconds, expiresAt, size, loop = false) {
+  const pages = Math.max(1,teamPageCount(teams,size));
+  const interval = seconds*1000;
+  const slot = Math.floor(Math.max(0,now-startsAt)/interval);
+  const page = loop ? slot % pages : Math.min(slot,pages-1);
+  const pageStart = startsAt + slot*interval;
+  const next = pageStart + interval;
+  const nextPageChangeAt = pages > 1 && (loop || page+1 < pages) && next < expiresAt ? next : null;
+  const previousPage = (page+pages-1)%pages;
+  const swipeEnd = pageStart+rosterMotionMs;
+  const swiping = pages > 1 && slot > 0 && (loop || slot === page) && now < swipeEnd && swipeEnd <= expiresAt;
+  const outgoing = [];
+  const current = teams.map(team => {
+    const lastPage = Math.max(0,pageCount(team.roster,size)-1);
+    const first = Math.min(page,lastPage)*size;
+    const previous = Math.min(previousPage,lastPage)*size;
+    outgoing.push(swiping && previous !== first ? team.roster.slice(previous,previous+size) : null);
+    return {...team,total:team.roster.length,first,roster:team.roster.slice(first,first+size)};
+  });
+  const swipe = swiping ? {startsAt:pageStart,endsAt:swipeEnd,outgoing} : null;
+  return {...snapshot,phase:{...snapshot.phase,kind},page,nextPageChangeAt,swipe,teams:current};
 }
 
 export class RosterClock {

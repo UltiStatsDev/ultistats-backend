@@ -15,12 +15,12 @@ test('new source and keyless preview accept only their typed exact or AUTO bindi
   assert.throws(() => parseSource(new URL(`https://localhost/obs-sources/scoreboard.html?mode=auto#key=${key}`),'infographics'));
   assert.throws(() => parsePreview(new URL(`https://localhost/obs-preview/infographics.html?mode=auto#key=${key}`),'infographics'));
 });
-test('server anchored five card pages hold the shorter side and loop until confirmation', () => {
+test('server anchored ten card pages hold the shorter side and loop until confirmation', () => {
   const value=validateInfographics(fixture(),id(1));
-  assert.deepEqual(rosterPage(value,Date.parse(value.serverNow)).teams.map(t=>t.roster.map(p=>p.number)),[[5,6,7,8,9],[0,1]]);
-  assert.deepEqual(rosterPage(value,Date.parse(started)+11000).teams[0].roster.map(p=>p.number),[10,11]);
-  assert.equal(rosterPage(value,Date.parse(started)+15000).page,0);
-  assert.equal(rosterPage(value,Date.parse(started)+50000).page,1);
+  assert.deepEqual(rosterPage(value,Date.parse(value.serverNow)).teams.map(t=>t.roster.map(p=>p.number)),[[10,11],[0,1]]);
+  assert.deepEqual(rosterPage(value,Date.parse(started)+11000).teams[0].roster.map(p=>p.number),[0,1,2,3,4,5,6,7,8,9]);
+  assert.equal(rosterPage(value,Date.parse(started)+15000).page,1);
+  assert.equal(rosterPage(value,Date.parse(started)+50000).page,0);
   assert.equal(rosterPage({...value,phase:{kind:'HIDDEN',startedAt:null}},Date.parse(started)),null);
 });
 test('snapshot rejects stale binding, invalid phase and duplicate identities; optional photos fall back', () => {
@@ -67,14 +67,14 @@ test('late repeated polls cannot rewind the current page; a new match resets the
   assert.equal(rosterPage(value, clock.current()).page, 1);
   clock.accept(value);
   assert.equal(rosterPage(value, clock.current()).page, 1);
-  monotonic = 12000;
+  monotonic = 8000;
   clock.accept(value);
   assert.equal(rosterPage(value, clock.current()).page, 0);
   clock.accept({...value, matchId:id(99),serverNow:'2026-01-01T00:00:01Z'});
   assert.equal(rosterPage(value, clock.current()).page, 0);
 });
 
-test('early confirmation waits for full roster pass then loops selected seven and four cards', () => {
+test('early confirmation waits for full roster pass then holds selected seven and four cards', () => {
   const value=fixture();
   value.phase={kind:'ROSTER',startedAt:started,pointId:id(50),lineupRevision:1,
     lineupStartedAt:'2026-01-01T00:00:15Z',anchorKind:'CONFIRMED'};
@@ -82,7 +82,7 @@ test('early confirmation waits for full roster pass then loops selected seven an
   assert.equal(rosterPage(value,Date.parse(started)+14999).phase.kind,'ROSTER');
   const page=rosterPage(value,Date.parse(started)+20000);
   assert.equal(page.phase.kind,'LINEUP');
-  assert.deepEqual(page.teams.map(t=>t.roster.length),[2,4]);
+  assert.deepEqual(page.teams.map(t=>t.roster.length),[7,4]);
   assert.equal(rosterPage(value,Date.parse(started)+25000).page,0);
   const reconnect={...value,phase:{...value.phase,kind:'LINEUP',startedAt:value.phase.lineupStartedAt}};
   assert.deepEqual(rosterPage(reconnect,Date.parse(started)+20000).teams,page.teams);
@@ -122,7 +122,7 @@ test('scheduled lineup uses its own captured interval, independent of roster and
   value.teams.forEach(team=>team.places=team.roster);
   assert.equal(rosterPage(value,Date.parse(started)+12000).page,0);
   assert.equal(rosterPage(value,Date.parse(started)+13000).page,1);
-  assert.equal(rosterPage(value,Date.parse(started)+5000).page,2);
+  assert.equal(rosterPage(value,Date.parse(started)+5000).page,0);
 });
 
 test('finite leader pages run three attack then two defense slots and restore the current base', async () => {
@@ -183,6 +183,33 @@ test('manual roster starts at page zero, holds the shorter side and restores the
   assert.equal(at(15).phase.kind,'LINEUP');
   value.playerPresentation.expiresAt='2026-01-01T00:00:18Z';
   assert.throws(()=>at(6));
+});
+
+test('finite ten-card swipes use the reading epoch and keep the short side still', () => {
+  const value = fixture();
+  const t = Date.parse(started);
+  const iso = ms => new Date(t + ms).toISOString();
+  value.playerPresentation = {kind:'ROSTER',origin:'MANUAL',generation:id(500),matchId:id(1),
+    enterStartedAt:iso(0),startedAt:iso(350),expiresAt:iso(4350),pageSeconds:2};
+  const snapshot = validateInfographics(value,id(1));
+  const at = ms => infographicsPage(snapshot,t+ms);
+  assert.deepEqual(at(0).teams.map(team=>team.roster.length),[10,2]);
+  assert.equal(at(2349).nextPageChangeAt,t+2350);
+  assert.equal(at(2349).swipe,null);
+  assert.equal(at(2350).swipe.startsAt,t+2350);
+  assert.equal(at(2350).swipe.endsAt,t+2700);
+  assert.deepEqual(at(2699).swipe.outgoing.map(team=>team?.length ?? 0),[10,0]);
+  assert.deepEqual(at(2699).teams.map(team=>team.roster.length),[2,2]);
+  assert.equal(at(2700).swipe,null);
+  assert.equal(at(2700).nextPageChangeAt,null);
+  assert.equal(at(4349).page,1);
+  assert.equal(at(4350),null);
+
+  value.teams[0].roster.length=10;
+  value.playerPresentation.expiresAt=iso(2350);
+  const single=validateInfographics(value,id(1));
+  assert.equal(infographicsPage(single,t+2349).nextPageChangeAt,null);
+  assert.equal(infographicsPage(single,t+2349).swipe,null);
 });
 
 test('manual confirmed point can air before its scheduled automatic phase', () => {
