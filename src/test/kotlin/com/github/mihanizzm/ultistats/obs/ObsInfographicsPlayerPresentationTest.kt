@@ -84,6 +84,14 @@ class ObsInfographicsPlayerPresentationTest : MatchAbstractTest() {
             teams.map { (id, players) -> ConfirmPointLineupTeam(id, players.map { ConfirmPointLineupPlayer(it.id) }) })))
     }
 
+    @Test fun `empty AUTO infographic response exposes the current server observation time`() {
+        matchService.delete(matchId)
+        time.now = Instant.parse("2026-11-01T00:00:00.123Z")
+        val response = json.readTree(json.writeValueAsString(preview.autoInfographics()))
+        assertTrue(response.path("snapshot").isNull)
+        assertEquals(time.now, Instant.parse(response.path("serverNow").asText()))
+    }
+
     @Test fun `started roster exits on confirmation and early pull keeps the confirmed lineup for five reading seconds`() {
         val start = Instant.parse(START_DATE)
         time.now = start.plusMillis(100)

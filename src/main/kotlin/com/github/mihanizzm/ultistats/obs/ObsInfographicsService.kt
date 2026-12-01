@@ -67,7 +67,12 @@ data class ObsInfographicsSnapshot(
     val palette: ObsMatchPalette? = null,
 )
 @JsonInclude(JsonInclude.Include.ALWAYS)
-data class ObsAutoInfographicsSnapshot(val snapshot: ObsInfographicsSnapshot?)
+data class ObsAutoInfographicsSnapshot(
+    val snapshot: ObsInfographicsSnapshot?,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    @field:Schema(description = "Server observation time when no match was selected")
+    val serverNow: Instant? = null,
+)
 
 @Service
 class ObsInfographicsService(
@@ -88,11 +93,17 @@ class ObsInfographicsService(
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun auto(authorization: List<String>): ObsAutoInfographicsSnapshot {
+        val observedAt = clock.instant()
         keys.authorizeSource(null, ObsSourceKeyScope.AUTO_INFOGRAPHICS, authorization)
-        return buildAuto()
+        return buildAuto(observedAt)
     }
 
-    internal fun buildAuto() = ObsAutoInfographicsSnapshot(auto.selectMatch()?.let { buildSnapshot(it, isAuto = true) })
+    internal fun buildAuto() = buildAuto(clock.instant())
+
+    private fun buildAuto(observedAt: Instant): ObsAutoInfographicsSnapshot {
+        val matchId = auto.selectMatch() ?: return ObsAutoInfographicsSnapshot(null, observedAt)
+        return ObsAutoInfographicsSnapshot(buildSnapshot(matchId, isAuto = true))
+    }
 
     // Staff calls also arrive inside the preview service's original repeatable-read transaction.
     internal fun buildSnapshot(matchId: UUID, isAuto: Boolean = false): ObsInfographicsSnapshot {
