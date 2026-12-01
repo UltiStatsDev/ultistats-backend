@@ -62,10 +62,19 @@ export function validateInfographics(value, matchId, origin = globalThis.locatio
       Date.parse(exit.endsAt) - Date.parse(exit.startsAt) !== rosterMotionMs ||
       Date.parse(exit.startsAt) > Date.parse(value.serverNow) ||
       (nextEntry != null && Date.parse(nextEntry) < Date.parse(exit.endsAt)))) invalid();
+  const pullExit = value.recentPointPullExit;
+  if (pullExit != null) {
+    const now = Date.parse(value.serverNow), endsAt = Date.parse(pullExit.endsAt);
+    if (value.status !== 'IN_PROGRESS' || kind !== 'HIDDEN' || exit != null ||
+        choices.some(choice=>choice!=null) || !uuid.test(pullExit.generation) ||
+        endsAt - Date.parse(pullExit.startsAt) !== rosterMotionMs ||
+        now < endsAt || now >= endsAt + pointPullExitCatchUpMs) invalid();
+  }
   return {...value,postmatch,teams,leaderPresentation};
 }
 
 const rosterMotionMs = 350;
+export const pointPullExitCatchUpMs = 1000;
 const pageSize = 10;
 const legacyPageSize = 5;
 const pageCount = (players, size) => Math.ceil(players.length/size);

@@ -65,6 +65,9 @@ data class ObsInfographicsSnapshot(
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     @field:Schema(description = "Active broadcast palette with accents scoped to the current match teams.")
     val palette: ObsMatchPalette? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    @field:Schema(description = "Recently ended automatic lineup whose reading deadline was shortened by PULL")
+    val recentPointPullExit: ObsRosterExit? = null,
 )
 @JsonInclude(JsonInclude.Include.ALWAYS)
 data class ObsAutoInfographicsSnapshot(
@@ -121,7 +124,8 @@ class ObsInfographicsService(
         }?.receipt(matchId, base.phase.pageSeconds)
         return ObsInfographicsSnapshot(matchId, now, revision, base.match.status, base.phase, base.teams, base.settings,
             presentation?.leaders, postmatch, presentation?.stats, presentation?.players ?: automatic,
-            presentation?.suppressedPhase, exit, palette = sharedPalette.get().forTeams(teamIds))
+            presentation?.suppressedPhase, exit, palette = sharedPalette.get().forTeams(teamIds),
+            recentPointPullExit = presentation?.recentPointPullExit)
     }
 }
 

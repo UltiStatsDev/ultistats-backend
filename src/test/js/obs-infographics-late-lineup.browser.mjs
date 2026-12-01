@@ -48,13 +48,16 @@ try {
       const target = mode === 'AUTO' ? 'mode=auto' : `matchId=${id(1)}`;
       const panel = page.locator('#infographics');
       const history = () => page.evaluate(() => window.entries);
+      const exits = () => page.evaluate(() => window.exits);
       const next = () => page.waitForResponse(response => new URL(response.url()).pathname === path);
       let value = initial;
       await page.addInitScript(() => {
         window.entries = [];
+        window.exits = [];
         const animate = Element.prototype.animate;
         Element.prototype.animate = function(frames, options) {
           if (this.id === 'infographics' && this.dataset.rosterMotion === 'entering') window.entries.push(options.duration);
+          if (this.id === 'infographics' && this.dataset.rosterMotion === 'exiting') window.exits.push(options.duration);
           return animate.call(this,frames,options);
         };
       });
@@ -81,11 +84,80 @@ try {
         if (response.ok()) await response.finished();
       }
       try {
-        await scenario({page,panel,poll,history});
+        await scenario({page,panel,poll,history,exits});
         assert.deepEqual(errors,[]);
       } finally {await page.close();}
     }
     const phase = (page,state) => page.locator(`#infographics[data-roster-motion="${state}"]`).waitFor();
+    const activeLineup = snapshot(5600,{confirm:100,leave:10450});
+    const pullExit = {generation:id(401),startsAt:iso(5700),endsAt:iso(6050)};
+    const afterPull = {...snapshot(6200),recentPointPullExit:pullExit};
+    await run(activeLineup, async ({page,panel,poll,exits}) => {
+      await phase(page,'reading');
+      await poll(afterPull,175);
+      assert.equal(await panel.getAttribute('data-roster-motion'),'exiting',`${mode} missed pull exit`);
+      assert.deepEqual(await exits(),[350]);
+      // The hidden snapshot returns to idle polling. Advancing visual time still ends the local exit.
+      await page.clock.runFor(350);
+      await panel.waitFor({state:'hidden'});
+      await poll({...afterPull,serverNow:iso(7000)},650);
+      assert.deepEqual(await exits(),[350]);
+    });
+    await run(activeLineup, async ({page,panel,poll,exits}) => {
+      await phase(page,'reading');
+      await poll(snapshot(5775,{exit:pullExit}),175);
+      await phase(page,'exiting');
+      assert.deepEqual(await exits(),[275]);
+      await poll({...afterPull,serverNow:iso(6200)},175);
+      await panel.waitFor({state:'hidden'});
+      assert.deepEqual(await exits(),[275]);
+    });
+    await run(snapshot(3000,{confirm:100,leave:10450}), async ({page,panel,poll,exits}) => {
+      await phase(page,'reading');
+      await poll(snapshot(3175,{confirm:100,leave:5450}),175);
+      await page.clock.runFor(2274);
+      await phase(page,'reading');
+      await page.clock.runFor(1);
+      await phase(page,'exiting');
+      assert.deepEqual(await exits(),[350]);
+      await page.clock.runFor(350);
+      await panel.waitFor({state:'hidden'});
+    });
+    await run(afterPull, async ({page,panel,exits}) => {
+      assert.equal(await panel.isVisible(),false);
+      await page.reload();
+      assert.equal(await panel.isVisible(),false);
+      assert.deepEqual(await exits(),[]);
+    });
+    await run(activeLineup, async ({page,panel,poll,exits}) => {
+      await phase(page,'reading');
+      await poll('offline',175);
+      await panel.waitFor({state:'hidden'});
+      await poll(afterPull,1000);
+      assert.equal(await panel.isVisible(),false);
+      assert.deepEqual(await exits(),[]);
+    });
+    for (const unrelated of [snapshot(6200), {...afterPull,recentPointPullExit:{...pullExit,generation:id(999)}}]) {
+      await run(activeLineup, async ({page,panel,poll,exits}) => {
+        await phase(page,'reading');
+        await poll(unrelated,175);
+        await panel.waitFor({state:'hidden'});
+        assert.deepEqual(await exits(),[]);
+      });
+    }
+    await run(activeLineup, async ({page,panel,poll,exits}) => {
+      await phase(page,'reading');
+      await poll(afterPull,175);
+      await panel.waitFor({state:'hidden'});
+      assert.deepEqual(await exits(),[]);
+    },'reduce');
+    if (mode === 'AUTO') await run(activeLineup, async ({page,panel,poll,exits}) => {
+      await phase(page,'reading');
+      await poll({...afterPull,matchId:id(2)},175);
+      await panel.waitFor({state:'hidden'});
+      assert.deepEqual(await exits(),[]);
+    });
+    console.log(`${mode}: early PULL, on-time and missed exit, duplicate, fresh load, reconnect and reduced motion verified`);
     const beforeStart = mode === 'AUTO' ? empty(0) : {...snapshot(0),status:'PLANNED'};
     await run(beforeStart, async ({page,panel,poll,history}) => {
       await poll(rosterAt(1000,100),1000);

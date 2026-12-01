@@ -10,10 +10,12 @@ import java.util.UUID
 internal const val PLAYER_MOTION_MILLIS = 350L
 internal const val AUTO_LINEUP_MIN_SECONDS = 5L
 internal const val AUTO_LINEUP_MAX_SECONDS = 10L
+private const val POINT_PULL_EXIT_CATCH_UP_MILLIS = 1000L
 
 internal data class ObsAutomaticPlayers(
     val current: PlayerWindow? = null,
     val exit: ObsRosterExit? = null,
+    val recentPointPullExit: PlayerWindow? = null,
 ) {
     // Only a waiting lineup can be cancelled without replacing the outgoing graphic.
     fun stop(now: Instant) = exit ?: current?.takeIf { now >= it.enterAt }?.let { ObsRosterExit(it.generation, now) }
@@ -49,6 +51,7 @@ internal fun automaticPlayers(
     var availableAt = startedAt
     var current: PlayerWindow? = null
     var outgoing: ObsRosterExit? = null
+    var recentPointPullExit: PlayerWindow? = null
 
     fun project(window: PlayerWindow, canShow: Boolean) {
         if (window.exitAt <= window.enterAt) return
@@ -75,10 +78,16 @@ internal fun automaticPlayers(
         val normalExit = pull?.coerceIn(firstAllowedExit, lastAllowedExit) ?: lastAllowedExit
         val closing = byId[point.closingEventId]?.effectiveOccurredAt
         val exit = minOf(normalExit, closing ?: normalExit)
-        project(PlayerWindow(autoGeneration(matchId, confirmation, point.pointId), ObsPresentationKind.POINT,
-            enter, exit), point.status != PointStatus.COMPLETED)
+        val window = PlayerWindow(autoGeneration(matchId, confirmation, point.pointId), ObsPresentationKind.POINT, enter, exit)
+        val pointOpen = point.status != PointStatus.COMPLETED
+        project(window, pointOpen)
+        // Carry only a PULL which actually shortened this lineup's reading window.
+        if (pointOpen && closing == null && pull != null && pull < lastAllowedExit &&
+            now >= window.goneAt && now < window.goneAt.plusMillis(POINT_PULL_EXIT_CATCH_UP_MILLIS)) {
+            recentPointPullExit = window
+        }
     }
-    return ObsAutomaticPlayers(current, outgoing)
+    return ObsAutomaticPlayers(current, outgoing, recentPointPullExit.takeIf { current == null && outgoing == null })
 }
 
 private fun autoGeneration(matchId: UUID, anchor: Instant, pointId: UUID?) =

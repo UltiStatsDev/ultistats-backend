@@ -125,8 +125,17 @@ class ObsInfographicsPlayerPresentationTest : MatchAbstractTest() {
         val expired = preview.infographics(matchId)
         assertNull(expired.playerPresentation)
         assertEquals(ObsRosterExit(point.generation, pulled.expiresAt), expired.rosterExit)
+        assertFalse(json.valueToTree<com.fasterxml.jackson.databind.JsonNode>(expired).has("recentPointPullExit"))
         time.now = pulled.expiresAt.plusMillis(350)
-        assertNull(preview.infographics(matchId).rosterExit)
+        val afterExit = preview.infographics(matchId)
+        assertNull(afterExit.rosterExit)
+        val receipt = json.valueToTree<com.fasterxml.jackson.databind.JsonNode>(afterExit).path("recentPointPullExit")
+        assertEquals(point.generation.toString(), receipt.path("generation").asText())
+        assertEquals(pulled.expiresAt, Instant.parse(receipt.path("startsAt").asText()))
+        val auto = assertNotNull(preview.autoInfographics().snapshot)
+        assertEquals(receipt, json.valueToTree<com.fasterxml.jackson.databind.JsonNode>(auto).path("recentPointPullExit"))
+        time.now = time.now.plusMillis(1000)
+        assertFalse(json.valueToTree<com.fasterxml.jackson.databind.JsonNode>(preview.infographics(matchId)).has("recentPointPullExit"))
     }
 
     @Test fun `roster budgets match ten player pages for automatic and manual shows`() {
@@ -153,6 +162,44 @@ class ObsInfographicsPlayerPresentationTest : MatchAbstractTest() {
             Timestamp.from(legacy.expiresAt), legacy.generation)
         assertEquals(legacy, commands.show(request))
         assertEquals(legacy, preview.infographics(matchId).playerPresentation)
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `PULL after five seconds carries only its own late exit and respects binding suppression`(suppressed: Boolean) {
+        time.now = Instant.parse(START_DATE).plusMillis(700)
+        confirm()
+        val lineup = assertNotNull(preview.infographics(matchId).playerPresentation)
+        time.now = lineup.startedAt.plusSeconds(5)
+        if (suppressed) commands.hidePhase(exact().hide())
+        val pullAt = lineup.startedAt.plusSeconds(6)
+        time.now = pullAt
+        assertIs<EventCommandResult.Success>(eventService.create(matchId,
+            OnePlayerEventRequest(EventType.PULL, pullAt, PLAYERS_2[0].id), PointLineupClient.LINEUPS))
+
+        val expected = ObsRosterExit(lineup.generation, pullAt)
+        time.now = pullAt.plusMillis(75)
+        val activeExit = assertNotNull(preview.autoInfographics().snapshot)
+        assertEquals(expected, activeExit.rosterExit)
+        assertNull(activeExit.recentPointPullExit)
+
+        time.now = pullAt.plusMillis(500)
+        val auto = assertNotNull(preview.autoInfographics().snapshot)
+        assertNull(auto.rosterExit)
+        assertNull(auto.playerPresentation)
+        assertEquals(expected, auto.recentPointPullExit)
+        assertEquals(expected.takeUnless { suppressed }, preview.infographics(matchId).recentPointPullExit)
+    }
+
+    @Test fun `a natural lineup timeout does not carry a PULL exit`() {
+        time.now = Instant.parse(START_DATE).plusMillis(700)
+        confirm()
+        val lineup = assertNotNull(preview.infographics(matchId).playerPresentation)
+        time.now = lineup.expiresAt.plusMillis(500)
+        val snapshot = preview.infographics(matchId)
+        assertNull(snapshot.playerPresentation)
+        assertNull(snapshot.rosterExit)
+        assertNull(snapshot.recentPointPullExit)
     }
 
     @ParameterizedTest
