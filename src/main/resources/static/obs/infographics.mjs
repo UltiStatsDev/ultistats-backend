@@ -8,6 +8,8 @@ const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const offstage = 'translateY(calc(100% + 5vh + 30px))';
 const easing = 'cubic-bezier(0.22, 0.75, 0.25, 1)';
 let viewGeneration, viewCategory, motionKey, animation, boundary, playerView, leaderView;
+const seenLineups = new Set();
+let lateLineupEntry;
 const photos = new Map();
 const photoTypes = new Set(['image/jpeg','image/png','image/webp']);
 const maxPhotoBytes = 10 * 1024 * 1024;
@@ -162,7 +164,11 @@ function applyPalette(palette) {
   leaderView?.sides.forEach(side=>applyTeamAccent(side,palette));
 }
 
-function reset() {clearTimeout(boundary);snapshot=null;clear();applyPalette(null);keepPhotos(null);}
+function reset() {
+  clearTimeout(boundary);
+  snapshot=null;seenLineups.clear();lateLineupEntry=undefined;
+  clear();applyPalette(null);keepPhotos(null);
+}
 function playerCard(player) {
   const initials = player.temporary ? '?' : player.name.split(/\s+/).filter(Boolean).map(n=>n[0]).slice(0,2).join('');
   const card = node('article','','person'), photo = node('div','','photo');
@@ -360,7 +366,15 @@ function renderLeaders(page, swipe, now) {
 
 function render() {
   clearTimeout(boundary);
-  const now = clock.current(), motion = !statsOnly && infographicMotion(snapshot,now);
+  const now = clock.current();
+  let motion = !statsOnly && infographicMotion(snapshot,now);
+  if (lateLineupEntry) {
+    const {generation, startsAt, endsAt} = lateLineupEntry;
+    if (!reducedMotion.matches && motion?.kind === 'POINT' && motion.phase === 'reading' &&
+        motion.generation === generation && now < endsAt) {
+      motion = {...motion, phase:'entering', startsAt, endsAt:Math.min(endsAt,motion.endsAt)};
+    } else lateLineupEntry=undefined;
+  }
   if (motion?.phase === 'pending' || motion?.phase === 'exiting') {
     boundary = setTimeout(render,Math.max(1,motion.endsAt-now));
     if (motion.phase === 'exiting' && motion.generation === viewGeneration && motion.category === viewCategory && !reducedMotion.matches) {
@@ -480,15 +494,30 @@ function settleSwipe(view) {
   view.slide?.forEach(slide => slide.cancel());
   view.outgoing = view.slide = undefined;
 }
+
+function observeAutoLineup(value, continuous) {
+  const command = value?.playerPresentation;
+  if (command?.kind !== 'POINT' || command.origin !== 'AUTO' || seenLineups.has(command.generation)) return;
+  seenLineups.add(command.generation);
+  if (!continuous || statsOnly || reducedMotion.matches) return;
+  const now = clock.current(), motion = infographicMotion(value,now);
+  if (motion?.phase !== 'reading' || motion.generation !== command.generation) return;
+  // Recover a missed entrance visually. Page epochs, handoffs and expiry still use the server schedule.
+  const duration = Date.parse(command.startedAt) - Date.parse(command.enterStartedAt);
+  lateLineupEntry = {generation:command.generation, startsAt:now, endsAt:Math.min(now+duration,motion.endsAt)};
+}
+
 function accept(value) {
   if (disposed) return;
-  const advance = value && snapshot?.matchId === value.matchId ? Date.parse(value.serverNow) - clock.current() : 0;
+  const continuous = value != null && snapshot?.matchId === value.matchId;
+  const advance = continuous ? Date.parse(value.serverNow) - clock.current() : 0;
   if (!clock.accept(value)) return;
   // Only a forward server correction moves mounted swipes. Duplicate polls keep their timeline.
   if (advance > 0) {
     leaderView?.sides.forEach(side => side.slide?.forEach(slide => {slide.startTime -= advance;}));
   }
-  if (snapshot?.matchId !== value?.matchId) {clear();keepPhotos(null);}
+  if (!continuous) {seenLineups.clear();lateLineupEntry=undefined;clear();keepPhotos(null);}
+  observeAutoLineup(value,continuous);
   snapshot=value;
   // A palette update can also arrive during entry, swipe or exit of the mounted panel.
   applyPalette(value?.palette);
