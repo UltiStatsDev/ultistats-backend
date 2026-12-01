@@ -84,7 +84,7 @@ export function renderPostmatch(node, teams, postmatch, elapsed = () => Infinity
     const circle = node('div', '', 'postmatch-ring');
     const text = percentage(value);
     if (value !== null) fills.push(progress => {
-      circle.style.background = `conic-gradient(var(--postmatch-color) ${value * 100 * progress}%, #344055 0)`;
+      circle.style.background = `conic-gradient(var(--postmatch-color) ${value * 100 * progress}%, var(--postmatch-track, #344055) 0)`;
     });
     circle.setAttribute('aria-hidden', 'true');
     circle.append(numberField('b', text, 'postmatch-ring-value', value > 0));
