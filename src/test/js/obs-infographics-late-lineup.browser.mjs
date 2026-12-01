@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {extname} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const {chromium} = await import(pathToFileURL(process.env.OBS_PLAYWRIGHT).href);
+const root = new URL('../../main/resources/static/', import.meta.url);
+const epoch = Date.parse('2026-12-01T10:00:00Z');
+const iso = offset => new Date(epoch + offset).toISOString();
+const id = n => `795cb927-0000-4000-8000-${String(n).padStart(12,'0')}`;
+const origin = 'https://late-lineup.test';
+const mime = {'.html':'text/html','.mjs':'text/javascript','.css':'text/css'};
+const teams = [2,3].map(n => {
+  const player = {participantId:id(n+100),name:`Игрок ${n}`,number:n,photoUrl:null};
+  return {teamId:id(n),name:`Команда ${n}`,roster:[player],places:[player]};
+});
+
+function snapshot(now, {match = 1, confirm, leave, exit, manual = false} = {}) {
+  const command = confirm == null ? null : {
+    kind:'POINT', origin:manual ? 'MANUAL' : 'AUTO', matchId:id(match), generation:id(401), pageSeconds:2,
+    ...(manual ? {} : {enterStartedAt:iso(confirm)}),
+    startedAt:iso(confirm + 350), expiresAt:iso(leave ?? (confirm + (manual ? 2350 : 5350))),
+  };
+  return {
+    matchId:id(match), serverNow:iso(now), status:'IN_PROGRESS', presentationRevision:'snapshot',
+    settings:{rosterPageSeconds:2,pointPageSeconds:2,leaderPageSeconds:5},
+    phase:command ? {kind:'LINEUP',scheduled:true,startedAt:command.startedAt,lineupStartedAt:command.startedAt,
+      pointId:id(501),lineupRevision:1,anchorKind:'CONFIRMED',pageSeconds:2}
+      : {kind:'HIDDEN',scheduled:true,startedAt:null},
+    teams, playerPresentation:command, rosterExit:exit,
+  };
+}
+
+const roster = {
+  ...snapshot(0),phase:{kind:'ROSTER',scheduled:true,startedAt:iso(-100),pageSeconds:2},
+  playerPresentation:{kind:'ROSTER',origin:'AUTO',matchId:id(1),generation:id(402),pageSeconds:2,
+    enterStartedAt:iso(-450),startedAt:iso(-100),expiresAt:iso(1900)},
+};
+
+const browser = await chromium.launch({executablePath:process.env.OBS_CHROMIUM});
+try {
+  for (const mode of ['EXACT','AUTO']) {
+    async function run(initial, scenario, motion = 'no-preference') {
+      const page = await browser.newPage({viewport:{width:1280,height:720},reducedMotion:motion});
+      page.setDefaultTimeout(5000);
+      const errors = [];
+      page.on('pageerror',error => errors.push(error.message));
+      const path = `/api/v1/obs/sources/infographics/${mode === 'AUTO' ? 'auto' : id(1)}`;
+      const target = mode === 'AUTO' ? 'mode=auto' : `matchId=${id(1)}`;
+      const panel = page.locator('#infographics');
+      const history = () => page.evaluate(() => window.entries);
+      const next = () => page.waitForResponse(response => new URL(response.url()).pathname === path);
+      let value = initial;
+      await page.addInitScript(() => {
+        window.entries = [];
+        const animate = Element.prototype.animate;
+        Element.prototype.animate = function(frames, options) {
+          if (this.id === 'infographics' && this.dataset.rosterMotion === 'entering') window.entries.push(options.duration);
+          return animate.call(this,frames,options);
+        };
+      });
+      await page.route('**/*',route => {
+        const url = new URL(route.request().url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname === path) {
+          if (value === 'offline') return route.fulfill({status:503,body:'Unavailable'});
+          return route.fulfill({json:mode === 'AUTO' ? {snapshot:value} : value});
+        }
+        const type = mime[extname(url.pathname)];
+        if (!type) return route.abort();
+        return route.fulfill({contentType:type,body:readFileSync(new URL(url.pathname.slice(1),root))});
+      });
+      await page.clock.install({time:epoch - 100});
+      await page.clock.pauseAt(epoch);
+      const initialRead = next();
+      await page.goto(`${origin}/obs-sources/infographics.html?${target}#key=${'A'.repeat(43)}`);
+      await (await initialRead).finished();
+      async function poll(newValue, advance) {
+        value = newValue;
+        const pending = next();
+        const [response] = await Promise.all([pending,page.clock.runFor(advance)]);
+        if (response.ok()) await response.finished();
+      }
+      try {
+        await scenario({page,panel,poll,history});
+        assert.deepEqual(errors,[]);
+      } finally {await page.close();}
+    }
+    const phase = (page,state) => page.locator(`#infographics[data-roster-motion="${state}"]`).waitFor();
+    await run(snapshot(0), async ({page,panel,poll,history}) => {
+      await poll(snapshot(1000,{confirm:100}),1000);
+      await panel.waitFor();
+      assert.equal(await panel.getAttribute('data-roster-motion'),'entering',`${mode} missed entry`);
+      assert.deepEqual(await history(),[350]);
+      await poll(snapshot(1175,{confirm:100}),175);
+      assert.deepEqual(await history(),[350]);
+      await page.clock.runFor(175);
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[350]);
+      await poll(snapshot(1525),175);
+      await panel.waitFor({state:'hidden'});
+      await poll(snapshot(2525,{confirm:100}),1000);
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[350]);
+      await poll('offline',175);
+      await panel.waitFor({state:'hidden'});
+      await poll(snapshot(3700,{confirm:100}),1000);
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[350]);
+    });
+    await run(snapshot(1000,{confirm:100}), async ({page,history}) => {
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[]);
+      await page.reload();
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[]);
+    });
+    await run(snapshot(0), async ({page,poll,history}) => {
+      await poll(snapshot(1000,{confirm:850}),1000);
+      await phase(page,'entering');
+      assert.deepEqual(await history(),[350]);
+      await poll(snapshot(1175,{confirm:850}),175);
+      await page.clock.runFor(25);
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[350]);
+    });
+    await run(roster, async ({page,panel,poll,history}) => {
+      await phase(page,'reading');
+      const exit = {generation:id(402),startsAt:iso(175),endsAt:iso(525)};
+      await poll(snapshot(175,{confirm:525,exit}),175);
+      await phase(page,'exiting');
+      assert.equal(await panel.getAttribute('data-graphic-kind'),'roster');
+      await page.clock.runFor(350);
+      await phase(page,'entering');
+      assert.equal(await panel.getAttribute('data-graphic-kind'),'lineup');
+      await page.clock.runFor(350);
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[350]);
+    });
+    await run(snapshot(0), async ({page,poll,history}) => {
+      await poll(snapshot(1000,{confirm:1050}),1000);
+      await page.clock.runFor(50);
+      await phase(page,'entering');
+      await page.clock.runFor(350);
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[350]);
+    });
+    await run(snapshot(0), async ({page,poll,history}) => {
+      await poll(snapshot(1000,{confirm:100}),1000);
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[]);
+    },'reduce');
+    await run(snapshot(0), async ({page,poll,history}) => {
+      await poll(snapshot(1000,{confirm:100,manual:true}),1000);
+      await page.locator('#infographics[data-graphic-kind="lineup"]').waitFor();
+      assert.deepEqual(await history(),[]);
+    });
+    await run(snapshot(0), async ({panel,poll,history}) => {
+      await poll(snapshot(5450,{confirm:100}),1000);
+      assert.equal(await panel.isVisible(),false);
+      assert.deepEqual(await history(),[]);
+    });
+    await run(snapshot(0), async ({page,panel,poll,history}) => {
+      await poll(snapshot(5400,{confirm:100}),1000);
+      await phase(page,'entering');
+      assert.deepEqual(await history(),[50]);
+      await page.clock.runFor(400);
+      await panel.waitFor({state:'hidden'});
+    });
+    if (mode === 'AUTO') await run(snapshot(0), async ({page,poll,history}) => {
+      await poll(snapshot(1000,{match:2,confirm:100}),1000);
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[]);
+    });
+    console.log(`${mode}: missed poll, duplicates, reconnect, opening/refresh, roster exit, pending and on-time entry, reduced motion, manual and deadline verified`);
+  }
+} finally {await browser.close();}
