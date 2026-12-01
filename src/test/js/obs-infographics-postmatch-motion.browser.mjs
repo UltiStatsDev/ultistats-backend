@@ -79,6 +79,7 @@ try {
     page.on('pageerror', error => errors.push(error.message));
     let serverOffset = 0, presentation = stats(4, 0, 'AUTO', 3), revision = fixture.presentationRevision;
     let denied = false, responded = 0, rosterExit, unavailable = false;
+    let palette = fixture.palette, snapshotTeams = teams, postmatch = fixture.postmatch;
     await context.route('**/*', async route => {
       const request = route.request();
       const {origin:requestOrigin, pathname} = new URL(request.url());
@@ -99,7 +100,8 @@ try {
       if (!authorized || denied) return route.fulfill({status:403});
       if (unavailable) return route.fulfill({status:503});
       responded++;
-      const snapshot = {...fixture, serverNow:instant(serverOffset), statsPresentation:presentation, presentationRevision:revision, rosterExit};
+      const snapshot = {...fixture, teams:snapshotTeams, postmatch, palette,
+        serverNow:instant(serverOffset), statsPresentation:presentation, presentationRevision:revision, rosterExit};
       return route.fulfill({json:mode === 'AUTO' ? {snapshot} : snapshot});
     });
     await page.clock.install({time:start - 100});
@@ -120,9 +122,33 @@ try {
         ],
       };
     });
+    const paint = () => panel.evaluate(element => {
+      const colors = (selector, property) => [...element.querySelectorAll(selector)].map(part => getComputedStyle(part)[property]);
+      return {
+        background:getComputedStyle(element.parentElement).backgroundColor,
+        surface:getComputedStyle(element.querySelector('.postmatch-ring'), '::before').backgroundColor,
+        text:getComputedStyle(element).color,
+        captions:colors('figcaption', 'color'),
+        scores:colors('.postmatch-score', 'color'),
+        bars:colors('.postmatch-fill', 'backgroundColor').slice(0, 2),
+        track:colors('.postmatch-track', 'backgroundColor')[0],
+        divider:getComputedStyle(element.querySelector('.postmatch-summary'), '::before').backgroundColor,
+        ring:getComputedStyle(element.querySelector('.postmatch-ring')).backgroundImage,
+      };
+    });
     await page.goto(origin + url);
     const initial = await frame();
-    assert.equal(await page.locator('#infographics').evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(20, 30, 48)');
+    const initialPaint = await paint();
+    assert.equal(initialPaint.background, 'rgb(27, 48, 40)');
+    assert.equal(initialPaint.surface, initialPaint.background);
+    assert.equal(initialPaint.text, 'rgb(252, 248, 234)');
+    assert.deepEqual(initialPaint.captions, Array(4).fill('rgb(209, 219, 203)'));
+    assert.deepEqual(initialPaint.scores, ['rgb(163, 202, 132)', 'rgb(227, 169, 122)']);
+    assert.deepEqual(initialPaint.bars, initialPaint.scores);
+    assert.match(initialPaint.ring, /rgb\(163, 202, 132\)/);
+    assert.match(initialPaint.ring, /color\(srgb /);
+    assert.match(initialPaint.track, /^color\(srgb /);
+    assert.notEqual(initialPaint.track, initialPaint.divider);
     assert.ok(responded);
     assertFills(initial.fills, 0);
     assert.equal(initial.numbers[0], '0');
@@ -150,8 +176,9 @@ try {
     await page.clock.runFor(496);
     const beforeFillEnd = await frame();
     assert.ok(beforeFillEnd.fills[4] > 99 && beforeFillEnd.fills[4] < 100);
-    // A new revision of the same showing keeps the mounted panel and settled values.
+    // Recoloring the same showing keeps the mounted panel and settled values.
     await panel.evaluate(node => { node.dataset.mountProbe = 'same'; });
+    palette = {...fixture.palette, teamAccents:{[id(2)]:'#123456',[id(3)]:'#ABCDEF'}};
     revision = 'same-generation-new-revision';
     serverOffset = 1000;
     const poll = page.waitForResponse(response => new URL(response.url()).pathname === path);
@@ -160,13 +187,19 @@ try {
     assert.ok(responded >= 2);
     assert.equal(await panel.getAttribute('data-mount-probe'), 'same');
     assertFills((await frame()).fills, 1);
+    assert.deepEqual((await paint()).bars, ['rgb(18, 52, 86)', 'rgb(171, 205, 239)']);
 
     // Replacing the still-visible showing mounts a new generation with the same canonical data.
     presentation = stats(5, 3000, 'MANUAL');
+    palette = undefined;
     serverOffset = 3000;
     await page.clock.runFor(1000);
     await page.locator('.postmatch-panel:not([data-mount-probe])').waitFor({state:'attached'});
     assertFills((await frame()).fills, 0);
+    const legacyPaint = await paint();
+    assert.equal(legacyPaint.background, 'rgb(20, 30, 48)');
+    assert.deepEqual(legacyPaint.scores, ['rgb(83, 199, 237)', 'rgb(212, 184, 255)']);
+    assert.deepEqual(legacyPaint.bars, legacyPaint.scores);
 
     serverOffset = 3500;
     await page.reload();
@@ -256,9 +289,11 @@ try {
     await overlay.evaluate(element => { element.getAnimations()[0].id = 'original-exit'; });
     const repeatResponse = page.waitForResponse(response => new URL(response.url()).pathname === path);
     serverOffset = 10356;
+    palette = fixture.palette;
     await page.clock.runFor(175);
     await (await repeatResponse).finished();
     assert.equal((await animation()).id, 'original-exit');
+    assert.deepEqual((await paint()).bars, initialPaint.bars);
     await page.clock.runFor(118);
     assert.equal(await panel.count(), 0);
 
@@ -291,6 +326,12 @@ try {
       assertFills((await frame()).fills, 1);
       assert.deepEqual((await frame()).numbers, exactNumbers);
       assert.equal(await overlay.evaluate(element => element.getAnimations().length), 0);
+      snapshotTeams = [...teams].reverse();
+      postmatch = {...fixture.postmatch, teams:[...fixture.postmatch.teams].reverse()};
+      await page.reload();
+      assert.deepEqual((await frame()).numbers.slice(0, 2), ['128', '0']);
+      assert.deepEqual((await paint()).scores, [...initialPaint.scores].reverse());
+      assert.deepEqual((await paint()).bars, [...initialPaint.bars].reverse());
       denied = true;
       await page.reload();
       await page.getByText('Ссылка недоступна').waitFor();

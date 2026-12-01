@@ -49,7 +49,8 @@ test('renders each canonical score with the same team and its rings in either te
 test('renders four rings with ordinary possession labels and unrounded fill', () => {
   const third = render(1/3, 2/3);
   assert.deepEqual(ringValues(third), ['0.0 %','33.3 %','—','66.7 %']);
-  assert.equal(all(third, 'postmatch-ring')[1].style.background, 'conic-gradient(var(--postmatch-color) 33.33333333333333%, #344055 0)');
+  assert.equal(all(third, 'postmatch-ring')[1].style.background,
+    'conic-gradient(var(--postmatch-color) 33.33333333333333%, var(--postmatch-track, #344055) 0)');
   assert.deepEqual(ringValues(render(0.6, 0.4)).filter((_,i)=>i%2), ['60.0 %','40.0 %']);
   assert.deepEqual(ringValues(render(0, 1)).filter((_,i)=>i%2), ['0.0 %','100.0 %']);
 });

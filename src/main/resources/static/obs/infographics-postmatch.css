@@ -1,7 +1,12 @@
 #infographics[data-graphic-kind="postmatch"] {
-  --postmatch-home: #53c7ed;
-  --postmatch-away: #d4b8ff;
-  --postmatch-surface: #141e30;
+  --postmatch-home: var(--postmatch-first-accent, #53c7ed);
+  --postmatch-away: var(--postmatch-second-accent, #d4b8ff);
+  --postmatch-surface: var(--infographic-background, #141e30);
+  --postmatch-caption: var(--infographic-caption, #b7c4d8);
+  --postmatch-track: color-mix(in srgb, var(--infographic-text) 18%, var(--infographic-background));
+  --postmatch-divider: color-mix(in srgb, var(--infographic-text) 27%, var(--infographic-background));
+  background: var(--postmatch-surface);
+  color: var(--infographic-text, #f1f4fb);
   left: 14%;
   right: 14%;
   bottom: 5%;
@@ -26,8 +31,8 @@
   padding: .45em 1.3em 0;
 }
 
-.postmatch-summary::before { content: ""; grid-area: 1 / 2; background: #36425b; }
-.postmatch-no-possession { grid-column: 1 / -1; font-size: .72em; height: 1.25em; margin: 0; color: #b7c4d8; }
+.postmatch-summary::before { content: ""; grid-area: 1 / 2; background: var(--postmatch-divider, #36425b); }
+.postmatch-no-possession { grid-column: 1 / -1; font-size: .72em; height: 1.25em; margin: 0; color: var(--postmatch-caption); }
 
 .postmatch-side { grid-area: 1 / 1; container-type: inline-size; --postmatch-color: var(--postmatch-home); }
 .postmatch-side + .postmatch-side { grid-column: 3; --postmatch-color: var(--postmatch-away); }
@@ -52,7 +57,7 @@
 .postmatch-side + .postmatch-side .postmatch-score { grid-column: 1; justify-self: start; }
 .postmatch-rings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55em; }
 .postmatch-ring-item { display: grid; justify-items: center; align-content: start; gap: .25em; margin: 0; }
-.postmatch-ring-item figcaption { color: #b7c4d8; font-size: .72em; line-height: 1.25; }
+.postmatch-ring-item figcaption { color: var(--postmatch-caption); font-size: .72em; line-height: 1.25; }
 
 .postmatch-ring {
   position: relative;
@@ -61,7 +66,7 @@
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: #344055;
+  background: var(--postmatch-track, #344055);
 }
 .postmatch-ring::before {
   content: "";
@@ -97,7 +102,7 @@
   justify-content: flex-end;
   height: .45em;
   border-radius: .25em;
-  background: #344055;
+  background: var(--postmatch-track, #344055);
   overflow: hidden;
   --postmatch-color: var(--postmatch-home);
 }

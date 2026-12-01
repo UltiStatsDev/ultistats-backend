@@ -156,6 +156,8 @@ function applyPalette(palette) {
   root.style.setProperty('--infographic-background',palette?.background ?? '');
   root.style.setProperty('--infographic-text',palette?.text ?? '');
   root.style.setProperty('--infographic-caption',palette?.caption ?? '');
+  root.style.setProperty('--postmatch-first-accent',palette?.teamAccents[snapshot?.teams[0]?.teamId] ?? '');
+  root.style.setProperty('--postmatch-second-accent',palette?.teamAccents[snapshot?.teams[1]?.teamId] ?? '');
   playerView?.sides.forEach(side=>applyTeamAccent(side,palette));
   leaderView?.sides.forEach(side=>applyTeamAccent(side,palette));
 }
