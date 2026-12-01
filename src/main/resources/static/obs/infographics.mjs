@@ -1,5 +1,5 @@
 import {parseSource,watchProtectedSource} from './protected-source-client.mjs';
-import {validateInfographics,infographicsPage,infographicMotion,RosterClock} from './infographics-model.mjs';
+import {validateInfographics,infographicsPage,infographicMotion,pointPullExitCatchUpMs,RosterClock} from './infographics-model.mjs';
 import {renderPostmatch} from './infographics-postmatch.mjs';
 const root = document.getElementById('infographics'), status = document.getElementById('status');
 const clock=new RosterClock();
@@ -9,7 +9,7 @@ const offstage = 'translateY(calc(100% + 5vh + 30px))';
 const easing = 'cubic-bezier(0.22, 0.75, 0.25, 1)';
 let viewGeneration, viewCategory, motionKey, animation, boundary, playerView, leaderView;
 const seenAutoPlayers = new Set();
-let latePlayerEntry, emptyObservedAt;
+let latePlayerEntry, latePointExit, emptyObservedAt;
 const photos = new Map();
 const photoTypes = new Set(['image/jpeg','image/png','image/webp']);
 const maxPhotoBytes = 10 * 1024 * 1024;
@@ -166,7 +166,7 @@ function applyPalette(palette) {
 
 function reset() {
   clearTimeout(boundary);
-  snapshot=null;seenAutoPlayers.clear();latePlayerEntry=emptyObservedAt=undefined;
+  snapshot=null;seenAutoPlayers.clear();latePlayerEntry=latePointExit=emptyObservedAt=undefined;
   clear();applyPalette(null);keepPhotos(null);
 }
 function playerCard(player) {
@@ -375,6 +375,11 @@ function render() {
       motion = {...motion, phase:'entering', startsAt, endsAt:Math.min(endsAt,motion.endsAt)};
     } else latePlayerEntry=undefined;
   }
+  if (latePointExit) {
+    if (!motion && !reducedMotion.matches && now < latePointExit.endsAt &&
+        snapshot?.recentPointPullExit?.generation === latePointExit.generation) motion=latePointExit;
+    else latePointExit=undefined;
+  }
   if (motion?.phase === 'pending' || motion?.phase === 'exiting') {
     boundary = setTimeout(render,Math.max(1,motion.endsAt-now));
     if (motion.phase === 'exiting' && motion.generation === viewGeneration && motion.category === viewCategory && !reducedMotion.matches) {
@@ -513,6 +518,16 @@ function observeAutoPlayers(value, continuous) {
   latePlayerEntry = {kind:command.kind, generation:command.generation, startsAt:now, endsAt:Math.min(now+duration,motion.endsAt)};
 }
 
+function observePointPullExit(value, continuous) {
+  const receipt = value?.recentPointPullExit, prior = snapshot?.playerPresentation;
+  if (!continuous || !receipt || statsOnly || reducedMotion.matches || root.hidden ||
+      root.dataset.rosterMotion !== 'reading' || prior?.origin !== 'AUTO' || prior.kind !== 'POINT' ||
+      receipt.generation !== prior.generation || receipt.generation !== viewGeneration) return;
+  const now = clock.current(), start = Date.parse(receipt.startsAt), end = Date.parse(receipt.endsAt);
+  if (now < end || now >= end + pointPullExitCatchUpMs || start > Date.parse(prior.expiresAt)) return;
+  latePointExit = {kind:'POINT',phase:'exiting',generation:prior.generation,startsAt:now,endsAt:now+end-start};
+}
+
 function accept(value) {
   if (disposed) return;
   const continuous = value != null && snapshot?.matchId === value.matchId;
@@ -522,8 +537,9 @@ function accept(value) {
   if (advance > 0) {
     leaderView?.sides.forEach(side => side.slide?.forEach(slide => {slide.startTime -= advance;}));
   }
-  if (!continuous) {seenAutoPlayers.clear();latePlayerEntry=undefined;clear();keepPhotos(null);}
+  if (!continuous) {seenAutoPlayers.clear();latePlayerEntry=latePointExit=undefined;clear();keepPhotos(null);}
   observeAutoPlayers(value,continuous);
+  observePointPullExit(value,continuous);
   snapshot=value;
   // A palette update can also arrive during entry, swipe or exit of the mounted panel.
   applyPalette(value?.palette);

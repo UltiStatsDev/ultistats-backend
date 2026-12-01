@@ -227,6 +227,7 @@ class ObsInfographicsPresentationService(
         val leaders: ObsLeaderPresentation? = null, val stats: ObsPresentationReceipt? = null,
         val players: ObsPresentationReceipt? = null, val suppressedPhase: String? = null,
         val rosterExit: ObsRosterExit? = null,
+        val recentPointPullExit: ObsRosterExit? = null,
     )
 
     // Called inside the original source/preview repeatable-read snapshot, after source authorization.
@@ -236,8 +237,11 @@ class ObsInfographicsPresentationService(
         val current = latest(binding)?.takeIf { it.entry.matchId == matchId }
         val receipt = current?.active(matchId, base.settings.revision, now)
         val exit = current?.exiting(now)
+        val pullExit = base.automatic.recentPointPullExit
+            ?.takeUnless { window -> current != null && current.entry.startedAt >= window.enterAt }
+            ?.let { Active(recentPointPullExit = ObsRosterExit(it.generation, it.exitAt)) }
         if (base.latestLeaderPauseId == null && (current == null ||
-                (base.automatic.current == null && receipt == null && exit == null))) return null
+                (base.automatic.current == null && receipt == null && exit == null))) return pullExit
         val selection = if (isAuto) auto.presentationSelection()?.takeIf { it.matchId == matchId } ?: return null else null
         val pause = pauseCommand(base, selection?.revision)
         val phase = currentPhase(base, selection?.revision)
@@ -256,7 +260,7 @@ class ObsInfographicsPresentationService(
         val automatic = pause?.pauseReceipt(base, now)
         val pauseExit = pauseExit(base, pause, selection?.revision, now)
         if (automatic != null) return Active(leaders = leaderPresentation(base, automatic, pause), rosterExit = pauseExit)
-        return if (suppressed != null || pauseExit != null) Active(suppressedPhase = suppressed, rosterExit = pauseExit) else null
+        return if (suppressed != null || pauseExit != null) Active(suppressedPhase = suppressed, rosterExit = pauseExit) else pullExit
     }
 
     private fun pauseExit(base: ObsInfographicsBase, pause: Command?, revision: String?, now: Instant): ObsRosterExit? {
