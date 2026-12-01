@@ -25,12 +25,13 @@ class ObsConfigController(private val service: ObsConfigService) {
         .body(ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, cause.message))
 
     @PutMapping
-    @Operation(summary = "Заменить общие настройки OBS", description = "Последнее сохранение побеждает. 1–20 строк, 1–60 секунд, цвета #RRGGBB, до 500 UUID команд. matchId заменяет цвета только двух команд матча. preserveTeamColors=true сохраняет текущие цвета при записи общих настроек без матча. После commit — config-changed. OBS_ADMIN; существующие captured session и CSRF для записи.")
+    @Operation(summary = "Заменить общие настройки OBS", description = "Последнее сохранение побеждает. 1–20 строк, 1–60 секунд, цвета #RRGGBB, до 500 UUID команд. matchId заменяет цвета только двух команд матча. preserveTeamColors=true сохраняет акценты команд, preserveColors=true сохраняет также фон и текст; оба режима без matchId и teamColors. После commit — config-changed. OBS_ADMIN; существующие captured session и CSRF для записи.")
     fun put(
         @Valid @RequestBody config: ObsConfig,
         @RequestParam(required = false) matchId: UUID?,
         @RequestParam(defaultValue = "false") preserveTeamColors: Boolean,
-    ) = service.save(config, matchId, preserveTeamColors)
+        @RequestParam(defaultValue = "false") preserveColors: Boolean,
+    ) = service.save(config, matchId, preserveTeamColors, preserveColors)
 
     @GetMapping("/stream")
     @Operation(summary = "Retired OBS config stream", description = "OBS_ADMIN only. Always 410; never opens an event subscription. Use protected source links or captured staff previews.", deprecated = true)

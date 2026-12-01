@@ -26,14 +26,21 @@ class ObsConfigService(
     }
 
     @Transactional
-    fun save(config: ObsConfig, matchId: UUID? = null, preserveTeamColors: Boolean = false): ObsConfig {
+    fun save(
+        config: ObsConfig,
+        matchId: UUID? = null,
+        preserveTeamColors: Boolean = false,
+        preserveColors: Boolean = false,
+    ): ObsConfig {
         if (config.teamColors.values.any { !it.matches(Regex("#[0-9a-fA-F]{6}")) }) {
             throw InvalidPatchException("teamColors values must use #RRGGBB")
         }
-        if (preserveTeamColors && (matchId != null || config.teamColors.isNotEmpty())) {
-            throw InvalidPatchException("preserveTeamColors requires no matchId and no team color overrides")
+        if ((preserveTeamColors || preserveColors) && (matchId != null || config.teamColors.isNotEmpty())) {
+            val option = if (preserveColors) "preserveColors" else "preserveTeamColors"
+            throw InvalidPatchException("$option requires no matchId and no team color overrides")
         }
 
+        val savedColors = if (preserveColors || preserveTeamColors) read(lock = true) else null
         val colors = when {
             matchId != null -> {
                 val pair = matchTeamIds(matchId)
@@ -43,12 +50,14 @@ class ObsConfigService(
                 // Pair replacement and global saves serialize on the same singleton row.
                 read(lock = true).teamColors - pair + config.teamColors
             }
-            preserveTeamColors -> read(lock = true).teamColors
+            savedColors != null -> savedColors.teamColors
             else -> config.teamColors
         }
         if (colors.size > 500) throw InvalidPatchException("teamColors supports up to 500 overrides")
 
-        val updated = config.copy(teamColors = colors)
+        val updated = if (preserveColors && savedColors != null) {
+            config.copy(backgroundColor = savedColors.backgroundColor, textColor = savedColors.textColor, teamColors = colors)
+        } else config.copy(teamColors = colors)
         jdbc.update("UPDATE obs_config SET payload = ? WHERE id = 1", json.writeValueAsString(updated))
         publisher.publishEvent(ObsConfigChanged())
         return updated

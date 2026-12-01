@@ -92,13 +92,21 @@ function watchProfile(id,selected){
 }
 $('scoreboard-preview').addEventListener('load',postDraft);
 $('scoreboard-swap').onclick=()=>{if(!draft)return;draft.swapped=!draft.swapped;edit();fields();postDraft();};
-$('scoreboard-reset').onclick=()=>{if(!snapshot)return;draft=defaultProfile();edit();fields();postDraft();message('Сброс только в предпросмотре. Сохраните для эфира.');};
+$('scoreboard-reset').onclick=()=>{
+ if(!snapshot)return;
+ draft=defaultProfile();
+ if($('color-settings').hidden)draft.teamColors={...snapshot.profile.teamColors};
+ edit();fields();postDraft();message('Сброс только в предпросмотре. Сохраните для эфира.');
+};
 $('scoreboard-form').addEventListener('submit',async event=>{
  event.preventDefault();if(frozen||!snapshot||!draft||pending.has(matchId))return;
- const id=matchId,value=structuredClone(draft);pending.add(id);$('scoreboard-fields').disabled=$('scoreboard-colors').disabled=true;
+ const id=matchId,value=structuredClone(draft),preserveColors=$('color-settings').hidden;
+ if(preserveColors)value.teamColors={};
+ pending.add(id);$('scoreboard-fields').disabled=$('scoreboard-colors').disabled=true;
  try {
   assertObsPage();
-  const response=await obsSession.protectedFetch(`/api/v1/obs/scoreboard/${encodeURIComponent(id)}/profile`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(value),signal:AbortSignal.any([writes.signal,AbortSignal.timeout(5000)])});
+  const query=preserveColors?'?preserveColors=true':'';
+  const response=await obsSession.protectedFetch(`/api/v1/obs/scoreboard/${encodeURIComponent(id)}/profile${query}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(value),signal:AbortSignal.any([writes.signal,AbortSignal.timeout(5000)])});
   if(!response.ok){const problem=await response.json();throw Error(problem.detail??`HTTP ${response.status}`);}
   const saved=await response.json();assertObsPage();if(frozen)return;
   drafts.delete(id);

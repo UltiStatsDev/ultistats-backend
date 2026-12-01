@@ -111,6 +111,27 @@ class ObsConfigIntegrationTest {
         org.junit.jupiter.api.Assertions.assertEquals("{}", database.persistedConfig())
     }
 
+    @Test fun `noncolor save uses the persisted global and team colors instead of the form snapshot`() {
+        val team = UUID.randomUUID()
+        val path = "/api/v1/obs/config"
+        fun write(query: String, config: ObsConfig) = mvc.perform(
+            put(path + query).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(config)),
+        )
+        write("", ObsConfig(backgroundColor = "#123456", textColor = "#FEDCBA", teamColors = mapOf(team to "#FF1177")))
+            .andExpect(status().isOk)
+        write("?preserveColors=true", ObsConfig(maxRows = 10, ttlSeconds = 16, corner = ObsCorner.BOTTOM_LEFT))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.maxRows").value(10))
+            .andExpect(jsonPath("$.ttlSeconds").value(16))
+            .andExpect(jsonPath("$.corner").value("BOTTOM_LEFT"))
+            .andExpect(jsonPath("$.backgroundColor").value("#123456"))
+            .andExpect(jsonPath("$.textColor").value("#FEDCBA"))
+            .andExpect(jsonPath("$.teamColors.$team").value("#FF1177"))
+        write("?preserveColors=true", ObsConfig(teamColors = mapOf(team to "#000000")))
+            .andExpect(status().isBadRequest)
+        mvc.perform(get(path)).andExpect(jsonPath("$.teamColors.$team").value("#FF1177"))
+    }
+
     @Test fun `internal config publisher greets then notifies without creating gaming events`() {
         val count = database.gameState()
         val stream = internalStream("config")
