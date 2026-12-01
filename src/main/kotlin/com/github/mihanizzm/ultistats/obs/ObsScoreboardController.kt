@@ -24,7 +24,10 @@ class ObsScoreboardController(private val service: ObsScoreboardService) {
     fun get(@PathVariable matchId: UUID) = ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.snapshot(matchId))
 
     @PutMapping("/profile")
-    @Operation(summary = "Заменить эфирный профиль табло", description = "Per-match only; last save wins. shortNames: up to 80 nonblank characters, teamColors: #RRGGBB, keys must belong to this match; swapped moves whole teams. {} resets. Staff readers reconcile committed profiles by bounded polling. No game/team/EventLog mutations. OBS_ADMIN with existing captured session and CSRF.")
-    fun put(@PathVariable matchId: UUID, @Valid @RequestBody profile: ObsScoreboardProfile) =
-        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.save(matchId, profile))
+    @Operation(summary = "Заменить эфирный профиль табло", description = "Per-match only; last save wins. shortNames: up to 80 nonblank characters, teamColors: #RRGGBB, keys must belong to this match; swapped moves whole teams. {} resets. preserveColors=true keeps the saved team colors and requires empty teamColors. Staff readers reconcile committed profiles by bounded polling. No game/team/EventLog mutations. OBS_ADMIN with existing captured session and CSRF.")
+    fun put(
+        @PathVariable matchId: UUID,
+        @Valid @RequestBody profile: ObsScoreboardProfile,
+        @RequestParam(defaultValue = "false") preserveColors: Boolean,
+    ) = ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.save(matchId, profile, preserveColors))
 }

@@ -225,6 +225,20 @@ class ObsScoreboardIntegrationTest {
         save("{}").andExpect(status().isNotFound)
     }
 
+    @Test fun `noncolor scoreboard reset preserves the most recently saved colors`() {
+        save(profile()).andExpect(status().isOk)
+        save("""{"teamColors":{"$second":"#123456"},"swapped":true}""").andExpect(status().isOk)
+        val path = "${url()}/profile?preserveColors=true"
+        mvc.perform(put(path).contentType(MediaType.APPLICATION_JSON).content("{}"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.shortNames").isEmpty)
+            .andExpect(jsonPath("$.swapped").value(false))
+            .andExpect(jsonPath("$.teamColors['$second']").value("#123456"))
+        mvc.perform(put(path).contentType(MediaType.APPLICATION_JSON).content(profile()))
+            .andExpect(status().isBadRequest)
+        mvc.perform(get(url())).andExpect(jsonPath("$.profile.teamColors['$second']").value("#123456"))
+    }
+
     @Test fun `profile and actual start notify only after commit and rollback leaks nothing`() {
         val stream = internalStream("notifications")
         try {

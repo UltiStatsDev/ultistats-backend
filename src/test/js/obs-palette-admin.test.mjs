@@ -28,15 +28,19 @@ test('draft preview, presets, strict local validation, explicit save and reversi
   }
   form.reportValidity = () => names.every(key => !form.elements[key].validation);
   const requests = [];
-  let saved = {active:false, colors:pine}, valid = true, changed;
+  const savedModes = [];
+  let saved = {active:false, colors:pine}, valid = true, changed, rejectSave = false;
   const session = {
     capture: () => 'this page',
     isCurrent: captured => captured === 'this page' && valid,
     subscribe: callback => {changed = callback; return () => {};},
     protectedFetch: async (path, init) => {
       assert.equal(path, endpoint);
-      if (init.method === 'PUT') saved = JSON.parse(init.body);
       requests.push(init.method ?? 'GET');
+      if (init.method === 'PUT') {
+        if (rejectSave) return new Response(null, {status:500});
+        saved = JSON.parse(init.body);
+      }
       return new Response(JSON.stringify(saved));
     },
   };
@@ -46,8 +50,9 @@ test('draft preview, presets, strict local validation, explicit save and reversi
     form.dispatchEvent(event);
   };
   const values = () => names.map(name => form.elements[name].value.toUpperCase());
-  const stop = mountObsPalette(session, form);
+  const stop = mountObsPalette(session, form, mode => savedModes.push(mode));
   await tick();
+  assert.deepEqual(savedModes, [false]);
   assert.equal(fields.disabled, false);
   assert.deepEqual(values(), Object.values(pine));
   assert.equal(form.elements.active.checked, false);
@@ -69,18 +74,27 @@ test('draft preview, presets, strict local validation, explicit save and reversi
   form.elements.active.checked = true;
   assert.match(nodes['#palette-mode'].textContent, /Прежние/);
   assert.deepEqual(requests, ['GET']);
+  rejectSave = true;
   fire('submit', form);
   await tick();
+  assert.match(nodes['#palette-status'].textContent, /Не удалось/);
+  assert.deepEqual(savedModes, [false]);
+  rejectSave = false;
+  fire('submit', form);
+  await tick();
+  assert.deepEqual(savedModes, [false, true]);
   assert.deepEqual(saved, {active:true, colors:{...pine, firstTeamAccent:'#123456'}});
   assert.match(nodes['#palette-mode'].textContent, /Общая палитра/);
   form.elements.active.checked = false;
   fire('submit', form);
   await tick();
+  assert.deepEqual(savedModes, [false, true, false]);
   assert.deepEqual(saved, {active:false, colors:{...pine, firstTeamAccent:'#123456'}});
   valid = false;
   changed();
   fire('submit', form);
-  assert.deepEqual(requests, ['GET', 'PUT', 'PUT']);
+  assert.deepEqual(requests, ['GET', 'PUT', 'PUT', 'PUT']);
+  assert.deepEqual(savedModes, [false, true, false]);
   assert.equal(fields.disabled, true);
   stop();
 });

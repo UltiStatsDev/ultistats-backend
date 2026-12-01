@@ -129,11 +129,14 @@ class ObsScoreboardService(
         matchId,
     )
 
-    private fun readSnapshot(matchId: UUID, startedAt: Instant?, endedAt: Instant?): ObsScoreboardSnapshot {
-        val teams = teams(matchId)
-        val profile = jdbc.query("SELECT payload FROM obs_scoreboard_profiles WHERE match_id = ?",
+    private fun readProfile(matchId: UUID): ObsScoreboardProfile =
+        jdbc.query("SELECT payload FROM obs_scoreboard_profiles WHERE match_id = ?",
             { rs, _ -> json.readValue(rs.getString(1), ObsScoreboardProfile::class.java) }, matchId)
             .firstOrNull() ?: ObsScoreboardProfile()
+
+    private fun readSnapshot(matchId: UUID, startedAt: Instant?, endedAt: Instant?): ObsScoreboardSnapshot {
+        val teams = teams(matchId)
+        val profile = readProfile(matchId)
         // A planned match may legitimately replace its teams after a profile was saved.
         // Expose only current team overrides so an unchanged admin save remains valid.
         val members = teams.map { it.teamId }.toSet()
@@ -149,7 +152,7 @@ class ObsScoreboardService(
     }
 
     @Transactional
-    fun save(matchId: UUID, profile: ObsScoreboardProfile): ObsScoreboardProfile {
+    fun save(matchId: UUID, profile: ObsScoreboardProfile, preserveColors: Boolean = false): ObsScoreboardProfile {
         // Same row lock as match team/lifecycle commands; also serializes first profile inserts.
         val exists = jdbc.query("SELECT id FROM matches WHERE id = ? AND deleted_at IS NULL FOR UPDATE",
             { rs, _ -> rs.getObject(1, UUID::class.java) }, matchId).isNotEmpty()
@@ -165,11 +168,17 @@ class ObsScoreboardService(
         if (profile.teamColors.values.any { !it.matches(Regex("#[0-9a-fA-F]{6}")) }) {
             throw InvalidPatchException("Scoreboard colors must use #RRGGBB")
         }
-        val payload = json.writeValueAsString(profile)
+        if (preserveColors && profile.teamColors.isNotEmpty()) {
+            throw InvalidPatchException("preserveColors requires no team color overrides")
+        }
+        val updated = if (preserveColors) {
+            profile.copy(teamColors = readProfile(matchId).teamColors.filterKeys { it in teamIds })
+        } else profile
+        val payload = json.writeValueAsString(updated)
         if (jdbc.update("UPDATE obs_scoreboard_profiles SET payload = ? WHERE match_id = ?", payload, matchId) == 0) {
             jdbc.update("INSERT INTO obs_scoreboard_profiles (match_id, payload) VALUES (?, ?)", matchId, payload)
         }
         publisher.publishEvent(ScoreboardProfileChanged(matchId))
-        return profile
+        return updated
     }
 }

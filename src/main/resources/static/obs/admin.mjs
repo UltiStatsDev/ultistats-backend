@@ -142,20 +142,22 @@ for(const id of ['log-fields','log-colors'])
 $('settings').addEventListener('submit',async event=>{
  event.preventDefault();if(!config||disposed||saving)return;
  const id=match?.matchId;
- const teamColors=Object.fromEntries((match?.teams??[]).map(({teamId})=>[teamId,accent(teamId)]).filter(([,color])=>color));
+ const preserveColors=$('color-settings').hidden;
+ const teamColors=preserveColors?{}:Object.fromEntries((match?.teams??[]).map(({teamId})=>[teamId,accent(teamId)]).filter(([,color])=>color));
  const value={categories:[...document.querySelectorAll('[name=category]:checked')].map(input=>input.value),
  maxRows:Number($('maxRows').value),ttlSeconds:Number($('ttlSeconds').value),corner:$('corner').value,
- backgroundColor:$('backgroundColor').value,textColor:$('textColor').value,teamColors};
+ backgroundColor:preserveColors?config.backgroundColor:$('backgroundColor').value,
+ textColor:preserveColors?config.textColor:$('textColor').value,teamColors};
  saving=true;controls();
  try {
   assertObsPage();
-  const query=id?`matchId=${encodeURIComponent(id)}`:'preserveTeamColors=true';
+  const query=preserveColors?'preserveColors=true':id?`matchId=${encodeURIComponent(id)}`:'preserveTeamColors=true';
   const response=await obsSession.protectedFetch(`${configPath}?${query}`,{method:'PUT',
    signal:AbortSignal.any([lifetime.signal,AbortSignal.timeout(5000)]),headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
   if(!response.ok){const error=await response.json();throw Error(error.detail??`HTTP ${response.status}`);}
   const saved=await response.json();assertObsPage();if(disposed)return;
-  globalDirty=false;accentDrafts.delete(id);showConfig(saved);watchConfig();
-  message(id?`Сохранено для матча ${id} и общих настроек журнала.`:'Общие настройки журнала сохранены.');
+  globalDirty=false;if(!preserveColors)accentDrafts.delete(id);showConfig(saved);watchConfig();
+  message(id&&!preserveColors?`Сохранено для матча ${id} и общих настроек журнала.`:'Общие настройки журнала сохранены.');
  }catch(error){if(!disposed)message(error.message);}
  finally{saving=false;controls();}
 });
@@ -190,7 +192,11 @@ try {
  desk=mountOperatorDesk(obsSession,end);
  links=mountActiveLinks(obsSession,{onContext:watchMatch});
  stopSettings=mountInfographicsSettings(obsSession);
- stopPalette=mountObsPalette(obsSession);
+ stopPalette=mountObsPalette(obsSession,$('obs-palette'),active=>{
+  const legacyColors=$('color-settings');
+  legacyColors.hidden=active;
+  if(active)legacyColors.open=false;
+ });
  const stage=$('preview-stage');
  resize=new ResizeObserver(([entry])=>stage.style.setProperty('--preview-scale',entry.contentRect.width/1920));
  resize.observe(stage);

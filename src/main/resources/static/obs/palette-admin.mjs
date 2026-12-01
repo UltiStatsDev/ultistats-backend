@@ -14,7 +14,7 @@ const presets = {
 const names = Object.keys(roles);
 const isColor = value => typeof value === 'string' && value.length === 7 && /^#[\da-f]{6}$/i.test(value);
 
-export function mountObsPalette(session, form = document.querySelector('#obs-palette')) {
+export function mountObsPalette(session, form = document.querySelector('#obs-palette'), onSavedMode = () => {}) {
   const captured = session.capture(), controller = new AbortController();
   const fields = form.querySelector('fieldset');
   const mode = form.querySelector('#palette-mode');
@@ -64,6 +64,7 @@ export function mountObsPalette(session, form = document.querySelector('#obs-pal
     for (const name of names) form.elements[name].value = saved.colors[name];
     paint();
     preview.hidden = false;
+    onSavedMode(saved.active);
   }
 
   void readStaffJson(session, path, controller.signal).then(saved => {
