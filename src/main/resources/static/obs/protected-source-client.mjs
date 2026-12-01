@@ -118,7 +118,8 @@ export function watchProtectedSource(source, onSnapshot, onStatus = () => {}, op
           ? null
           : validate(snapshot, source.matchId ?? snapshot?.matchId, source.origin);
       onSnapshot(value);
-      onStatus(value ? '' : 'Нет матча для трансляции');
+      if (value) onStatus('');
+      else onStatus('Нет матча для трансляции', payload.serverNow);
     } catch {
       if (current()) {
         delay = retryMs;

@@ -15,27 +15,26 @@ const teams = [2,3].map(n => {
   return {teamId:id(n),name:`Команда ${n}`,roster:[player],places:[player]};
 });
 
-function snapshot(now, {match = 1, confirm, leave, exit, manual = false} = {}) {
+function snapshot(now, {match = 1, confirm, leave, exit, manual = false, kind = 'POINT'} = {}) {
+  const isRoster = kind === 'ROSTER';
   const command = confirm == null ? null : {
-    kind:'POINT', origin:manual ? 'MANUAL' : 'AUTO', matchId:id(match), generation:id(401), pageSeconds:2,
-    ...(manual ? {} : {enterStartedAt:iso(confirm)}),
-    startedAt:iso(confirm + 350), expiresAt:iso(leave ?? (confirm + (manual ? 2350 : 5350))),
+    kind, origin:manual ? 'MANUAL' : 'AUTO', matchId:id(match), generation:id(isRoster ? 402 : 401), pageSeconds:2,
+    ...(manual && !isRoster ? {} : {enterStartedAt:iso(confirm)}),
+    startedAt:iso(confirm + 350), expiresAt:iso(leave ?? (confirm + (manual || isRoster ? 2350 : 5350))),
   };
   return {
     matchId:id(match), serverNow:iso(now), status:'IN_PROGRESS', presentationRevision:'snapshot',
     settings:{rosterPageSeconds:2,pointPageSeconds:2,leaderPageSeconds:5},
-    phase:command ? {kind:'LINEUP',scheduled:true,startedAt:command.startedAt,lineupStartedAt:command.startedAt,
-      pointId:id(501),lineupRevision:1,anchorKind:'CONFIRMED',pageSeconds:2}
+    phase:command ? {kind:isRoster ? 'ROSTER' : 'LINEUP',scheduled:true,startedAt:command.startedAt,pageSeconds:2,
+      ...(!isRoster && {lineupStartedAt:command.startedAt,pointId:id(501),lineupRevision:1,anchorKind:'CONFIRMED'})}
       : {kind:'HIDDEN',scheduled:true,startedAt:null},
     teams, playerPresentation:command, rosterExit:exit,
   };
 }
 
-const roster = {
-  ...snapshot(0),phase:{kind:'ROSTER',scheduled:true,startedAt:iso(-100),pageSeconds:2},
-  playerPresentation:{kind:'ROSTER',origin:'AUTO',matchId:id(1),generation:id(402),pageSeconds:2,
-    enterStartedAt:iso(-450),startedAt:iso(-100),expiresAt:iso(1900)},
-};
+const roster = snapshot(0,{kind:'ROSTER',confirm:-450});
+const empty = now => ({snapshot:null,serverNow:iso(now)});
+const rosterAt = (now, confirm, other = {}) => snapshot(now,{...other,kind:'ROSTER',confirm});
 
 const browser = await chromium.launch({executablePath:process.env.OBS_CHROMIUM});
 try {
@@ -64,7 +63,7 @@ try {
         if (url.origin !== origin) return route.abort();
         if (url.pathname === path) {
           if (value === 'offline') return route.fulfill({status:503,body:'Unavailable'});
-          return route.fulfill({json:mode === 'AUTO' ? {snapshot:value} : value});
+          return route.fulfill({json:mode === 'AUTO' && value.snapshot !== null ? {snapshot:value} : value});
         }
         const type = mime[extname(url.pathname)];
         if (!type) return route.abort();
@@ -87,6 +86,87 @@ try {
       } finally {await page.close();}
     }
     const phase = (page,state) => page.locator(`#infographics[data-roster-motion="${state}"]`).waitFor();
+    const beforeStart = mode === 'AUTO' ? empty(0) : {...snapshot(0),status:'PLANNED'};
+    await run(beforeStart, async ({page,panel,poll,history}) => {
+      await poll(rosterAt(1000,100),1000);
+      await panel.waitFor();
+      assert.equal(await panel.getAttribute('data-roster-motion'),'entering',`${mode} missed roster entry`);
+      assert.deepEqual(await history(),[350]);
+      await poll(rosterAt(1175,100),175);
+      assert.deepEqual(await history(),[350]);
+      await page.clock.runFor(175);
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[350]);
+    });
+    await run(beforeStart, async ({page,poll,history}) => {
+      await poll(rosterAt(1000,850),1000);
+      await phase(page,'entering');
+      await page.clock.runFor(200);
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[350]);
+    });
+    await run(rosterAt(1000,100), async ({page,history}) => {
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[]);
+      await page.reload();
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[]);
+    });
+    await run(beforeStart, async ({page,poll,history}) => {
+      await poll('offline',1000);
+      await page.getByText('Инфографика: переподключение…').waitFor();
+      await poll(rosterAt(2000,100),1000);
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[]);
+    });
+    await run(beforeStart, async ({page,poll,history}) => {
+      await poll(rosterAt(1000,100,{manual:true}),1000);
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[]);
+    });
+    await run(beforeStart, async ({page,poll,history}) => {
+      await poll(rosterAt(1000,100),1000);
+      await phase(page,'reading');
+      assert.deepEqual(await history(),[]);
+    },'reduce');
+    await run(beforeStart, async ({page,panel,poll,history}) => {
+      await poll(rosterAt(2400,100),1000);
+      await phase(page,'entering');
+      assert.deepEqual(await history(),[50]);
+      await page.clock.runFor(400);
+      await panel.waitFor({state:'hidden'});
+    });
+    await run(beforeStart, async ({page,panel,poll,history}) => {
+      await poll(rosterAt(2450,100),1000);
+      assert.equal(await panel.isVisible(),false);
+      assert.deepEqual(await history(),[]);
+      const active = rosterAt(3450,2600);
+      await poll({...active,playerPresentation:null,suppressedPhase:'ROSTER'},175);
+      assert.equal(await panel.isVisible(),false);
+      assert.deepEqual(await history(),[]);
+    });
+    if (mode === 'AUTO') {
+      for (const previous of [empty(0),snapshot(0)]) {
+        await run(previous, async ({page,poll,history}) => {
+          await poll(rosterAt(1000,-100,{match:2}),1000);
+          await phase(page,'reading');
+          assert.deepEqual(await history(),[]);
+        });
+      }
+      await run(snapshot(0), async ({page,poll,history}) => {
+        await poll(rosterAt(1000,100,{match:2}),1000);
+        await phase(page,'entering');
+        assert.deepEqual(await history(),[350]);
+      });
+    } else {
+      await run(beforeStart, async ({page,panel,poll,history}) => {
+        await poll(rosterAt(1000,-100),1000);
+        await panel.waitFor();
+        assert.equal(await panel.getAttribute('data-roster-motion'),'entering','EXACT observed the match before it started');
+        assert.deepEqual(await history(),[350]);
+      });
+    }
+    console.log(`${mode}: automatic roster after a missed poll, canonical entry, attach/reload/reconnect, manual, reduced motion and deadline verified`);
     await run(snapshot(0), async ({page,panel,poll,history}) => {
       await poll(snapshot(1000,{confirm:100}),1000);
       await panel.waitFor();

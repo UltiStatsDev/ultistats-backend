@@ -8,8 +8,8 @@ const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const offstage = 'translateY(calc(100% + 5vh + 30px))';
 const easing = 'cubic-bezier(0.22, 0.75, 0.25, 1)';
 let viewGeneration, viewCategory, motionKey, animation, boundary, playerView, leaderView;
-const seenLineups = new Set();
-let lateLineupEntry;
+const seenAutoPlayers = new Set();
+let latePlayerEntry, emptyObservedAt;
 const photos = new Map();
 const photoTypes = new Set(['image/jpeg','image/png','image/webp']);
 const maxPhotoBytes = 10 * 1024 * 1024;
@@ -166,7 +166,7 @@ function applyPalette(palette) {
 
 function reset() {
   clearTimeout(boundary);
-  snapshot=null;seenLineups.clear();lateLineupEntry=undefined;
+  snapshot=null;seenAutoPlayers.clear();latePlayerEntry=emptyObservedAt=undefined;
   clear();applyPalette(null);keepPhotos(null);
 }
 function playerCard(player) {
@@ -368,12 +368,12 @@ function render() {
   clearTimeout(boundary);
   const now = clock.current();
   let motion = !statsOnly && infographicMotion(snapshot,now);
-  if (lateLineupEntry) {
-    const {generation, startsAt, endsAt} = lateLineupEntry;
-    if (!reducedMotion.matches && motion?.kind === 'POINT' && motion.phase === 'reading' &&
+  if (latePlayerEntry) {
+    const {kind, generation, startsAt, endsAt} = latePlayerEntry;
+    if (!reducedMotion.matches && motion?.kind === kind && motion.phase === 'reading' &&
         motion.generation === generation && now < endsAt) {
       motion = {...motion, phase:'entering', startsAt, endsAt:Math.min(endsAt,motion.endsAt)};
-    } else lateLineupEntry=undefined;
+    } else latePlayerEntry=undefined;
   }
   if (motion?.phase === 'pending' || motion?.phase === 'exiting') {
     boundary = setTimeout(render,Math.max(1,motion.endsAt-now));
@@ -495,16 +495,22 @@ function settleSwipe(view) {
   view.outgoing = view.slide = undefined;
 }
 
-function observeAutoLineup(value, continuous) {
+function observeAutoPlayers(value, continuous) {
   const command = value?.playerPresentation;
-  if (command?.kind !== 'POINT' || command.origin !== 'AUTO' || seenLineups.has(command.generation)) return;
-  seenLineups.add(command.generation);
-  if (!continuous || statsOnly || reducedMotion.matches) return;
+  if (command?.origin !== 'AUTO' || seenAutoPlayers.has(command.generation)) return;
+  seenAutoPlayers.add(command.generation);
+  if (statsOnly || reducedMotion.matches) return;
+  const enterAt = Date.parse(command.enterStartedAt);
+  const observedAt = snapshot ? Date.parse(snapshot.serverNow) : emptyObservedAt;
+  // AUTO can find a newly started match after a successful empty poll or while another match was selected.
+  const observedPlanned = continuous && snapshot.status === 'PLANNED';
+  const eligible = command.kind === 'POINT' ? continuous : observedPlanned || enterAt > observedAt;
+  if (!eligible) return;
   const now = clock.current(), motion = infographicMotion(value,now);
-  if (motion?.phase !== 'reading' || motion.generation !== command.generation) return;
+  if (motion?.phase !== 'reading' || motion.kind !== command.kind || motion.generation !== command.generation) return;
   // Recover a missed entrance visually. Page epochs, handoffs and expiry still use the server schedule.
-  const duration = Date.parse(command.startedAt) - Date.parse(command.enterStartedAt);
-  lateLineupEntry = {generation:command.generation, startsAt:now, endsAt:Math.min(now+duration,motion.endsAt)};
+  const duration = Date.parse(command.startedAt) - enterAt;
+  latePlayerEntry = {kind:command.kind, generation:command.generation, startsAt:now, endsAt:Math.min(now+duration,motion.endsAt)};
 }
 
 function accept(value) {
@@ -516,8 +522,8 @@ function accept(value) {
   if (advance > 0) {
     leaderView?.sides.forEach(side => side.slide?.forEach(slide => {slide.startTime -= advance;}));
   }
-  if (!continuous) {seenLineups.clear();lateLineupEntry=undefined;clear();keepPhotos(null);}
-  observeAutoLineup(value,continuous);
+  if (!continuous) {seenAutoPlayers.clear();latePlayerEntry=undefined;clear();keepPhotos(null);}
+  observeAutoPlayers(value,continuous);
   snapshot=value;
   // A palette update can also arrive during entry, swipe or exit of the mounted panel.
   applyPalette(value?.palette);
@@ -536,11 +542,14 @@ async function start() {
       ? await (await import('./staff-preview.mjs')).openPreview(url,'infographics',()=>disposed) : null;
     if (disposed) {preview?.transport.dispose();return;}
     statsOnly=preview?.source.statsOnly === true;
-    stop=watchProtectedSource(preview?.source??parseSource(url,'infographics'),accept,message=>{
+    stop=watchProtectedSource(preview?.source??parseSource(url,'infographics'),accept,(message,serverNow)=>{
       if (disposed) return;
       status.textContent=message || (statsOnly && !snapshot?.postmatch ? 'Итоги появятся после завершения матча' : '');
       // A lost response cannot keep a roster visible after an unseen PULL or match switch.
-      if (message) reset();
+      if (message) {
+        reset();
+        if (typeof serverNow === 'string') emptyObservedAt=Date.parse(serverNow);
+      }
     },{
       transport:preview?.transport, validate:validateInfographics,
       pollMs:()=>!statsOnly && infographicMotion(snapshot,clock.current()) ? 175 : 1000,
