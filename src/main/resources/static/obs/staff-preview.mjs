@@ -3,11 +3,14 @@ export function parsePreview(url, kind = 'scoreboard') {
   const query = url.searchParams, auto = query.get('mode') === 'auto', matchId = query.get('matchId')?.toLowerCase();
   const editor = url.pathname === `/obs-editor/${kind}.html`;
   const statsOnly = kind === 'infographics' && !editor && query.get('view') === 'stats';
+  const gridView = query.get('view');
+  const gridOnly = kind === 'infographics' && !editor && ['roster','lineup'].includes(gridView);
   if (url.protocol !== 'https:' || url.username || url.password || url.hash ||
       !['scoreboard', 'event-log', 'infographics'].includes(kind) || (!editor && url.pathname !== `/obs-preview/${kind}.html`) || (editor && auto) ||
-      [...query].length !== (statsOnly ? 2 : 1) || (auto ? !query.has('mode') : !uuid.test(matchId ?? '')))
+      [...query].length !== (statsOnly || gridOnly ? 2 : 1) || (auto ? !query.has('mode') : !uuid.test(matchId ?? '')))
     throw Error('Некорректная ссылка предпросмотра');
-  return { path: `/api/v1/obs/previews/${kind}/${auto ? 'auto' : matchId}`, matchId: auto ? null : matchId, origin: url.origin, ...(statsOnly ? {statsOnly} : {}) };
+  return { path: `/api/v1/obs/previews/${kind}/${auto ? 'auto' : matchId}`, matchId: auto ? null : matchId, origin: url.origin,
+    ...(statsOnly ? {statsOnly} : {}), ...(gridOnly ? {gridView} : {}) };
 }
 // A page capture can only end; this adapter never adopts a replacement principal/session.
 export function capturePreviewTransport(session, source) {

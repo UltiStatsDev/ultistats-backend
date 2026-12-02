@@ -26,12 +26,13 @@ internal data class PlayerWindow(
     val kind: ObsPresentationKind,
     val enterAt: Instant,
     val exitAt: Instant,
+    val grid: ObsPlayerGrid,
 ) {
     val readingAt: Instant get() = enterAt.plusMillis(PLAYER_MOTION_MILLIS)
     val goneAt: Instant get() = exitAt.plusMillis(PLAYER_MOTION_MILLIS)
 
     fun receipt(matchId: UUID, pageSeconds: Int) =
-        ObsPresentationReceipt(generation, matchId, readingAt, exitAt, pageSeconds, kind, ObsPresentationOrigin.AUTO, enterAt)
+        ObsPresentationReceipt(generation, matchId, readingAt, exitAt, pageSeconds, kind, ObsPresentationOrigin.AUTO, enterAt, grid)
 }
 
 /** Rebuilds the same schedule on every poll using canonical point identities and saved times. */
@@ -40,6 +41,7 @@ internal fun automaticPlayers(
     startedAt: Instant,
     now: Instant,
     rosterSeconds: Long,
+    grids: ObsPlayerGridHistory,
     points: List<PointLineupResponse>,
     confirmations: Map<UUID, Instant>,
     journal: List<EventEntity>,
@@ -64,7 +66,8 @@ internal fun automaticPlayers(
         val rosterEnd = startedAt.plusMillis(PLAYER_MOTION_MILLIS).plusSeconds(rosterSeconds)
         val firstConfirmation = points.firstOrNull()?.pointId?.let(confirmations::get)
         val exit = listOfNotNull(rosterEnd, firstPlay, firstConfirmation).min()
-        project(PlayerWindow(autoGeneration(matchId, startedAt, null), ObsPresentationKind.ROSTER, startedAt, exit), true)
+        project(PlayerWindow(autoGeneration(matchId, startedAt, null), ObsPresentationKind.ROSTER, startedAt, exit,
+            grids.at(startedAt).roster), true)
     }
 
     for (point in points) {
@@ -78,7 +81,8 @@ internal fun automaticPlayers(
         val normalExit = pull?.coerceIn(firstAllowedExit, lastAllowedExit) ?: lastAllowedExit
         val closing = byId[point.closingEventId]?.effectiveOccurredAt
         val exit = minOf(normalExit, closing ?: normalExit)
-        val window = PlayerWindow(autoGeneration(matchId, confirmation, point.pointId), ObsPresentationKind.POINT, enter, exit)
+        val window = PlayerWindow(autoGeneration(matchId, confirmation, point.pointId), ObsPresentationKind.POINT, enter, exit,
+            grids.at(confirmation).point)
         val pointOpen = point.status != PointStatus.COMPLETED
         project(window, pointOpen)
         // Carry only a PULL which actually shortened this lineup's reading window.

@@ -14,8 +14,8 @@ class ObsPreviewService(
     private val auto: ObsAutoSourceService,
     private val infographics: ObsInfographicsService,
 ) {
-    fun infographics(matchId: UUID) = infographics.buildSnapshot(matchId)
-    fun autoInfographics() = infographics.buildAuto()
+    fun infographics(matchId: UUID) = infographics.buildSnapshot(matchId, preview = true)
+    fun autoInfographics() = infographics.buildAuto(preview = true)
     fun scoreboard(matchId: UUID) = scoreboard.exactSnapshot(matchId)
     fun eventLog(matchId: UUID) = eventLog.buildSnapshot(matchId)
     fun autoScoreboard() = auto.buildScoreboard()

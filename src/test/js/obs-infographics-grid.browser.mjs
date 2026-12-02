@@ -49,6 +49,33 @@ const browser = await chromium.launch({executablePath:process.env.OBS_CHROMIUM})
 const activeGrid = '.team-grid:not([aria-hidden])';
 const panel = '#infographics';
 const errors = [];
+async function serve(page,url,value) {
+  const parsed = new URL(url);
+  const isPreview = parsed.pathname.startsWith('/obs-preview/');
+  const isAuto = parsed.searchParams.has('mode');
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.route('https://obs.test/**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/api/v1/obs/')) {
+      assert.equal(path,`/api/v1/obs/${isPreview ? 'previews' : 'sources'}/infographics/${isAuto ? 'auto' : id(1)}`);
+      assert.equal(request.headers().authorization,isPreview ? undefined : 'Bearer '+fakeToken);
+      return route.fulfill({json:isAuto ? {snapshot:value} : value});
+    }
+    if (path === '/staff-auth-v1.mjs') return route.fulfill({contentType:'text/javascript',body:previewSession});
+    const extension = path.slice(path.lastIndexOf('.'));
+    if (!mime[extension]) return route.abort();
+    if (!cache.has(path)) {
+      const content = process.env.OBS_JAR
+        ? execFileSync('unzip',['-p',process.env.OBS_JAR,'BOOT-INF/classes/static'+path])
+        : readFileSync(new URL(path.slice(1),assetRoot));
+      cache.set(path,content);
+    }
+    return route.fulfill({contentType:mime[extension],body:cache.get(path)});
+  });
+  await page.clock.install({time:epoch});
+  await page.clock.pauseAt(epoch+1000);
+}
 try {
   for (const {url, lineup, reducedMotion, single} of [
     {url:exact,lineup:false}, {url:auto,lineup:true}, {url:auto,lineup:true,single:true},
@@ -57,30 +84,7 @@ try {
     const page = await browser.newPage({viewport:{width:1920,height:1080},reducedMotion});
     const value = fixture(lineup);
     if (single) value.teams[0].places.length = 7;
-    page.on('pageerror',error=>errors.push(error.message));
-    await page.clock.install({time:epoch});
-    await page.clock.pauseAt(epoch+1000);
-    await page.route('https://obs.test/**', async route => {
-      const request = route.request();
-      const path = new URL(request.url()).pathname;
-      if (path.startsWith('/api/v1/obs/')) {
-        const isPreview = url === preview || url === previewAuto;
-        const isAuto = url === auto || url === previewAuto;
-        assert.equal(path,`/api/v1/obs/${isPreview ? 'previews' : 'sources'}/infographics/${isAuto ? 'auto' : id(1)}`);
-        assert.equal(request.headers().authorization,isPreview ? undefined : 'Bearer '+fakeToken);
-        return route.fulfill({json:isAuto ? {snapshot:value} : value});
-      }
-      if (path === '/staff-auth-v1.mjs') return route.fulfill({contentType:'text/javascript',body:previewSession});
-      const extension = path.slice(path.lastIndexOf('.'));
-      if (!mime[extension]) return route.abort();
-      if (!cache.has(path)) {
-        const content = process.env.OBS_JAR
-          ? execFileSync('unzip',['-p',process.env.OBS_JAR,'BOOT-INF/classes/static'+path])
-          : readFileSync(new URL(path.slice(1),assetRoot));
-        cache.set(path,content);
-      }
-      return route.fulfill({contentType:mime[extension],body:cache.get(path)});
-    });
+    await serve(page,url,value);
     const counts = () => page.locator(activeGrid).evaluateAll(grids=>grids.map(grid=>grid.children.length));
     const mode = phase => page.locator(`${panel}[data-roster-motion=${phase}]`).waitFor();
     const colors = () => page.locator(panel).evaluate(element=>{
@@ -204,8 +208,39 @@ try {
     assert.equal(await page.locator(panel).isHidden(),true);
     await page.close();
   }
+  for (const lineup of [false,true]) for (const grid of ['1x5','2x5','1x7','2x7']) {
+    const [rows,columns] = grid.split('x').map(Number);
+    const capacity = rows*columns;
+    const value = fixture(lineup);
+    for (let n=13;n<=16;n++) value.teams[0].roster.push({participantId:id(100+n),name:`Игрок ${n}`,number:n,photoUrl:null});
+    const teamSize = lineup && rows===1 ? columns : 16;
+    value.teams[0].places = [...value.teams[0].roster.slice(0,teamSize-1),
+      {participantId:id(300),name:'Игрок неизвестен',number:null,photoUrl:null,temporary:true}];
+    Object.assign(value.playerPresentation,{grid,expiresAt:iso(350+(lineup ? 5000 : 2000*Math.ceil(16/capacity)))});
+    value.previewGrids = {roster:grid,point:grid};
+    for (const url of [lineup ? auto : exact, (lineup ? previewAuto : preview)+`&view=${lineup ? 'lineup' : 'roster'}`]) {
+      const page = await browser.newPage({viewport:{width:1920,height:1080}});
+      page.setDefaultTimeout(5000);
+      await serve(page,url,value);
+      try {
+        await page.goto(url);
+        const layout = page.locator(`${panel}[data-player-grid="${grid}"]`);
+        await layout.waitFor();
+        const players = page.locator(activeGrid).first().locator('.person');
+        assert.equal(await players.count(),Math.min(teamSize,capacity));
+        const geometry = await players.evaluateAll(cards => cards.map(({offsetTop,offsetWidth})=>[offsetTop,offsetWidth]));
+        assert.deepEqual(Object.values(Object.groupBy(geometry,([top])=>top)).map(row=>row.length),
+          rows===1 ? [columns] : [columns,columns]);
+        assert.equal(await page.locator(activeGrid).last().locator('.person').count(),lineup ? 1 : 2);
+        if (lineup && rows===1) {
+          assert.equal(await players.last().locator('.name').textContent(),'Игрок неизвестен');
+          assert.equal(await players.last().locator('.photo').textContent(),'?');
+        }
+      } finally {await page.close();}
+    }
+  }
   assert.deepEqual(errors,[]);
 } finally {
   await browser.close();
 }
-console.log('EXACT, AUTO, staff EXACT and staff AUTO: palette roles, UUID reversal, fixed grid, deadlines and in-place motion verified.');
+console.log('All four roster and lineup grids, protected EXACT/AUTO and staff views, legacy sizes, TEMP, palette and motion verified.');

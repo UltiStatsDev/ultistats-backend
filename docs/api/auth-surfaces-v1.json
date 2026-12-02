@@ -911,6 +911,24 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/obs/infographics/grids/{matchId}",
+      "policy": "OBS_ADMIN",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/obs/ObsPlayerGridSettings.kt",
+      "line": 80,
+      "secureOnly": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/obs/infographics/grids/{matchId}",
+      "policy": "OBS_ADMIN",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/obs/ObsPlayerGridSettings.kt",
+      "line": 83,
+      "secureOnly": true
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/obs/palette",
       "policy": "OBS_ADMIN",
       "owner": "enforcement",

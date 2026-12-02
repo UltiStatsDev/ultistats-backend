@@ -84,6 +84,8 @@ data class ObsPresentationReceipt(
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     @field:Schema(description = "Server epoch for panel entry. startedAt begins reading")
     val enterStartedAt: Instant? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val grid: ObsPlayerGrid? = null,
 )
 
 data class ObsRosterExit(
@@ -124,9 +126,10 @@ class ObsInfographicsPresentationService(
         val generation: UUID, val matchId: UUID, val kind: ObsPresentationKind, val origin: ObsPresentationOrigin,
         val startedAt: Instant, val expiresAt: Instant?, val pageSeconds: Int?, val phaseToken: String? = null,
         val enterStartedAt: Instant? = null,
+        val grid: ObsPlayerGrid? = null,
     ) {
         fun receipt() = expiresAt?.let {
-            ObsPresentationReceipt(generation, matchId, startedAt, it, checkNotNull(pageSeconds), kind, origin, enterStartedAt)
+            ObsPresentationReceipt(generation, matchId, startedAt, it, checkNotNull(pageSeconds), kind, origin, enterStartedAt, grid)
         }
     }
 
@@ -139,6 +142,8 @@ class ObsInfographicsPresentationService(
         val statsMotion: Boolean = false,
         @get:JsonInclude(JsonInclude.Include.NON_DEFAULT)
         val leaderMotion: Boolean = false,
+        @get:JsonInclude(JsonInclude.Include.NON_NULL)
+        val grid: ObsPlayerGrid? = null,
     )
 
     private data class Command(
@@ -442,11 +447,16 @@ class ObsInfographicsPresentationService(
         val stats = request.kind == ObsPresentationKind.STATS
         val leader = request.kind == ObsPresentationKind.LEADERS
         val teams = if (leader) ratings.teams else emptyList()
+        val grid = when (request.kind) {
+            ObsPresentationKind.ROSTER -> base.grids.roster
+            ObsPresentationKind.POINT -> base.grids.point
+            else -> null
+        }
         val entry = panelEntry(ratings.matchId, request.kind, ObsPresentationOrigin.MANUAL, now, seconds, slotCount,
-            priorExit, leaderPages(teams).size)
+            priorExit, leaderPages(teams).size).copy(grid = grid)
         val rosterPhase = currentPhase(base, selectionRevision)?.takeIf { roster && it.kind == ObsPresentationKind.ROSTER }
-        val teamsJson = mapper.writeValueAsString(if (roster || stats || leader || priorExit != null)
-            PresentationContent(roster, priorExit, teams, rosterPhase?.phaseToken, statsMotion = stats, leaderMotion = leader) else teams)
+        val teamsJson = mapper.writeValueAsString(if (grid != null || stats || leader || priorExit != null)
+            PresentationContent(roster, priorExit, teams, rosterPhase?.phaseToken, statsMotion = stats, leaderMotion = leader, grid = grid) else teams)
         if (!append(entry, request.operationId, binding, previous, revision, currentSettings.revision, teamsJson)) {
             // Global operation IDs can race across bindings even though each binding is serialized.
             return retry(request, binding) ?: conflict("OBS_PRESENTATION_GENERATION_STALE")
@@ -619,7 +629,8 @@ class ObsInfographicsPresentationService(
                 ObsPresentationKind.valueOf(rs.getString("kind")), ObsPresentationOrigin.valueOf(rs.getString("origin")),
                 start, rs.getTimestamp("expires_at")?.toInstant(),
                 rs.getObject("page_seconds", Int::class.javaObjectType), rs.getString("phase_token"),
-                start.minusMillis(PLAYER_MOTION_MILLIS).takeIf { content?.let { it.rosterMotion || it.statsMotion || it.leaderMotion } == true })
+                start.minusMillis(PLAYER_MOTION_MILLIS).takeIf { content?.let { it.rosterMotion || it.statsMotion || it.leaderMotion } == true },
+                content?.grid)
             Command(entry, rs.getString("binding"), rs.getLong("ordinal"), rs.getObject("prior_generation", UUID::class.java),
                 rs.getString("input_revision"), rs.getLong("settings_revision"), rs.getBoolean("hidden"), teamsJson, content)
         }, value,

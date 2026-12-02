@@ -13,6 +13,7 @@ import org.springframework.test.web.servlet.result.MockMvcResultMatchers.*
 import org.springframework.transaction.annotation.Transactional
 import java.sql.Timestamp
 import java.time.Instant
+import java.util.UUID
 import kotlin.test.assertEquals
 
 @SpringBootTest
@@ -26,6 +27,25 @@ class ObsInfographicsSettingsTest {
     @Autowired lateinit var jdbc: org.springframework.jdbc.core.JdbcTemplate
     private val path = "/api/v1/obs/infographics/settings"
     private fun write(body: String) = mvc.perform(put(path).contentType(MediaType.APPLICATION_JSON).content(body))
+
+    @Test fun `match grid API saves one selector without changing its sibling or another match`() {
+        val first = UUID.randomUUID()
+        val second = UUID.randomUUID()
+        for (id in listOf(first, second)) jdbc.update("INSERT INTO matches(id, players_per_team) VALUES (?, 7)", id)
+        fun endpoint(id: UUID) = "/api/v1/obs/infographics/grids/$id"
+        fun save(body: String) = mvc.perform(put(endpoint(first)).contentType(MediaType.APPLICATION_JSON).content(body))
+        mvc.perform(get(endpoint(first))).andExpect(status().isOk).andExpect(jsonPath("$.point").value("2x5"))
+        save("""{"point":"1x7"}""").andExpect(status().isOk).andExpect(jsonPath("$.roster").value("2x5"))
+        save("""{"roster":"2x7"}""").andExpect(status().isOk).andExpect(jsonPath("$.point").value("1x7"))
+        listOf("{}", """{"point":null}""", """{"roster":"3x5"}""", """{"point":"1x5","other":1}""").forEach {
+            save(it).andExpect(status().isBadRequest)
+        }
+        mvc.perform(get(endpoint(first))).andExpect(status().isOk)
+            .andExpect(jsonPath("$.point").value("1x7")).andExpect(jsonPath("$.roster").value("2x7"))
+        mvc.perform(get(endpoint(second))).andExpect(status().isOk)
+            .andExpect(jsonPath("$.point").value("2x5")).andExpect(jsonPath("$.roster").value("2x5"))
+        mvc.perform(get(endpoint(UUID.randomUUID()))).andExpect(status().isNotFound)
+    }
 
     @Test fun `three independent settings persist and old config cannot erase them`() {
         write("""{"rosterPageSeconds":2,"pointPageSeconds":15,"leaderPageSeconds":7}""")

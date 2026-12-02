@@ -1,9 +1,10 @@
 import {parseSource,watchProtectedSource} from './protected-source-client.mjs';
-import {validateInfographics,infographicsPage,infographicMotion,pointPullExitCatchUpMs,RosterClock} from './infographics-model.mjs';
+import {validateInfographics,infographicsPage,infographicMotion,playerPreviewPage,pointPullExitCatchUpMs,RosterClock} from './infographics-model.mjs';
 import {renderPostmatch} from './infographics-postmatch.mjs';
 const root = document.getElementById('infographics'), status = document.getElementById('status');
 const clock=new RosterClock();
 let statsOnly=false, snapshot=null, disposed=false, viewKey='', stop=()=>{};
+let gridView, previewEpoch, previewKey;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const offstage = 'translateY(calc(100% + 5vh + 30px))';
 const easing = 'cubic-bezier(0.22, 0.75, 0.25, 1)';
@@ -167,6 +168,7 @@ function applyPalette(palette) {
 function reset() {
   clearTimeout(boundary);
   snapshot=null;seenAutoPlayers.clear();latePlayerEntry=latePointExit=emptyObservedAt=undefined;
+  previewEpoch=previewKey=undefined;
   clear();applyPalette(null);keepPhotos(null);
 }
 function playerCard(player) {
@@ -367,7 +369,7 @@ function renderLeaders(page, swipe, now) {
 function render() {
   clearTimeout(boundary);
   const now = clock.current();
-  let motion = !statsOnly && infographicMotion(snapshot,now);
+  let motion = !statsOnly && !gridView && infographicMotion(snapshot,now);
   if (latePlayerEntry) {
     const {kind, generation, startsAt, endsAt} = latePlayerEntry;
     if (!reducedMotion.matches && motion?.kind === kind && motion.phase === 'reading' &&
@@ -389,7 +391,7 @@ function render() {
     } else clear();
     return;
   }
-  const page=statsOnly
+  const page=gridView ? playerPreviewPage(snapshot,gridView.toUpperCase(),now,previewEpoch) : statsOnly
     ? snapshot?.postmatch && {...snapshot,phase:{kind:'POSTMATCH'}}
     : infographicsPage(snapshot,now);
   if (disposed || !page) {clear();return;}
@@ -411,7 +413,7 @@ function renderPage(page,swipe,now) {
       page.teams.map(team=>team.name),page.postmatch])
     : page.generation
       ? JSON.stringify([page.matchId,page.generation,page.category,page.page,page.teams,swipe?.startsAt])
-      : JSON.stringify([page.matchId,page.playerGeneration ?? page.presentationRevision,page.phase.kind,page.page,page.teams,swipe]);
+      : JSON.stringify([page.matchId,page.playerGeneration ?? page.presentationRevision,page.phase.kind,page.grid,page.page,page.teams,swipe]);
   if (key===viewKey) return;
   viewKey=key;
   const visiblePlayers = page.generation ? page.teams.map(team => team.leader)
@@ -437,7 +439,8 @@ function renderPage(page,swipe,now) {
 
 function renderPlayerPage(page, swipe, now) {
   const {kind} = page.phase;
-  const identity = JSON.stringify([page.matchId,kind,page.playerGeneration,page.teams.map(team=>team.teamId)]);
+  root.dataset.playerGrid = page.grid;
+  const identity = JSON.stringify([page.matchId,kind,page.grid,page.playerGeneration,page.teams.map(team=>team.teamId)]);
   if (playerView?.identity !== identity) {
     const pair = node('div','','team-pair player-pair');
     const sides = page.teams.map(({teamId}) => {
@@ -504,7 +507,7 @@ function observeAutoPlayers(value, continuous) {
   const command = value?.playerPresentation;
   if (command?.origin !== 'AUTO' || seenAutoPlayers.has(command.generation)) return;
   seenAutoPlayers.add(command.generation);
-  if (statsOnly || reducedMotion.matches) return;
+  if (statsOnly || gridView || reducedMotion.matches) return;
   const enterAt = Date.parse(command.enterStartedAt);
   const observedAt = snapshot ? Date.parse(snapshot.serverNow) : emptyObservedAt;
   // AUTO can find a newly started match after a successful empty poll or while another match was selected.
@@ -520,7 +523,7 @@ function observeAutoPlayers(value, continuous) {
 
 function observePointPullExit(value, continuous) {
   const receipt = value?.recentPointPullExit, prior = snapshot?.playerPresentation;
-  if (!continuous || !receipt || statsOnly || reducedMotion.matches || root.hidden ||
+  if (!continuous || !receipt || statsOnly || gridView || reducedMotion.matches || root.hidden ||
       root.dataset.rosterMotion !== 'reading' || prior?.origin !== 'AUTO' || prior.kind !== 'POINT' ||
       receipt.generation !== prior.generation || receipt.generation !== viewGeneration) return;
   const now = clock.current(), start = Date.parse(receipt.startsAt), end = Date.parse(receipt.endsAt);
@@ -541,6 +544,10 @@ function accept(value) {
   observeAutoPlayers(value,continuous);
   observePointPullExit(value,continuous);
   snapshot=value;
+  if (gridView) {
+    const key = `${value?.matchId}:${value?.previewGrids?.[gridView === 'lineup' ? 'point' : 'roster']}`;
+    if (key !== previewKey) {previewKey=key;previewEpoch=clock.current();}
+  }
   // A palette update can also arrive during entry, swipe or exit of the mounted panel.
   applyPalette(value?.palette);
   render();
@@ -558,6 +565,7 @@ async function start() {
       ? await (await import('./staff-preview.mjs')).openPreview(url,'infographics',()=>disposed) : null;
     if (disposed) {preview?.transport.dispose();return;}
     statsOnly=preview?.source.statsOnly === true;
+    gridView=preview?.source.gridView;
     stop=watchProtectedSource(preview?.source??parseSource(url,'infographics'),accept,(message,serverNow)=>{
       if (disposed) return;
       status.textContent=message || (statsOnly && !snapshot?.postmatch ? 'Итоги появятся после завершения матча' : '');
@@ -568,7 +576,7 @@ async function start() {
       }
     },{
       transport:preview?.transport, validate:validateInfographics,
-      pollMs:()=>!statsOnly && infographicMotion(snapshot,clock.current()) ? 175 : 1000,
+      pollMs:()=>!statsOnly && !gridView && infographicMotion(snapshot,clock.current()) ? 175 : 1000,
       retryMessage:'Инфографика: переподключение…',
     });
   } catch {if (!disposed) {clear();status.textContent='Источник недоступен';}}

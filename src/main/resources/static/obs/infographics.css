@@ -168,10 +168,16 @@ h3{font-size:.85em;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:n
 
 #infographics:is([data-graphic-kind=roster],[data-graphic-kind=lineup]) {
   --player-divider:color-mix(in srgb,var(--infographic-text) 27%,var(--infographic-background));
+  --player-columns:5;--player-rows:2;--player-cell:10.3125cqw;--player-photo:7.083333cqw;
+  --player-clip:calc(var(--player-rows) * var(--player-cell) + (var(--player-rows) - 1) * .625cqw);
   background:var(--infographic-background,#141e30);
   color:var(--infographic-text,#f1f4fb);
-  left:6.25%;right:6.25%;bottom:5%;height:29.0625cqw;min-height:0;
+  left:6.25%;right:6.25%;bottom:5%;height:calc(7.8125cqw + var(--player-clip));min-height:0;
   font-size:1.5625cqw;
+}
+#infographics:is([data-graphic-kind=roster],[data-graphic-kind=lineup])[data-player-grid^="1x"] {--player-rows:1;left:5%;right:5%}
+#infographics:is([data-graphic-kind=roster],[data-graphic-kind=lineup])[data-player-grid$="x7"] {
+  --player-columns:7;--player-cell:8.8cqw;--player-photo:5.52cqw;left:5%;right:5%;
 }
 #infographics:is([data-graphic-kind=roster],[data-graphic-kind=lineup]) h2 {
   height:3.75cqw;padding:.833333cqw 1.666667cqw;font-size:1.770833cqw;
@@ -188,18 +194,21 @@ h3{font-size:.85em;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:n
 .player-pair .team-strip p {
   color:var(--infographic-caption,#a7b5ca);font-size:1.09375cqw;font-variant-numeric:tabular-nums;
 }
-.team-grid-clip {position:relative;overflow:hidden;height:21.25cqw}
+.team-grid-clip {position:relative;overflow:hidden;height:var(--player-clip)}
 .player-pair .team-grid {
-  position:absolute;inset:0;align-content:start;grid-auto-rows:10.3125cqw;
+  position:absolute;inset:0;align-content:start;grid-template-columns:repeat(var(--player-columns),minmax(0,1fr));grid-auto-rows:var(--player-cell);
   gap:.625cqw;animation:none;
 }
 .player-pair .photo {
   --player-photo-background:color-mix(in srgb,var(--infographic-team-accent) 17%,var(--infographic-background));
   background:var(--player-photo-background,#243149);
   color:var(--infographic-text,#d4b8ff);
-  height:7.083333cqw;max-height:none;aspect-ratio:auto;border-radius:.46875cqw;font-size:2.708333cqw;
+  height:var(--player-photo);max-height:none;aspect-ratio:auto;border-radius:.46875cqw;font-size:2.708333cqw;
 }
 .player-pair .number {
   background:var(--infographic-background,#141e30);color:var(--infographic-text,#f1f4fb);
 }
-.player-pair .name {font-size:1.145833cqw;line-height:1.15;margin:.416667cqw 0 0}
+.player-pair .name {
+  font-size:1.145833cqw;line-height:1.15;margin:.416667cqw 0 0;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere;
+}
