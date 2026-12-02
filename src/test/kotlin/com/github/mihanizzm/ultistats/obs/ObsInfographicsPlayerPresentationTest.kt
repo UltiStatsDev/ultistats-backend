@@ -6,6 +6,7 @@ import com.github.mihanizzm.ultistats.auth.security.AuthProblem
 import com.github.mihanizzm.ultistats.dto.request.ConfirmPointLineupPlayer
 import com.github.mihanizzm.ultistats.dto.request.ConfirmPointLineupRequest
 import com.github.mihanizzm.ultistats.dto.request.ConfirmPointLineupTeam
+import com.github.mihanizzm.ultistats.dto.request.ConfirmPointLineupTemporary
 import com.github.mihanizzm.ultistats.dto.request.OnePlayerEventRequest
 import com.github.mihanizzm.ultistats.dto.request.PutPointResultRequest
 import com.github.mihanizzm.ultistats.model.Match
@@ -41,6 +42,7 @@ class ObsInfographicsPlayerPresentationTest : MatchAbstractTest() {
     @Autowired private lateinit var preview: ObsPreviewService
     @Autowired private lateinit var lineups: PointLineupService
     @Autowired private lateinit var settings: ObsInfographicsSettingsService
+    @Autowired private lateinit var grids: ObsPlayerGridSettings
     @Autowired private lateinit var jdbc: JdbcTemplate
     @Autowired private lateinit var json: ObjectMapper
 
@@ -76,12 +78,15 @@ class ObsInfographicsPlayerPresentationTest : MatchAbstractTest() {
     private fun ObsPresentationControl.hide() =
         ObsPhaseHideRequest(binding, matchId, expectedGeneration, assertNotNull(activePhase).phaseToken, UUID.randomUUID())
 
-    private fun confirm() {
+    private fun confirm(extra: Boolean = false) {
         val timeline = lineups.read(matchId)!!
         val next = timeline.points.single { it.status == PointStatus.NEXT }
         val teams = listOf(TEAM_1.id to PLAYERS_1, TEAM_2.id to PLAYERS_2)
         assertNotNull(lineups.confirm(matchId, next.pointId, ConfirmPointLineupRequest(timeline.logRevision,
-            teams.map { (id, players) -> ConfirmPointLineupTeam(id, players.map { ConfirmPointLineupPlayer(it.id) }) })))
+            teams.map { (id, players) ->
+                val temporary = if (extra) listOf(ConfirmPointLineupTemporary(UUID.randomUUID(), 6)) else emptyList()
+                ConfirmPointLineupTeam(id, players.map { ConfirmPointLineupPlayer(it.id) } + temporary)
+            })))
     }
 
     @Test fun `empty AUTO infographic response exposes the current server observation time`() {
@@ -162,6 +167,44 @@ class ObsInfographicsPlayerPresentationTest : MatchAbstractTest() {
             Timestamp.from(legacy.expiresAt), legacy.generation)
         assertEquals(legacy, commands.show(request))
         assertEquals(legacy, preview.infographics(matchId).playerPresentation)
+    }
+
+    @Test fun `saved grids are independent and an automatic generation keeps the grid at its own epoch`() {
+        val start = Instant.parse(START_DATE)
+        jdbc.update("INSERT INTO match_participants(match_id, participant_id, team_id, kind, first_name, last_name) " +
+            "VALUES (?, ?, ?, 'PLAYER', 'Synthetic', 'Player')", matchId, UUID.randomUUID(), TEAM_1.id)
+        time.now = start.minusMillis(1)
+        grids.save(matchId, json.readTree("""{"roster":"1x5","point":"1x7"}"""))
+        time.now = start.plusMillis(400)
+        val roster = assertNotNull(preview.infographics(matchId).playerPresentation)
+        assertEquals(ObsPlayerGrid.ONE_BY_FIVE, roster.grid)
+        assertEquals(roster.startedAt.plusSeconds(2L * roster.pageSeconds), roster.expiresAt)
+        assertEquals(roster, preview.autoInfographics().snapshot?.playerPresentation)
+
+        time.now = time.now.plusMillis(1)
+        val saved = grids.save(matchId, json.readTree("""{"roster":"2x7"}"""))
+        assertEquals(ObsPlayerGrid.ONE_BY_SEVEN, saved.point)
+        assertEquals(saved, preview.infographics(matchId).previewGrids)
+        assertEquals(roster, preview.infographics(matchId).playerPresentation)
+
+        time.now = start.plusMillis(700)
+        confirm(extra = true)
+        val point = assertNotNull(preview.infographics(matchId).playerPresentation)
+        assertEquals(ObsPlayerGrid.ONE_BY_SEVEN, point.grid)
+        time.now = time.now.plusMillis(1)
+        grids.save(matchId, json.readTree("""{"point":"1x5"}"""))
+        assertEquals(point, preview.autoInfographics().snapshot?.playerPresentation)
+        assertEquals(ObsPlayerGrid.ONE_BY_FIVE, preview.infographics(matchId).previewGrids?.point)
+
+        val manual = commands.show(exact().show(ObsPresentationKind.POINT))
+        assertEquals(ObsPlayerGrid.ONE_BY_FIVE, manual.grid)
+        assertEquals(manual.startedAt.plusSeconds(2L * manual.pageSeconds), manual.expiresAt)
+        time.now = time.now.plusMillis(1)
+        grids.save(matchId, json.readTree("""{"point":"2x7"}"""))
+        assertEquals(manual, preview.infographics(matchId).playerPresentation)
+        val next = commands.show(exact().show(ObsPresentationKind.POINT))
+        assertEquals(ObsPlayerGrid.TWO_BY_SEVEN, next.grid)
+        assertEquals(next.startedAt.plusSeconds(next.pageSeconds.toLong()), next.expiresAt)
     }
 
     @ParameterizedTest
@@ -400,7 +443,7 @@ class ObsInfographicsPlayerPresentationTest : MatchAbstractTest() {
         val legacy = commands.show(exact().show(ObsPresentationKind.ROSTER))
         jdbc.update("UPDATE obs_infographics_presentations SET teams_json = '[]' WHERE generation = ?", legacy.generation)
         time.now = legacy.startedAt
-        assertEquals(legacy.copy(enterStartedAt = null), preview.infographics(matchId).playerPresentation)
+        assertEquals(legacy.copy(enterStartedAt = null, grid = null), preview.infographics(matchId).playerPresentation)
         time.now = legacy.expiresAt
         val expired = preview.infographics(matchId)
         assertNull(expired.playerPresentation)

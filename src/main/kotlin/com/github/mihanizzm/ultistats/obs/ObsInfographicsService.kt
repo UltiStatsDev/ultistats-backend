@@ -68,6 +68,8 @@ data class ObsInfographicsSnapshot(
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     @field:Schema(description = "Recently ended automatic lineup whose reading deadline was shortened by PULL")
     val recentPointPullExit: ObsRosterExit? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val previewGrids: ObsPlayerGrids? = null,
 )
 @JsonInclude(JsonInclude.Include.ALWAYS)
 data class ObsAutoInfographicsSnapshot(
@@ -98,18 +100,18 @@ class ObsInfographicsService(
     fun auto(authorization: List<String>): ObsAutoInfographicsSnapshot {
         val observedAt = clock.instant()
         keys.authorizeSource(null, ObsSourceKeyScope.AUTO_INFOGRAPHICS, authorization)
-        return buildAuto(observedAt)
+        return buildAuto(observedAt, false)
     }
 
-    internal fun buildAuto() = buildAuto(clock.instant())
+    internal fun buildAuto(preview: Boolean = false) = buildAuto(clock.instant(), preview)
 
-    private fun buildAuto(observedAt: Instant): ObsAutoInfographicsSnapshot {
+    private fun buildAuto(observedAt: Instant, preview: Boolean): ObsAutoInfographicsSnapshot {
         val matchId = auto.selectMatch() ?: return ObsAutoInfographicsSnapshot(null, observedAt)
-        return ObsAutoInfographicsSnapshot(buildSnapshot(matchId, isAuto = true))
+        return ObsAutoInfographicsSnapshot(buildSnapshot(matchId, isAuto = true, preview = preview))
     }
 
     // Staff calls also arrive inside the preview service's original repeatable-read transaction.
-    internal fun buildSnapshot(matchId: UUID, isAuto: Boolean = false): ObsInfographicsSnapshot {
+    internal fun buildSnapshot(matchId: UUID, isAuto: Boolean = false, preview: Boolean = false): ObsInfographicsSnapshot {
         val now = clock.instant()
         val base = baseService.read(matchId, now)
         val teamIds = base.teams.map { it.teamId }
@@ -125,7 +127,7 @@ class ObsInfographicsService(
         return ObsInfographicsSnapshot(matchId, now, revision, base.match.status, base.phase, base.teams, base.settings,
             presentation?.leaders, postmatch, presentation?.stats, presentation?.players ?: automatic,
             presentation?.suppressedPhase, exit, palette = sharedPalette.get().forTeams(teamIds),
-            recentPointPullExit = presentation?.recentPointPullExit)
+            recentPointPullExit = presentation?.recentPointPullExit, previewGrids = base.grids.takeIf { preview })
     }
 }
 
@@ -135,6 +137,7 @@ internal data class ObsInfographicsBase(
     val teams: List<ObsInfographicsTeam>,
     val settings: ObsInfographicsSettings,
     val automatic: ObsAutomaticPlayers,
+    val grids: ObsPlayerGrids,
     val canShowManualPoint: Boolean,
     val leaderPause: ObsScoreboardPause?,
     val latestLeaderPauseId: UUID?,
@@ -151,21 +154,17 @@ internal data class ObsInfographicsBase(
     }
 
     fun playerPages(kind: ObsPresentationKind): Long = when (kind) {
-        ObsPresentationKind.ROSTER -> teams.maxOfOrNull { playerPageCount(it.roster) } ?: 0
-        ObsPresentationKind.POINT -> if (canShowManualPoint)
-            teams.maxOfOrNull { playerPageCount(it.places) } ?: 0 else 0
+        ObsPresentationKind.ROSTER -> teams.maxOfOrNull { grids.roster.pages(it.roster.size) } ?: 0
+        ObsPresentationKind.POINT -> if (canShowManualPoint) teams.maxOfOrNull { grids.point.pages(it.places.size) } ?: 0 else 0
         else -> error("Expected a player presentation kind")
     }
 }
-
-private const val PLAYERS_PER_PAGE = 10
-private fun playerPageCount(players: List<ObsInfographicsPlayer>) =
-    (players.size + PLAYERS_PER_PAGE - 1L) / PLAYERS_PER_PAGE
 
 // Admission, on-air and staff status share the canonical roster and confirmed NEXT projection.
 @Service
 class ObsInfographicsBaseService(
     private val settingsService: ObsInfographicsSettingsService,
+    private val gridSettings: ObsPlayerGridSettings,
     private val matches: SpringDataMatchRepository,
     private val jdbc: JdbcTemplate,
     private val lineups: PointLineupService,
@@ -205,9 +204,11 @@ class ObsInfographicsBaseService(
         val openingAt = if (point?.number == 1) startedAt else journal
             .firstOrNull { it.id == points.getOrNull(points.lastIndex - 1)?.closingEventId }?.effectiveOccurredAt
         val rosterSeconds = settingsService.at(startedAt).rosterPageSeconds
-        val rosterPages = teams.maxOfOrNull { playerPageCount(it.roster) } ?: 0
+        val grids = gridSettings.history(matchId)
+        val rosterGrid = grids.at(startedAt).roster
+        val rosterPages = teams.maxOfOrNull { rosterGrid.pages(it.roster.size) } ?: 0
         val automatic = if (live) automaticPlayers(matchId, checkNotNull(startedAt), now,
-            rosterSeconds.toLong() * rosterPages, points, confirmations, journal) else ObsAutomaticPlayers()
+            rosterSeconds.toLong() * rosterPages, grids, points, confirmations, journal) else ObsAutomaticPlayers()
         val current = automatic.current
         val lineupStart = selected?.let {
             current?.takeIf { it.kind == ObsPresentationKind.POINT }?.readingAt ?: confirmation ?: openingAt
@@ -232,7 +233,7 @@ class ObsInfographicsBaseService(
             })
         }
         val latestPause = journal.lastOrNull { it.eventType == EventType.TIMEOUT_START || it.eventType == EventType.HALFTIME_START }
-        return ObsInfographicsBase(match, phase, projected, settings, automatic, selected != null && point.status == PointStatus.NEXT,
+        return ObsInfographicsBase(match, phase, projected, settings, automatic, grids.current, selected != null && point.status == PointStatus.NEXT,
             leaderPause(matchId, journal, teams.map { it.teamId }.toSet()), latestPause?.id)
     }
 

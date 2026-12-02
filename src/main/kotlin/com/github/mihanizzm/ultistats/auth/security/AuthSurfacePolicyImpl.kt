@@ -129,6 +129,8 @@ class AuthSurfacePolicyImpl(private val matches: MatchService) : AuthSurfacePoli
         rule("DELETE", "/api/v1/obs/source-keys/{keyId}", AuthPermission.OBS_ADMIN),
         rule("GET", "/api/v1/obs/infographics/settings", AuthPermission.OBS_ADMIN, secureOnly = true),
         rule("PUT", "/api/v1/obs/infographics/settings", AuthPermission.OBS_ADMIN, secureOnly = true),
+        rule("GET", "/api/v1/obs/infographics/grids/{matchId}", AuthPermission.OBS_ADMIN, secureOnly = true),
+        rule("PUT", "/api/v1/obs/infographics/grids/{matchId}", AuthPermission.OBS_ADMIN, secureOnly = true),
         rule("GET", "/api/v1/obs/palette", AuthPermission.OBS_ADMIN, secureOnly = true),
         rule("PUT", "/api/v1/obs/palette", AuthPermission.OBS_ADMIN, secureOnly = true),
         rule("GET", "/api/v1/obs/config", AuthPermission.OBS_ADMIN),

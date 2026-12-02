@@ -173,3 +173,4 @@ dialog::backdrop { background: #020a12a8; }
   background: color-mix(in srgb, var(--palette-second-accent) 22%, var(--palette-background));
   text-align: right;
 }
+#player-grid-settings button[aria-pressed="true"] {background:var(--accent);border-color:var(--accent);color:#142131}

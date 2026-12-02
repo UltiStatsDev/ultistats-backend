@@ -69,6 +69,8 @@
           <select id="links-kind" disabled>
             <option value="stats">Итоговая статистика</option>
             <option value="infographics">Как в эфире</option>
+            <option value="lineup">Составы на розыгрыш</option>
+            <option value="roster">Ростеры команд</option>
             <option value="scoreboard">Табло</option>
             <option value="event-log">Журнал событий</option>
           </select>
@@ -81,6 +83,15 @@
       <small>Предпросмотр виден только оператору.</small>
     </section>
   </div>
+
+  <section class="panel" aria-labelledby="player-grid-heading">
+    <h2 id="player-grid-heading">Сетки плашек матча</h2>
+    <div id="player-grid-settings" class="pairs">
+      <fieldset data-grid-kind="point" disabled><legend>Составы на розыгрыш</legend><div class="inline"></div></fieldset>
+      <fieldset data-grid-kind="roster" disabled><legend>Ростеры команд</legend><div class="inline"></div></fieldset>
+    </div>
+    <p id="player-grid-status" role="status">Выберите матч</p>
+  </section>
 
   <section class="panel timings">
     <h2>Время показа</h2>

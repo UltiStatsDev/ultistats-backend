@@ -247,6 +247,28 @@ test('manual confirmed point can air before its scheduled automatic phase', () =
   assert.throws(()=>at(6));
 });
 
+test('captured grid defines the page capacity of match rosters and selected lineups', () => {
+  const t = Date.parse(started);
+  for (const [grid,capacity] of [['1x5',5],['2x5',10],['1x7',7],['2x7',14]]) {
+    for (const kind of ['ROSTER','POINT']) {
+      const value = fixture();
+      value.phase = {...value.phase,pointId:id(50),lineupRevision:1};
+      value.teams.forEach(team => team.places = team.roster);
+      value.playerPresentation = {kind,origin:'MANUAL',generation:id(500),matchId:id(1),grid,
+        startedAt:started,expiresAt:new Date(t+Math.ceil(12/capacity)*2000).toISOString(),pageSeconds:2};
+      const snapshot = validateInfographics(value,id(1));
+      const first = infographicsPage(snapshot,t);
+      assert.equal(first.grid,grid);
+      assert.deepEqual(first.teams.map(team=>team.roster.length),[Math.min(capacity,12),2]);
+      if (capacity < 12) {
+        const second = infographicsPage(snapshot,t+2000);
+        assert.deepEqual(second.swipe.outgoing.map(page=>page?.length ?? 0),[capacity,0]);
+        assert.equal(second.swipe.endsAt,t+2350);
+      }
+    }
+  }
+});
+
 test('phase hide keeps the next scheduled phase playable without a fresh poll', () => {
   const value = fixture();
   value.phase = {kind:'ROSTER',startedAt:started,lineupStartedAt:'2026-01-01T00:00:15Z',pointId:id(50),

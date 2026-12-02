@@ -52,6 +52,7 @@ export function validateInfographics(value, matchId, origin = globalThis.locatio
     return {...team,roster:players(team.roster),places};
   });
   if (value.palette != null && !isValidMatchPalette(value.palette,teams.map(team=>team.teamId))) invalid();
+  if (value.previewGrids != null && ![value.previewGrids.point,value.previewGrids.roster].every(validGrid)) invalid();
   validatePlayerPresentation(value, teams);
   const exit = value.rosterExit;
   const nextEntry = stats?.enterStartedAt ?? value.playerPresentation?.enterStartedAt ??
@@ -77,10 +78,14 @@ const rosterMotionMs = 350;
 export const pointPullExitCatchUpMs = 1000;
 const pageSize = 10;
 const legacyPageSize = 5;
+const defaultGrid = '2x5';
+const validGrid = grid => typeof grid === 'string' && ['1x5','2x5','1x7','2x7'].includes(grid);
+const gridCapacity = grid => Number(grid[0]) * Number(grid[2]);
 const pageCount = (players, size) => Math.ceil(players.length/size);
 const teamPageCount = (teams, size) => Math.max(...teams.map(team=>pageCount(team.roster,size)));
 const receiptDuration = command => Date.parse(command.expiresAt) - Date.parse(command.startedAt);
 function receiptPageSize(command, teams) {
+  if (command.grid != null) return gridCapacity(command.grid);
   // Receipts already recorded with five-card pages retain their original reading duration and slices.
   if (command.origin === 'MANUAL' && receiptDuration(command) !== teamPageCount(teams,pageSize)*command.pageSeconds*1000) {
     return legacyPageSize;
@@ -94,6 +99,7 @@ function validatePlayerPresentation(value, teams) {
   const automatic = command.origin === 'AUTO';
   if ((!lineup && command.kind !== 'ROSTER') || (!automatic && command.origin !== 'MANUAL') ||
       command.matchId !== value.matchId || !uuid.test(command.generation) ||
+      (command.grid != null && !validGrid(command.grid)) ||
       !Number.isInteger(command.pageSeconds) || command.pageSeconds < 2 || command.pageSeconds > 15) invalid();
   const enter = Date.parse(command.enterStartedAt);
   const read = Date.parse(command.startedAt);
@@ -220,7 +226,7 @@ export function infographicsPage(snapshot, serverNow) {
     const kind = players.kind === 'POINT' ? 'LINEUP' : 'ROSTER';
     const teams = playerTeams(snapshot,kind);
     const page = playerPage(snapshot,kind,teams,serverNow,Date.parse(players.startedAt),players.pageSeconds,
-      Date.parse(players.expiresAt), receiptPageSize(players,teams));
+      Date.parse(players.expiresAt), receiptPageSize(players,teams), false, players.grid ?? defaultGrid);
     return {...page,playerGeneration:players.generation};
   }
   return rosterPage(snapshot, serverNow);
@@ -263,7 +269,15 @@ function playerTeams(snapshot, kind) {
   return kind === 'LINEUP' ? snapshot.teams.map(team=>({...team,roster:team.places})) : snapshot.teams;
 }
 
-function playerPage(snapshot, kind, teams, now, startsAt, seconds, expiresAt, size, loop = false) {
+export function playerPreviewPage(snapshot, kind, now, startsAt) {
+  if (!snapshot) return null;
+  const field = kind === 'LINEUP' ? 'point' : 'roster';
+  const grid = snapshot.previewGrids?.[field] ?? defaultGrid;
+  return playerPage(snapshot,kind,playerTeams(snapshot,kind),now,startsAt,
+    snapshot.settings[`${field}PageSeconds`],Infinity,gridCapacity(grid),true,grid);
+}
+
+function playerPage(snapshot, kind, teams, now, startsAt, seconds, expiresAt, size, loop = false, grid = defaultGrid) {
   const pages = Math.max(1,teamPageCount(teams,size));
   const interval = seconds*1000;
   const slot = Math.floor(Math.max(0,now-startsAt)/interval);
@@ -283,7 +297,7 @@ function playerPage(snapshot, kind, teams, now, startsAt, seconds, expiresAt, si
     return {...team,total:team.roster.length,first,roster:team.roster.slice(first,first+size)};
   });
   const swipe = swiping ? {startsAt:pageStart,endsAt:swipeEnd,outgoing} : null;
-  return {...snapshot,phase:{...snapshot.phase,kind},page,nextPageChangeAt,swipe,teams:current};
+  return {...snapshot,phase:{...snapshot.phase,kind},grid,page,nextPageChangeAt,swipe,teams:current};
 }
 
 export class RosterClock {

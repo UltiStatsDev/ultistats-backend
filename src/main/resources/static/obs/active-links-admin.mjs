@@ -29,7 +29,8 @@ export function mountActiveLinks(session, {document = globalThis.document, clipb
   function preview(refresh = false) {
     if (!controller.state.current) return;
     const kind = $('links-kind').value;
-    const path = kind === 'stats' ? controller.preview('infographics') + '&view=stats' : controller.preview(kind);
+    const path = ['stats','lineup','roster'].includes(kind)
+      ? controller.preview('infographics') + '&view=' + kind : controller.preview(kind);
     if (refresh || path !== framePath) {$('links-preview').src = path;framePath = path;}
     $('links-kind').disabled = $('preview-refresh').disabled = false;
   }
