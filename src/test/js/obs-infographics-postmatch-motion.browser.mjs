@@ -311,8 +311,8 @@ try {
     await page.emulateMedia({reducedMotion:'no-preference'});
     unavailable = true;
     await page.clock.runFor(180);
-    await page.getByText('Инфографика: переподключение…').waitFor();
-    assert.equal(await panel.count(), 0);
+    await panel.waitFor({state:'detached'});
+    assert.equal(await page.locator('#status').textContent(),mode === 'staff' ? 'Инфографика: переподключение…' : '');
     unavailable = false;
     serverOffset = 11500;
     await page.clock.runFor(1000);

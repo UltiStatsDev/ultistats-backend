@@ -184,10 +184,12 @@ try {
       await phase(page,'reading');
       assert.deepEqual(await history(),[]);
     });
-    await run(beforeStart, async ({page,poll,history}) => {
-      await poll('offline',1000);
-      await page.getByText('Инфографика: переподключение…').waitFor();
-      await poll(rosterAt(2000,100),1000);
+    await run(activeLineup, async ({page,panel,poll,history}) => {
+      await phase(page,'reading');
+      await poll('offline',175);
+      await panel.waitFor({state:'hidden'});
+      assert.equal(await page.locator('#status').textContent(),'');
+      await poll(snapshot(6775,{confirm:100,leave:10450}),1000);
       await phase(page,'reading');
       assert.deepEqual(await history(),[]);
     });

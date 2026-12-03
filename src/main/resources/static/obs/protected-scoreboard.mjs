@@ -190,7 +190,9 @@ try {
   if (editor) editorCurrent = preview.transport.isCurrent;
   stop = watchProtectedSource(preview?.source ?? parseSource(url), accept, (message) => {
     if (message === retryMessage) recovering = true;
-    if (!disposed) {status.textContent = message; if (editor && editorCurrent()) parent.postMessage({type:'scoreboard-status',message:message || 'Синхронизировано'},location.origin);}
+    if (disposed) return;
+    status.textContent = !preview && message === retryMessage ? '' : message;
+    if (editor && editorCurrent()) parent.postMessage({type:'scoreboard-status',message:message || 'Синхронизировано'},location.origin);
   }, { transport: preview?.transport, retryMessage });
 }
 } catch {

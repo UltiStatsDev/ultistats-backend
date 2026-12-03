@@ -142,13 +142,16 @@ try {
   if (disposed) preview?.transport.dispose();
   else {
   if (editor) editorCurrent = preview.transport.isCurrent;
+  const retryMessage = 'Журнал: переподключение…';
   stop = watchProtectedSource(
     preview?.source ?? parseSource(url, "event-log"),
     accept,
     (message) => {
-      if (!disposed) {status.textContent = message; if (editor && editorCurrent()) parent.postMessage({type:'obs-status',message:message || 'Синхронизировано',matchId:match?.matchId},location.origin);}
+      if (disposed) return;
+      status.textContent = !preview && message === retryMessage ? '' : message;
+      if (editor && editorCurrent()) parent.postMessage({type:'obs-status',message:message || 'Синхронизировано',matchId:match?.matchId},location.origin);
     },
-    { transport: preview?.transport, validate: validateEventLog, retryMessage: "Журнал: переподключение…" },
+    { transport: preview?.transport, validate: validateEventLog, retryMessage },
   );
 }
 } catch {

@@ -566,9 +566,11 @@ async function start() {
     if (disposed) {preview?.transport.dispose();return;}
     statsOnly=preview?.source.statsOnly === true;
     gridView=preview?.source.gridView;
+    const retryMessage = 'Инфографика: переподключение…';
     stop=watchProtectedSource(preview?.source??parseSource(url,'infographics'),accept,(message,serverNow)=>{
       if (disposed) return;
-      status.textContent=message || (statsOnly && !snapshot?.postmatch ? 'Итоги появятся после завершения матча' : '');
+      const visibleStatus = !preview && message === retryMessage ? '' : message;
+      status.textContent=visibleStatus || (statsOnly && !snapshot?.postmatch ? 'Итоги появятся после завершения матча' : '');
       // A lost response cannot keep a roster visible after an unseen PULL or match switch.
       if (message) {
         reset();
@@ -577,7 +579,7 @@ async function start() {
     },{
       transport:preview?.transport, validate:validateInfographics,
       pollMs:()=>!statsOnly && !gridView && infographicMotion(snapshot,clock.current()) ? 175 : 1000,
-      retryMessage:'Инфографика: переподключение…',
+      retryMessage,
     });
   } catch {if (!disposed) {clear();status.textContent='Источник недоступен';}}
 }

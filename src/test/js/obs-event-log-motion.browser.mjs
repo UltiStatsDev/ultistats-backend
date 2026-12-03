@@ -78,9 +78,16 @@ try {
     await page.goto(`${origin}/${staff ? 'obs-preview' : 'obs-sources'}/event-log.html?${query}${fragment}`);
     await page.waitForFunction(() => document.querySelector('#feed').dataset.corner);
     assert.equal(await page.locator(selector).count(),0);
-    return {page, errors, async update(snapshot, expected) {
+    const response = () => page.waitForResponse(r => new URL(r.url()).pathname===path,{timeout:5500});
+    return {page, errors, async disconnect() {
+      next = false;
+      assert.equal((await response()).status(),503);
+      // The next request confirms the first failure was handled and a retry was scheduled.
+      assert.equal((await response()).status(),503);
+      assert.equal(await page.locator('#status').textContent(),staff ? 'Журнал: переподключение…' : '');
+    }, async update(snapshot, expected) {
       next = snapshot;
-      await page.waitForResponse(r => new URL(r.url()).pathname===path,{timeout:5500});
+      await response();
       if (expected) {
         await page.waitForFunction(({selector, expected}) =>
           JSON.stringify([...document.querySelectorAll(selector)].map(node=>node.dataset.eventId))===JSON.stringify(expected),
@@ -143,8 +150,7 @@ try {
   await finish(page);
   assert.equal(await page.locator('.feed-row').count(),5);
 
-  await exact.update(false);
-  await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('переподключение'));
+  await exact.disconnect();
   await exact.update(advance(8,4000),cards(8,7,6,5,4));
   await page.waitForFunction(()=>!document.querySelector('#status').textContent);
   assert.equal(await page.evaluate(()=>document.getAnimations().length),0,'same revision does not replay existing rows');
@@ -244,10 +250,10 @@ try {
     assert.deepEqual(await measure(target),geometry);
     assert.deepEqual(await timing(target),[]);
     assert.ok(await stillSame());
-    await sourcePage.update(false);
-    await page.waitForFunction(() => document.querySelector('#status').textContent.includes('переподключение'));
+    await sourcePage.disconnect();
     await sourcePage.update({...active,serverNow:time(4500),palette:null},cards(3,2));
     await page.waitForFunction(() => !document.querySelector('#status').textContent);
+    await page.waitForFunction(() => getComputedStyle(window.observedRow).color === 'rgb(255, 255, 255)');
     assert.deepEqual(await looks(target),legacyStyle,kind);
     assert.ok(await stillSame());
     assert.deepEqual(await timing(target),[]);

@@ -78,7 +78,12 @@ try {
   results.push('wide/narrow timing and both notices remain inside transparent 1000x160 stage');
   await page.setViewportSize({ width: 1000, height: 160 });
   clear(); announce(); await waitLabels(['Объявление']);
-  await context.setOffline(true); await page.waitForFunction(() => document.querySelector('#status').textContent.includes('переподключение'));
+  const waitForPollFailure = () => page.waitForEvent('requestfailed', {
+    predicate: request => new URL(request.url()).pathname.startsWith('/api/v1/obs/sources/scoreboard/'),
+  });
+  await Promise.all([waitForPollFailure(), context.setOffline(true)]);
+  await waitForPollFailure();
+  assert.equal(await page.locator('#status').textContent(), '');
   assert.deepEqual(await labels(), ['Объявление']);
   eventPause('TIMEOUT'); await context.setOffline(false); await waitLabels([timeoutLabel]);
   clear(); await waitLabels([]); results.push('announcement only, offline retains confirmed notice; reconnect correction and resume clear it');
