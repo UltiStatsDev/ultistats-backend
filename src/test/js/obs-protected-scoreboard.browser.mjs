@@ -129,10 +129,15 @@ try {
   await waitScore('0 : 3');
   let offline = true;
   await page.route('**/api/v1/obs/sources/scoreboard/auto', (route) => (offline ? route.abort() : route.continue()));
-  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('переподключение'));
+  const isAutoPoll = request => new URL(request.url()).pathname === '/api/v1/obs/sources/scoreboard/auto';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.waitForEvent('requestfailed', { predicate: isAutoPoll });
+  }
+  assert.equal(await page.locator('#status').textContent(), '');
   assert.equal(await score(), '0 : 3');
+  const resumed = page.waitForResponse(response => isAutoPoll(response.request()) && response.ok());
   offline = false;
-  await page.waitForFunction(() => document.querySelector('#status').textContent === '');
+  await (await resumed).finished();
   await page.unroute('**/api/v1/obs/sources/scoreboard/auto');
   results.push('network loss retains confirmed score and serialized polling resumes');
   await page.waitForFunction(

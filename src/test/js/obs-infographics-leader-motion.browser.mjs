@@ -140,8 +140,8 @@ try {
   assert.match(await plate.innerText(),/Анна/);
   available = false;
   await pollAfter(180);
-  await page.getByText('Инфографика: переподключение…').waitFor();
-  assert.equal(await plate.isHidden(),true);
+  await plate.waitFor({state:'hidden'});
+  assert.equal(await page.locator('#status').textContent(),'');
   available = true;
   server = 20550;
   await pollAfter(1000);

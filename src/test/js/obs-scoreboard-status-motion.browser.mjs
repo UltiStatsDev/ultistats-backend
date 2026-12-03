@@ -227,7 +227,7 @@ try {
   await exact.deliver(snapshot([timeout()]));
   await exact.setTime(150);
   await exact.deliver(null, 503);
-  assert.match(await exact.page.locator('#status').textContent(), /переподключение/);
+  assert.equal(await exact.page.locator('#status').textContent(), '');
   await exact.expectLabels([labels.a]);
   await exact.deliver(snapshot([announcement]));
   await exact.expectLabels([labels.announcement]);
@@ -250,6 +250,7 @@ try {
   center(await auto.bounds());
   await auto.deliver(null);
   assert.equal(await auto.page.locator('#scoreboard').isHidden(), true);
+  assert.equal(await auto.page.locator('#status').textContent(), 'Нет матча для трансляции');
   await auto.expectLabels([]);
   await auto.deliver(snapshot([announcement]));
   await auto.expectLabels([labels.announcement]);
@@ -260,6 +261,8 @@ try {
   const preview = await fixture('preview', snapshot([timeout(teamB)]), { reducedMotion: 'reduce' });
   await preview.expectLabels([labels.b]);
   assert.equal(await preview.animationCount(), 0);
+  await preview.deliver(null, 503);
+  assert.equal(await preview.page.locator('#status').textContent(), 'Табло: переподключение…');
   await preview.deliver(snapshot([halftime, announcement]));
   await preview.expectLabels([labels.half, labels.announcement]);
   assert.equal(await preview.animationCount(), 0);
@@ -380,6 +383,7 @@ try {
   await autoGoals.deliver(goalSnapshot(4, 4, 2, [goal(teamB, 2)]));
   await checkGoal(autoGoals, teamB, 0, 'rgb(51, 68, 136)');
   await autoGoals.deliver(null, 503);
+  assert.equal(await autoGoals.page.locator('#status').textContent(), '');
   await autoGoals.deliver(autoBaseline); // Reaching the server again with a stale snapshot is not reconciliation.
   assert.equal(await text(autoGoals), '4 : 4');
   await autoGoals.deliver(goalSnapshot(5, 4, 3, [goal(teamB, 2), goal(teamA, 3)]));
