@@ -26,6 +26,7 @@ import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator
 import javax.sql.DataSource
 import org.springframework.http.HttpMethod
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.test.annotation.DirtiesContext
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request
@@ -200,6 +201,7 @@ class ObsSourceKeysIntegrationTest {
     }
 
     @Test
+    @DirtiesContext(methodMode = DirtiesContext.MethodMode.AFTER_METHOD)
     fun `only an active exact scoreboard key authorizes the bound scoreboard`() {
         ResourceDatabasePopulator(ClassPathResource("db/migration/V11__accounts_and_sessions.sql")).execute(dataSource)
         val match = UUID.randomUUID()
@@ -471,6 +473,7 @@ class ObsSourceKeysIntegrationTest {
     @Autowired private lateinit var sourceKeys: ObsSourceKeyService
 
     @Test
+    @DirtiesContext(methodMode = DirtiesContext.MethodMode.AFTER_METHOD)
     fun `infographics keys isolate match snapshot roster and first pull with undo`() {
         jdbc.update("UPDATE matches SET deleted_at = CURRENT_TIMESTAMP")
         val match = UUID.randomUUID()
