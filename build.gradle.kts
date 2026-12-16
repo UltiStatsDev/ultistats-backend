@@ -29,7 +29,7 @@ configurations {
 }
 
 val matchEngineMavenRepo = providers.gradleProperty("matchEngineMavenRepo").orNull?.let { file(it) }
-val matchEngineVersion = "0.1.0"
+val matchEngineVersion = "0.2.0"
 if (matchEngineMavenRepo != null) {
 	val jar = matchEngineMavenRepo.resolve(
 		"org/ultistats/ultistats-match-engine-jvm/$matchEngineVersion/ultistats-match-engine-jvm-$matchEngineVersion.jar"
@@ -37,7 +37,7 @@ if (matchEngineMavenRepo != null) {
 	val sha256 = jar.takeIf { it.isFile }?.readBytes()?.let {
 		HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(it))
 	}
-	require(sha256 == "72c0cc19a3fc3c9b257540bea3826137faf45769411bc3a553db762c99b3e0c0") {
+	require(sha256 == "3e27ff28068e67737b7b87cc565d44927fb240ad6c21343a6f2a4fda57eee075") {
 		"matchEngineMavenRepo must point to the local Maven repository for the pinned Match Engine JVM package"
 	}
 }
@@ -84,6 +84,7 @@ dependencies {
 kotlin {
 	if (matchEngineMavenRepo != null) {
 		sourceSets.named("main") { kotlin.srcDir("src/matchEngineShadow/kotlin") }
+		sourceSets.named("test") { kotlin.srcDir("src/matchEngineShadowTest/kotlin") }
 	}
 	compilerOptions {
 		freeCompilerArgs.addAll("-Xjsr305=strict")
@@ -91,6 +92,7 @@ kotlin {
 }
 
 tasks.withType<Test> {
+	inputs.property("matchEngine.shadowEnabled", providers.environmentVariable("ULTISTATS_MATCH_ENGINE_SHADOW_ENABLED").orElse("false"))
 	systemProperty("matchEngine.onClasspath", matchEngineMavenRepo != null)
 	useJUnitPlatform()
 	testLogging {
