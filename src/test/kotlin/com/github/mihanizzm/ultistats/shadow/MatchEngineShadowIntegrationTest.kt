@@ -124,7 +124,7 @@ class MatchEngineShadowIntegrationTest {
         if (enabled) {
             val location = Class.forName("org.ultistats.engine.MatchEngineKt").protectionDomain.codeSource.location.toURI()
             val sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(Path.of(location))))
-            assertEquals("0e6f84654ed2085ad727a6c03705be7c6d29870df0fa98c8a7fcd06cfce09c83", sha256)
+            assertEquals("d4602dcb693bb8c05fef357aa7ccea1e5fe29f4c009aee775ef5f0914a5ff6f7", sha256)
         }
         val rows = mutableListOf<Map<String, Any?>>()
         var observed = 0
@@ -589,9 +589,8 @@ class MatchEngineShadowIntegrationTest {
         game.row("ANNOUNCEMENT_START", reason = "INVALID_ANNOUNCEMENT_TEAM", current = "FACTORY_REJECTED")
         denied(start.copy(occurredAt = SHADOW_START.minusNanos(1)), "EVENT_BEFORE_START",
             "ANNOUNCEMENT_BEFORE_MATCH_START", "IN_POSSESSION")
-        // Engine has marker times. Backend also knows the latest PICKUP time.
         denied(start.copy(occurredAt = pickup.occurredAt.minusNanos(1)), "EVENT_OUT_OF_ORDER",
-            "DECISION", "ANNOUNCEMENT", outcome = "DIFFERENCE", resume = "IN_POSSESSION")
+            "EVENT_OUT_OF_ORDER", "IN_POSSESSION")
 
         val opened = game.accept(start, "ANNOUNCEMENT", announcementResume = "IN_POSSESSION")
         val openLog = f.log()
@@ -613,6 +612,94 @@ class MatchEngineShadowIntegrationTest {
         game.assertQuiet(legacy = mapOf("backendRejections" to backend, "equalTimes" to listOf(opened, closed),
             "duplicateId" to rejected.problem.code.name, "occupiedId" to conflictingId.problem.code.name,
             "engineRaw" to evidence.reports.lastOrNull()?.engineAnnouncementJournal))
+    }
+
+    @Test
+    fun `HTTP START compares staged game time to the nanosecond`(capture: CapturedOutput) {
+        var index = 0
+        for (offset in -1L..1L) {
+            val f = fixtures.create()
+            f.reachPickup { if (enabled) assertEquals("MATCH", awaitRow(capture, index++).path("outcome").asText()) }
+            val base = f.log()
+            val pass = f.two(PASS, "W22", "W10", 4)
+                .copy(occurredAt = SHADOW_START.plusSeconds(4).plusNanos(987_654_321))
+            val marker = AnnouncementStartRequest(
+                ANNOUNCEMENT_START, pass.occurredAt.plusNanos(offset), null, UUID.randomUUID(),
+            )
+            val path = "/api/v2/matches/${f.match}/events/batch"
+            val body = CreateEventBatchRequest(base.lastSequenceNumber, base.logRevision, listOf(pass, marker))
+            val write = mvc.perform(post(path).header(POINT_LINEUPS_HEADER, "2").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(body)))
+            fun receipt() = batchReceipts.findByMatchIdAndBaseSequenceNumberAndBaseLogRevision(
+                f.match, base.lastSequenceNumber, base.logRevision,
+            )
+            if (offset < 0) {
+                val rejected = json.readTree(write.andExpect(status().isConflict).andReturn().response.contentAsString)
+                assertEquals("EVENT_OUT_OF_ORDER", rejected.path("code").asText())
+                assertEquals(1, rejected.path("eventIndex").asInt())
+                assertEquals(marker.eventId.toString(), rejected.path("eventId").asText())
+                assertEquals(base, f.log())
+                assertNull(receipt())
+            } else {
+                write.andExpect(status().isCreated)
+                val log = f.log().events
+                assertEquals(base.events, log.dropLast(2))
+                val pair = log.takeLast(2)
+                assertEquals(listOf(pass.eventId, marker.eventId), pair.map { it.id })
+                assertEquals(listOf(base.lastSequenceNumber + 1, base.lastSequenceNumber + 2), pair.map { it.sequenceNumber })
+                assertEquals(listOf(pass.occurredAt, marker.occurredAt), pair.map { it.occurredAt })
+                assertNotNull(receipt())
+                if (enabled) assertEquals("PASS", awaitRow(capture, index++).path("action").asText())
+            }
+            if (enabled) {
+                val observed = awaitRow(capture, index++)
+                assertEquals("ANNOUNCEMENT_START", observed.path("action").asText())
+                assertEquals("VALIDATED_BATCH", observed.path("prefixOrigin").asText())
+                assertEquals("MATCH", observed.path("outcome").asText(), observed.toString())
+                assertEquals(if (offset < 0) "REJECTED" else "ACCEPTED", observed.path("engine").asText())
+                if (offset < 0) assertEquals("EVENT_OUT_OF_ORDER", observed.path("reason").asText())
+                assertTrue(observed.path("compared").any { it.asText() == "latest_occurred_at" })
+                assertTrue(observed.path("compared").any { it.asText() == "event_times_complete" })
+                assertFalse(uuidPattern.containsMatchIn(observed.toString()))
+                assertFalse(observed.toString().contains(pass.occurredAt.toString()))
+            }
+        }
+        assertEquals(index, diagnostics(capture).size)
+        evidence.reports.clear()
+    }
+
+    @Test
+    fun `START uses the surviving time after Undo independently of a later standalone interval`(capture: CapturedOutput) {
+        val game = ObservedGame("C2 surviving START chronology", capture)
+        val f = game.fixture
+        f.reachPickup { step -> game.row(step.substringBefore(' ')) }
+        val pickup = f.log().events.last()
+        val floor = pickup.occurredAt
+        transactions.executeWithoutResult {
+            assertEquals(1, jdbc.update("UPDATE events SET original_occurred_at = NULL WHERE id = ?", pickup.id))
+        }
+        assertEquals(pickup, f.log().events.last())
+        val future = f.two(PASS, "W22", "W10", 7).copy(occurredAt = floor.plusSeconds(4).plusNanos(987_654_321))
+        fun marker(at: Instant) = AnnouncementStartRequest(ANNOUNCEMENT_START, at, null, UUID.randomUUID())
+        game.accept(future, "IN_POSSESSION")
+        game.conflict(marker(floor), "EVENT_OUT_OF_ORDER", "EVENT_OUT_OF_ORDER")
+        game.undo(future, "IN_POSSESSION")
+        if (enabled) {
+            val undo = diagnostics(capture).map { json.readTree(it.substringAfter(' ')) }
+                .single { it.path("action").asText() == "UNDO" }
+            assertTrue(undo.path("compared").any { it.asText() == "latest_occurred_at" })
+            assertTrue(undo.path("compared").any { it.asText() == "event_times_complete" })
+        }
+        assertEquals(floor, f.log().events.last().occurredAt)
+        game.conflict(marker(floor.minusNanos(1)), "EVENT_OUT_OF_ORDER", "EVENT_OUT_OF_ORDER")
+
+        val standalone = UUID.randomUUID()
+        assertIs<MatchCommandResult.Success<*>>(announcements.start(f.match, standalone, null, floor.plusSeconds(100)))
+        game.accept(marker(floor), "ANNOUNCEMENT", announcementResume = "IN_POSSESSION")
+        game.accept(SystemEventRequest(ANNOUNCEMENT_END, floor, UUID.randomUUID()), "IN_POSSESSION")
+        game.accept(marker(floor.plusNanos(1)), "ANNOUNCEMENT", announcementResume = "IN_POSSESSION")
+        assertEquals(listOf(floor, floor, floor.plusNanos(1)), f.log().events.takeLast(3).map { it.occurredAt })
+        game.assertQuiet()
     }
 
     @Test
@@ -1242,9 +1329,9 @@ class MatchEngineShadowIntegrationTest {
         val pass = f.two(PASS, "N10", "N9", 4)
         val goal = f.two(GOAL, "N9", "N11", 5)
         f.accept(pass)
-        game.row("PASS", outcome = "GAP", reason = "PREFIX_REJECTED")
+        game.row("PASS", outcome = "GAP", reason = "PREFIX_FIRST_PICKUP_WRONG_TEAM")
         f.accept(goal)
-        game.row("GOAL", outcome = "GAP", reason = "PREFIX_REJECTED")
+        game.row("GOAL", outcome = "GAP", reason = "PREFIX_FIRST_PICKUP_WRONG_TEAM")
         assertEquals(before.events, f.log().events.take(3))
         val point = lineups.read(f.match)!!.points.first()
         assertEquals(beforePoint.pointId, point.pointId)

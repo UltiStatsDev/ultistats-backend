@@ -52,8 +52,8 @@ class MatchEngineHistoryComparisonTest {
         )
         for ((control, wrong) in wrongWarnings) {
             val report = comparator.compare(history, attempt) { state, event ->
-                val (transition, warning) = replayStoredEvent(state, event)
-                transition to if (event.id == EventId(goal.id.toString())) wrong else warning
+                val replay = replayStoredEvent(state, event)
+                if (event.id == EventId(goal.id.toString())) replay.copy(discrepancy = wrong) else replay
             }
             assertEquals("ACCEPTED", report.engine, control)
             assertEquals(true, report.scoreEqual, control)
@@ -63,8 +63,8 @@ class MatchEngineHistoryComparisonTest {
 
         // Repeating the same four-field warning is also an extra warning.
         val duplicate = comparator.compare(history, attempt) { state, event ->
-            val (transition, warning) = replayStoredEvent(state, event)
-            transition to if (event.play is Play.Pickup) expected else warning
+            val replay = replayStoredEvent(state, event)
+            if (event.play is Play.Pickup) replay.copy(discrepancy = expected) else replay
         }
         assertEquals(false, duplicate.historyEqual)
         assertEquals("HISTORICAL_DISCREPANCY", duplicate.reason)
@@ -80,8 +80,8 @@ class MatchEngineHistoryComparisonTest {
         assertEquals(true, compatible.historyEqual)
         assertEquals(emptyList(), compatible.historyReasons)
         val extra = comparator.compare(history, attempt) { state, event ->
-            val (transition, warning) = replayStoredEvent(state, event)
-            transition to if (event.play is Play.Goal) expected else warning
+            val replay = replayStoredEvent(state, event)
+            if (event.play is Play.Goal) replay.copy(discrepancy = expected) else replay
         }
         assertEquals("ACCEPTED", extra.engine)
         assertEquals(false, extra.historyEqual)
@@ -95,7 +95,7 @@ class MatchEngineHistoryComparisonTest {
             val raw = event.play
             if (raw is Play.Goal) {
                 val pass = replay(state, 200, Play.Pass(holder.participant(), author.participant()))
-                replayStoredEvent(pass.state, event).first to expected
+                replayStoredEvent(pass.state, event).copy(discrepancy = expected)
             } else replayStoredEvent(state, event)
         }
         assertEquals("ACCEPTED", changedJournal.engine)
@@ -107,7 +107,7 @@ class MatchEngineHistoryComparisonTest {
                 val raw = event.play
                 if (raw is Play.Goal) {
                     val altered = if (changeAuthor) raw.copy(from = holder.participant()) else raw.copy(scorer = newPuller.participant())
-                    replayStoredEvent(state, event.copy(play = altered)).first to expected
+                    replayStoredEvent(state, event.copy(play = altered)).copy(discrepancy = expected)
                 } else replayStoredEvent(state, event)
             }
             assertEquals("ACCEPTED", changedAttribution.engine)
@@ -117,8 +117,7 @@ class MatchEngineHistoryComparisonTest {
 
         val boundary = comparator.compare(history, attempt) { state, event ->
             if (event.play is Play.Goal) {
-                val (transition, _) = replayStoredEvent(state, event.copy(id = EventId(id(999).toString())))
-                transition to expected
+                replayStoredEvent(state, event.copy(id = EventId(id(999).toString()))).copy(discrepancy = expected)
             } else replayStoredEvent(state, event)
         }
         assertEquals("GAP", boundary.outcome)
@@ -132,7 +131,7 @@ class MatchEngineHistoryComparisonTest {
                 val loose = replay(state, 200, Play.IncompletePass(holder.participant()))
                 val nHold = replay(loose.state, 201, Play.Pickup(oldPuller.participant()))
                 replayStoredEvent(nHold.state, event.copy(play = Play.Goal(oldPuller.participant(), alternateReceiver.participant())))
-                    .first to expected
+                    .copy(discrepancy = expected)
             } else replayStoredEvent(state, event)
         }
         assertEquals("REJECTED", changedScore.engine)
@@ -142,8 +141,8 @@ class MatchEngineHistoryComparisonTest {
         val phase = comparator.compare(history, badGoal) { state, event ->
             val raw = event.play
             if (raw is Play.Goal) {
-                val (transition, _) = replayStoredEvent(state, event.copy(play = Play.Pass(holder.participant(), raw.scorer)))
-                transition to expected
+                replayStoredEvent(state, event.copy(play = Play.Pass(holder.participant(), raw.scorer)))
+                    .copy(discrepancy = expected)
             } else replayStoredEvent(state, event)
         }
         assertEquals("REJECTED", phase.engine)
@@ -182,8 +181,8 @@ class MatchEngineHistoryComparisonTest {
     fun `undo of a later pull cannot erase a misplaced warning on the retained goal`() {
         val report = comparator.compare(prefix(opening + listOf(goal, nextPull)),
             ShadowAttempt(nextPull, CurrentDecision.ACCEPTED, undo = true)) { state, event ->
-            val (transition, warning) = replayStoredEvent(state, event)
-            transition to warning?.copy(eventId = nextPull.id)
+            val replay = replayStoredEvent(state, event)
+            replay.copy(discrepancy = replay.discrepancy?.copy(eventId = nextPull.id))
         }
         assertEquals("ACCEPTED", report.engine)
         assertEquals(false, report.historyEqual)
@@ -193,7 +192,7 @@ class MatchEngineHistoryComparisonTest {
 
     private fun replay(state: MatchState, event: Long, play: Play): Transition.Applied {
         val record = EngineEvent(EventId(id(event).toString()), state.boundary, state.lineupVersion, play)
-        return replayStoredEvent(state, record).first as Transition.Applied
+        return replayStoredEvent(state, record).transition as Transition.Applied
     }
 
     private fun prefix(events: List<StoredEvent>) = ShadowPrefix(

@@ -29,6 +29,7 @@ import org.ultistats.engine.startMatch
 import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 
 class MatchEngineAnnouncementComparisonTest {
@@ -118,6 +119,38 @@ class MatchEngineAnnouncementComparisonTest {
             assertEquals("LEGACY_ANNOUNCEMENT_JOURNAL", changed.reason)
             assertEquals(markerList, changed.currentAnnouncementJournal)
         }
+    }
+
+    @Test
+    fun `START checks the prefix maximum even when its own timestamp is later`() {
+        val history = ShadowPrefix(id(0), roster, emptyMap(), prefix, startedAt = SHADOW_START)
+        val attempt = ShadowAttempt(start, CurrentDecision.ACCEPTED)
+        val comparator = JvmMatchShadowComparator()
+
+        assertNull(start.engineEvent(possession()).occurredAt)
+        assertEquals("MATCH", comparator.compare(history, attempt).outcome)
+        for ((time, outcome, reason) in listOf(
+            Triple(null, "GAP", "EVENT_TIMES_INCOMPLETE"),
+            Triple(prefix.last().event.occurredAt.minusNanos(1).engineTime(), "DIFFERENCE", "LATEST_OCCURRED_AT"),
+        )) {
+            val changed = comparator.compare(history, attempt) { state, event ->
+                val replayed = if (event.play is Play.Pickup) event.copy(occurredAt = time) else event
+                replayStoredEvent(state, replayed)
+            }
+            assertEquals(outcome, changed.outcome)
+            assertEquals(reason, changed.reason)
+        }
+    }
+
+    @Test
+    fun `accepted reverse marker warning remains an explicit comparison gap`() {
+        val earlierEnd = end.copy(event = SystemEvent(at.minusNanos(1), ANNOUNCEMENT_END))
+        val history = ShadowPrefix(id(0), roster, emptyMap(), prefix + start + earlierEnd, startedAt = SHADOW_START)
+        val laterStart = start.copy(id = id(106), sequenceNumber = 6)
+        val result = JvmMatchShadowComparator().compare(history, ShadowAttempt(laterStart, CurrentDecision.ACCEPTED))
+        assertEquals("GAP", result.outcome)
+        assertEquals("PREFIX_LEGACY_ANNOUNCEMENT_END_BEFORE_START", result.reason)
+        assertNull(result.engine)
     }
 
     @Test

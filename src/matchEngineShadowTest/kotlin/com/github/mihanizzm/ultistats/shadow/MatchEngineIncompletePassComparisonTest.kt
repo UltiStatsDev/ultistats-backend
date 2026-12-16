@@ -10,8 +10,13 @@ import com.github.mihanizzm.ultistats.model.events.OnePlayerEvent
 import com.github.mihanizzm.ultistats.model.events.PointTimeline
 import com.github.mihanizzm.ultistats.model.events.StoredEvent
 import org.junit.jupiter.api.Test
+import org.ultistats.engine.Command
 import org.ultistats.engine.Play
+import org.ultistats.engine.ReplayWarning
+import org.ultistats.engine.TeamId
 import org.ultistats.engine.Transition
+import org.ultistats.engine.apply
+import org.ultistats.engine.replayEvent
 import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -71,19 +76,33 @@ class MatchEngineIncompletePassComparisonTest {
     }
 
     @Test
-    fun `a historical first pickup from the pulling team remains outside Engine replay`() {
+    fun `a replayed historical first pickup from the pulling team remains a comparison gap`() {
         val historicalPickup = one(3, PICKUP, n10)
         val candidate = one(4, INCOMPLETE_PASS, n10)
         val decision = comparator.compare(prefix(opening + historicalPickup), ShadowAttempt(candidate, CurrentDecision.ACCEPTED)) { state, event ->
             val replayed = replayStoredEvent(state, event)
             if (event.id.value == historicalPickup.id.toString()) {
-                assertEquals("INELIGIBLE_PLAYER", assertIs<Transition.Rejected>(replayed.first).reason.name)
-                assertNull(replayed.second)
+                val raw = replayEvent(state, event)
+                val warning = assertIs<ReplayWarning.FirstPickupTeam>(raw.warning)
+                assertEquals(event.id, warning.eventId)
+                assertEquals("FIRST_PICKUP_WRONG_TEAM", warning.reason.name)
+                assertEquals(n10.participant(), warning.player)
+                assertEquals(TeamId(w.toString()), warning.expectedTeam)
+                assertEquals(TeamId(n.toString()), warning.actualTeam)
+                val after = assertIs<Transition.Applied>(replayed.transition).state
+                assertEquals(n10.participant(), after.holder)
+                assertEquals(TeamId(n.toString()), after.possession)
+                assertNull(replayed.discrepancy)
+                assertEquals("PREFIX_FIRST_PICKUP_WRONG_TEAM", replayed.unmatchedReason)
+
+                val strict = apply(state, Command.Record(event.id, event.boundary, event.lineupVersion,
+                    event.play, occurredAt = event.occurredAt))
+                assertEquals("INELIGIBLE_PLAYER", assertIs<Transition.Rejected>(strict).reason.name)
             }
             replayed
         }
         assertEquals("GAP", decision.outcome)
-        assertEquals("PREFIX_REJECTED", decision.reason)
+        assertEquals("PREFIX_FIRST_PICKUP_WRONG_TEAM", decision.reason)
     }
 
     @Test
