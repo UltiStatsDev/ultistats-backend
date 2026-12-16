@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.DeserializationContext
 import com.fasterxml.jackson.databind.JsonDeserializer
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize
+import com.github.mihanizzm.ultistats.auth.model.AuthPrincipal
 import com.github.mihanizzm.ultistats.model.MatchAnnouncement
 import com.github.mihanizzm.ultistats.service.MatchAnnouncementService
 import com.github.mihanizzm.ultistats.service.result.MatchCommandResult
@@ -18,6 +19,7 @@ import io.swagger.v3.oas.annotations.media.ArraySchema
 import io.swagger.v3.oas.annotations.media.Content
 import io.swagger.v3.oas.annotations.media.Schema
 import io.swagger.v3.oas.annotations.responses.ApiResponse
+import io.swagger.v3.oas.annotations.security.SecurityRequirement
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpStatus
@@ -37,6 +39,7 @@ import java.time.format.DateTimeParseException
 import java.util.UUID
 
 const val ANNOUNCEMENT_START_ENABLED_HEADER = "X-UltiStats-Announcement-Start-Enabled"
+const val ANNOUNCEMENT_CANCEL_ENABLED_HEADER = "X-UltiStats-Announcement-Cancel-Enabled"
 
 @RestController
 @RequestMapping("/api/v1/matches/{matchId}/announcements", produces = [MediaType.APPLICATION_JSON_VALUE])
@@ -46,11 +49,18 @@ class MatchAnnouncementController(private val announcements: MatchAnnouncementSe
     @ApiResponse(
         responseCode = "200",
         description = "Announcement intervals",
-        headers = [Header(
-            name = ANNOUNCEMENT_START_ENABLED_HEADER,
-            description = "Whether this server permits new announcement starts",
-            schema = Schema(type = "boolean"),
-        )],
+        headers = [
+            Header(
+                name = ANNOUNCEMENT_START_ENABLED_HEADER,
+                description = "Whether this server permits new announcement starts",
+                schema = Schema(type = "boolean"),
+            ),
+            Header(
+                name = ANNOUNCEMENT_CANCEL_ENABLED_HEADER,
+                description = "Whether this server permits new announcement cancellations",
+                schema = Schema(type = "boolean"),
+            ),
+        ],
         content = [Content(array = ArraySchema(schema = Schema(implementation = AnnouncementResponse::class)))],
     )
     @ApiResponse(responseCode = "404", description = "Match not found", content = [Content(
@@ -61,6 +71,7 @@ class MatchAnnouncementController(private val announcements: MatchAnnouncementSe
         return ResponseEntity.ok()
             .cacheControl(CacheControl.noStore())
             .header(ANNOUNCEMENT_START_ENABLED_HEADER, announcements.startEnabled.toString())
+            .header(ANNOUNCEMENT_CANCEL_ENABLED_HEADER, announcements.startEnabled.toString())
             .body(intervals.map(MatchAnnouncement::toResponse))
     }
 
@@ -114,6 +125,39 @@ class MatchAnnouncementController(private val announcements: MatchAnnouncementSe
     ): ResponseEntity<*> = when (val result = announcements.end(matchId, id, request.endedAt)) {
         is MatchCommandResult.Success -> ResponseEntity.ok(result.value.toResponse())
         else -> rejection(result, servletRequest)
+    }
+
+    @PostMapping("/{id}/cancel")
+    @Operation(
+        summary = "Cancel an open standalone announcement",
+        description = "Send an empty body. An authorized replay for the same match and announcement returns the original receipt.",
+        security = [SecurityRequirement(name = "staffSession")],
+    )
+    @ApiResponse(responseCode = "200", description = "Announcement cancelled or exact cancellation replay", content = [Content(
+        schema = Schema(implementation = AnnouncementCancellationResponse::class),
+    )])
+    @ApiResponse(responseCode = "401", description = "Staff session required", content = [Content(
+        mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = Schema(implementation = ProblemDetail::class),
+    )])
+    @ApiResponse(responseCode = "403", description = "Permission, origin, session context or CSRF check failed", content = [Content(
+        mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = Schema(implementation = ProblemDetail::class),
+    )])
+    @ApiResponse(responseCode = "404", description = "RESOURCE_NOT_FOUND", content = [Content(
+        mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = Schema(implementation = ProblemDetail::class),
+    )])
+    @ApiResponse(responseCode = "409", description = "ANNOUNCEMENT_NOT_OPEN or ANNOUNCEMENT_WRITE_DISABLED", content = [Content(
+        mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = Schema(implementation = ProblemDetail::class),
+    )])
+    fun cancelAnnouncement(
+        @PathVariable matchId: UUID,
+        @PathVariable id: UUID,
+        servletRequest: HttpServletRequest,
+    ): ResponseEntity<*> {
+        val actor = (servletRequest.getAttribute(AuthPrincipal::class.java.name) as? AuthPrincipal)?.accountId
+        return when (val result = announcements.cancel(matchId, id, actor)) {
+            is MatchCommandResult.Success -> ResponseEntity.ok(AnnouncementCancellationResponse(id, result.value))
+            else -> rejection(result, servletRequest)
+        }
     }
 
     @PatchMapping("/{id}/team", consumes = [MediaType.APPLICATION_JSON_VALUE])
@@ -171,6 +215,13 @@ data class StartAnnouncementRequest(
     val teamId: UUID? = null,
     @field:JsonDeserialize(using = AnnouncementInstantDeserializer::class)
     val startedAt: Instant,
+)
+
+data class AnnouncementCancellationResponse(
+    @field:Schema(format = "uuid", requiredMode = Schema.RequiredMode.REQUIRED)
+    val id: UUID,
+    @field:Schema(format = "date-time", requiredMode = Schema.RequiredMode.REQUIRED)
+    val cancelledAt: Instant,
 )
 
 data class EndAnnouncementRequest(

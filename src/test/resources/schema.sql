@@ -9,6 +9,7 @@ DROP TABLE IF EXISTS obs_infographics_settings;
 DROP TABLE IF EXISTS obs_shared_palette;
 DROP TABLE IF EXISTS obs_source_key_material;
 DROP TABLE IF EXISTS obs_source_keys;
+DROP TABLE IF EXISTS match_announcement_cancellations;
 DROP TABLE IF EXISTS match_announcements;
 DROP TABLE IF EXISTS undo_command_receipts;
 DROP TABLE IF EXISTS obs_scoreboard_profiles;
@@ -172,6 +173,20 @@ CREATE TABLE match_announcements (
     PRIMARY KEY (match_id, id),
     CHECK ((ended_second IS NULL) = (ended_nano IS NULL)),
     CHECK (ended_second > started_second OR (ended_second = started_second AND ended_nano >= started_nano))
+);
+
+CREATE TABLE match_announcement_cancellations (
+    match_id UUID NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+    id UUID NOT NULL,
+    team_id UUID,
+    started_second BIGINT NOT NULL,
+    started_nano INTEGER NOT NULL CHECK (started_nano BETWEEN 0 AND 999999999),
+    original_team_id UUID,
+    attribution_revision BIGINT NOT NULL CHECK (attribution_revision >= 0),
+    cancelled_second BIGINT NOT NULL,
+    cancelled_nano INTEGER NOT NULL CHECK (cancelled_nano BETWEEN 0 AND 999999999),
+    actor_account_id UUID,
+    PRIMARY KEY (match_id, id)
 );
 
 CREATE TABLE match_point_lineups (

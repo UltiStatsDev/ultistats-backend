@@ -112,7 +112,8 @@ class AuthSurfaceMatrixTest {
             }
             val announcements = "/api/v1/matches/$id/announcements"
             for ((method, path) in listOf(
-                "POST" to announcements, "POST" to "$announcements/$id/end", "PATCH" to "$announcements/$id/team",
+                "POST" to announcements, "POST" to "$announcements/$id/end", "POST" to "$announcements/$id/cancel",
+                "PATCH" to "$announcements/$id/team",
             )) {
                 val denied = mvc.perform(request(org.springframework.http.HttpMethod.valueOf(method), path)
                     .cookie(Cookie("ULTISTATS_LOOPBACK_SESSION", organizer.credential))

@@ -51,6 +51,30 @@ class MatchAnnouncementRepository(private val jdbc: JdbcTemplate) {
         )
     }
 
+    fun findCancelledAt(matchId: UUID, id: UUID): Instant? = jdbc.query(
+        "SELECT cancelled_second, cancelled_nano FROM match_announcement_cancellations WHERE match_id = ? AND id = ?",
+        RowMapper { row, _ -> Instant.ofEpochSecond(row.getLong("cancelled_second"), row.getLong("cancelled_nano")) },
+        matchId, id,
+    ).singleOrNull()
+
+    /** Called within the caller's transaction with the match row locked. */
+    fun moveToCancellationAudit(matchId: UUID, id: UUID, cancelledAt: Instant, actorAccountId: UUID?) {
+        check(jdbc.update(
+            """
+            INSERT INTO match_announcement_cancellations (
+                match_id, id, team_id, started_second, started_nano, original_team_id, attribution_revision,
+                cancelled_second, cancelled_nano, actor_account_id
+            )
+            SELECT match_id, id, team_id, started_second, started_nano, original_team_id, attribution_revision, ?, ?, ?
+            FROM match_announcements WHERE match_id = ? AND id = ? AND ended_second IS NULL
+            """.trimIndent(),
+            cancelledAt.epochSecond, cancelledAt.nano, actorAccountId, matchId, id,
+        ) == 1)
+        check(jdbc.update(
+            "DELETE FROM match_announcements WHERE match_id = ? AND id = ? AND ended_second IS NULL", matchId, id,
+        ) == 1)
+    }
+
     /** Called with the match row locked. Captures the previous effective team on the first change. */
     fun correctTeam(matchId: UUID, id: UUID, teamId: UUID?) {
         jdbc.update(
