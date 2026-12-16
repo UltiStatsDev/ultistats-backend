@@ -1,10 +1,10 @@
 # Match Engine shadow comparison
 
-The Backend's existing rules decide what gets recorded and what gets rejected. The opt-in observer compares event append decisions and supported tail undo with Match Engine JVM 0.4.1. It uses the same event prefix and confirmed lineup read that the write path used. Run it locally on synthetic matches.
+The Backend's existing rules decide what gets recorded and what gets rejected. The opt-in observer compares event append decisions and supported tail undo with Match Engine JVM 0.4.2. It uses the same event prefix and confirmed lineup read that the write path used. Run it locally on synthetic matches.
 
 ## Run locally
 
-Use Java 21 and point Gradle at the Maven directory of the local Match Engine distribution. Gradle verifies the expected JAR SHA-256. The Maven coordinate is `org.ultistats:ultistats-match-engine-jvm:0.4.1`.
+Use Java 21 and point Gradle at the Maven directory of the local Match Engine distribution. Gradle verifies the expected JAR SHA-256. The Maven coordinate is `org.ultistats:ultistats-match-engine-jvm:0.4.2`.
 
 ```sh
 export MATCH_ENGINE_MAVEN_REPO=/path/to/distribution/maven
@@ -34,7 +34,7 @@ The standalone announcement comparison runs in the synthetic tests. It calls `Ma
 
 Each `match-engine-shadow` line on stderr is a JSON object with the action, Backend and Engine decisions, comparison outcome, reason, and comparable fields. Score equality uses the application's scoring attribution. Test output alone lists synthetic score values. The Backend phase and holder derive from its journal policies. Before the first accepted PULL, the observer applies the same input under both opening-side hypotheses and compares their common state. The pulling side and pull eligibility are unknown at that boundary. The first accepted PULL selects the hypothesis through the actor’s roster team. Undo of that PULL restores the unknown direction.
 
-- `MATCH` and `DIFFERENCE` describe the available common fields. A matched rejection reports the Engine reason in the diagnostic and the Backend problem code in the HTTP response. Ordinary commands use strict `apply`. New legacy START and END use `applyLegacyAnnouncement`, and stored markers use `replayEvent`. New START, new END and tail Undo compare the maximum and completeness of the active game timestamps, including earlier validated commands in the same batch. Standalone intervals and legacy markers remain separate.
+- `MATCH` and `DIFFERENCE` describe the available common fields. A matched rejection reports the Engine reason in the diagnostic and the Backend problem code in the HTTP response. Ordinary commands use strict `apply`. Engine checks new PASS timestamps against the active journal maximum, including earlier validated commands in the same batch. Stored PASS events use `replayEvent` with their original timestamps. New legacy START and END use `applyLegacyAnnouncement`, and stored markers use `replayEvent`. New START, new END and tail Undo compare the maximum and completeness of the active game timestamps. Standalone intervals and legacy markers remain separate.
 - Timeout diagnostics compare the START team, original END attribution, resume phase, journal, score, holder and effective roster lineup. Team identities stay inside the comparison. The Backend owns occurrence-time validation, duration and receipt handling.
 - A saved pass or goal with `HOLDER_MISMATCH` can replay with its original event and a discrepancy. `historyEqual` compares the two active warning lists by event ID, reason, holder and thrower. `historyReasons` can still show the original mismatch on a `MATCH` row. The new action and recorded pass and goal attribution are compared separately. Undo drops a warning when its event leaves the active journal. Only synthetic test output includes the warning IDs and actors.
 - A saved END before its own START can replay and resume the game. The observer derives the expected `LEGACY_ANNOUNCEMENT_ORDER` warning from the Backend journal and compares the closing ID, opening ID, reason and both exact timestamps. Undo of that END removes its warning and restores the open pause. Runtime output includes the warning code.
