@@ -18,6 +18,7 @@ import com.github.mihanizzm.ultistats.validation.event.EventHolderPolicy
 import com.github.mihanizzm.ultistats.validation.event.EventSequenceDecision
 import com.github.mihanizzm.ultistats.validation.event.EventSequencePolicy
 import com.github.mihanizzm.ultistats.validation.event.EventSequenceState
+import com.github.mihanizzm.ultistats.validation.event.FirstPickupPolicy
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.stereotype.Component
 import org.ultistats.engine.Command
@@ -144,7 +145,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
                 state = staged.state
             } else {
                 val event = record.engineEvent(state)
-                val (replayed, discrepancy, announcementOrder, unmatchedReason) = replay(state, event)
+                val (replayed, discrepancy, announcementOrder, firstPickupTeam) = replay(state, event)
                 val rejected = replayed as? Transition.Rejected
                 if (rejected != null) {
                     val reason = when (record.event.type) {
@@ -155,9 +156,9 @@ internal class JvmMatchShadowComparator : ShadowComparator {
                     }
                     return uncovered(reason)
                 }
-                unmatchedReason?.let { return uncovered(it) }
                 discrepancy?.let { discrepancies.add(event.id to it) }
                 announcementOrder?.let { discrepancies.add(event.id to it) }
+                firstPickupTeam?.let { discrepancies.add(event.id to it) }
                 state = replayed.state
                 if (discrepancies.isNotEmpty()) discrepantJournal = state.journal
             }
@@ -240,6 +241,8 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         } else null
         val currentHistory = mutableListOf<ShadowReplayNotice>()
         var openAnnouncement: StoredEvent? = null
+        var pendingPull: FirstPickupPolicy.PendingPull? = null
+        val recordsById = currentEvents.associateBy { it.id }
         val currentHolder = currentEvents.foldIndexed(null as UUID?) { index, holder, record ->
             if (index < committedCount) {
                 when (record.event.type) {
@@ -253,11 +256,22 @@ internal class JvmMatchShadowComparator : ShadowComparator {
                         }
                         openAnnouncement = null
                     }
+                    PICKUP -> pendingPull?.let { pull ->
+                        val player = (record.event as OnePlayerEvent).participant
+                        val pullingSide = slots.teamAt(recordsById.getValue(pull.eventId), pull.participantId)
+                        val actualSide = slots.teamAt(record, player)
+                        if (actualSide != null && actualSide == pullingSide && actualSide in sideOrder) {
+                            val expectedSide = sideOrder.single { it != actualSide }
+                            currentHistory.add(ShadowFirstPickupTeam(record.id, "FIRST_PICKUP_WRONG_TEAM",
+                                player, expectedSide, actualSide))
+                        }
+                    }
                     in HISTORY_THROW_TYPES -> EventHolderPolicy.mismatch(holder, record.event)?.let {
                         currentHistory.add(ShadowHistoryDiscrepancy(record.id, "HOLDER_MISMATCH", it.holder, it.thrower))
                     }
                     else -> Unit
                 }
+                pendingPull = FirstPickupPolicy.after(pendingPull, record)
             }
             EventHolderPolicy.holderAfter(holder, record.event)
         }
@@ -308,6 +322,18 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         val retainedIds = if (engineHistory.isEmpty()) emptyList() else
             discrepantJournal.filter { it.id in activeJournalIds }.map { UUID.fromString(it.id.value) }
         val historyEqual = currentHistory == engineHistory
+        val retainedPickupIds = currentHistory.filterIsInstance<ShadowFirstPickupTeam>()
+            .mapTo(mutableSetOf()) { it.eventId.toString() }
+        val pickupJournalMismatch = if (retainedPickupIds.isNotEmpty()) {
+            comparable.add("historical_pickup_journal")
+            val expected = currentEvents.filter { it.id.toString() in retainedPickupIds }.map {
+                Triple(EventId(it.id.toString()), it.event.play(), it.event.occurredAt.engineTime())
+            }
+            val actual = engineAfter.journal.filter { it.id.value in retainedPickupIds }.map {
+                Triple(it.id, it.play, it.occurredAt)
+            }
+            expected != actual
+        } else false
         val engineSlots = engineAfter.temporarySlots.filter {
             it.introducedByEventId == null || it.introducedByEventId in activeJournalIds
         }.toSet()
@@ -355,6 +381,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             currentEvents.mapNotNull(StoredEvent::journalThrow) != engineAfter.journal.mapNotNull(EngineEvent::journalThrow) ->
                 "HISTORICAL_EVENT_ATTRIBUTION"
             !historyEqual -> "HISTORICAL_DISCREPANCY"
+            pickupJournalMismatch -> "HISTORICAL_PICKUP_JOURNAL"
             chronologyMismatch -> "LATEST_OCCURRED_AT"
             else -> null
         }
@@ -426,7 +453,7 @@ internal data class ReplayObservation(
     val transition: Transition,
     val discrepancy: ShadowHistoryDiscrepancy?,
     val announcementOrder: ShadowLegacyAnnouncementOrder?,
-    val unmatchedReason: String?,
+    val firstPickupTeam: ShadowFirstPickupTeam?,
 )
 
 internal fun replayStoredEvent(state: MatchState, event: EngineEvent): ReplayObservation {
@@ -439,8 +466,11 @@ internal fun replayStoredEvent(state: MatchState, event: EngineEvent): ReplayObs
         ShadowLegacyAnnouncementOrder(UUID.fromString(it.eventId.value), UUID.fromString(it.startEventId.value),
             it.reason.name, it.startedAt.toInstant(), it.endedAt.toInstant())
     }
-    val unmatchedReason = (result.warning as? ReplayWarning.FirstPickupTeam)?.let { "PREFIX_${it.reason.name}" }
-    return ReplayObservation(result.transition, discrepancy, announcementOrder, unmatchedReason)
+    val firstPickupTeam = (result.warning as? ReplayWarning.FirstPickupTeam)?.let {
+        ShadowFirstPickupTeam(UUID.fromString(it.eventId.value), it.reason.name, UUID.fromString(it.player.value),
+            UUID.fromString(it.expectedTeam.value), UUID.fromString(it.actualTeam.value))
+    }
+    return ReplayObservation(result.transition, discrepancy, announcementOrder, firstPickupTeam)
 }
 
 private data class JournalThrow(val id: String, val type: EventType, val from: String, val to: String)

@@ -90,6 +90,16 @@ internal data class ShadowLegacyAnnouncementOrder(
     override val code get() = "LEGACY_ANNOUNCEMENT_ORDER"
 }
 
+internal data class ShadowFirstPickupTeam(
+    override val eventId: UUID,
+    val reason: String,
+    val player: UUID,
+    val expectedTeam: UUID,
+    val actualTeam: UUID,
+) : ShadowReplayNotice {
+    override val code get() = "FIRST_PICKUP_TEAM"
+}
+
 internal data class ShadowIncompletePass(val eventId: UUID, val thrower: UUID)
 
 internal data class ShadowAnnouncementMarker(val id: UUID, val type: EventType, val teamId: UUID?, val at: Instant)

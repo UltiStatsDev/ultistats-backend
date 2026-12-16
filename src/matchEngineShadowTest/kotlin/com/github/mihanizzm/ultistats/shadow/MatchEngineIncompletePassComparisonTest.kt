@@ -3,14 +3,17 @@ package com.github.mihanizzm.ultistats.shadow
 import com.github.mihanizzm.ultistats.model.MatchStatus
 import com.github.mihanizzm.ultistats.model.PointLineup
 import com.github.mihanizzm.ultistats.model.PointLineupTeam
+import com.github.mihanizzm.ultistats.model.PointLineupPlayer
 import com.github.mihanizzm.ultistats.model.PointLineupTemporary
 import com.github.mihanizzm.ultistats.model.events.EventType
 import com.github.mihanizzm.ultistats.model.events.EventType.*
 import com.github.mihanizzm.ultistats.model.events.OnePlayerEvent
 import com.github.mihanizzm.ultistats.model.events.PointTimeline
 import com.github.mihanizzm.ultistats.model.events.StoredEvent
+import com.github.mihanizzm.ultistats.model.events.TwoPlayerEvent
 import org.junit.jupiter.api.Test
 import org.ultistats.engine.Command
+import org.ultistats.engine.MatchTime
 import org.ultistats.engine.Play
 import org.ultistats.engine.ReplayWarning
 import org.ultistats.engine.TeamId
@@ -76,9 +79,10 @@ class MatchEngineIncompletePassComparisonTest {
     }
 
     @Test
-    fun `a replayed historical first pickup from the pulling team remains a comparison gap`() {
+    fun `a replayed historical first pickup preserves warning holder and possession`() {
         val historicalPickup = one(3, PICKUP, n10)
         val candidate = one(4, INCOMPLETE_PASS, n10)
+        val expected = ShadowFirstPickupTeam(historicalPickup.id, "FIRST_PICKUP_WRONG_TEAM", n10, w, n)
         val decision = comparator.compare(prefix(opening + historicalPickup), ShadowAttempt(candidate, CurrentDecision.ACCEPTED)) { state, event ->
             val replayed = replayStoredEvent(state, event)
             if (event.id.value == historicalPickup.id.toString()) {
@@ -93,7 +97,7 @@ class MatchEngineIncompletePassComparisonTest {
                 assertEquals(n10.participant(), after.holder)
                 assertEquals(TeamId(n.toString()), after.possession)
                 assertNull(replayed.discrepancy)
-                assertEquals("PREFIX_FIRST_PICKUP_WRONG_TEAM", replayed.unmatchedReason)
+                assertEquals(expected, replayed.firstPickupTeam)
 
                 val strict = apply(state, Command.Record(event.id, event.boundary, event.lineupVersion,
                     event.play, occurredAt = event.occurredAt))
@@ -101,8 +105,96 @@ class MatchEngineIncompletePassComparisonTest {
             }
             replayed
         }
-        assertEquals("GAP", decision.outcome)
-        assertEquals("PREFIX_FIRST_PICKUP_WRONG_TEAM", decision.reason)
+        assertEquals("MATCH", decision.outcome)
+        assertEquals(listOf(expected), decision.currentReplayDiscrepancies)
+        assertEquals(listOf(expected), decision.replayDiscrepancies)
+        assertEquals((opening + historicalPickup).map { it.id }, decision.retainedHistoryIds)
+    }
+
+    @Test
+    fun `missing extra and changed first pickup warning fields are differences`() {
+        val pickup = one(3, PICKUP, n10)
+        val history = prefix(opening + pickup)
+        val attempt = ShadowAttempt(one(4, INCOMPLETE_PASS, n10), CurrentDecision.ACCEPTED)
+        val expected = ShadowFirstPickupTeam(pickup.id, "FIRST_PICKUP_WRONG_TEAM", n10, w, n)
+        val altered = listOf(
+            null,
+            expected.copy(eventId = opening.first().id),
+            expected.copy(reason = "INELIGIBLE_PLAYER"),
+            expected.copy(player = n11),
+            expected.copy(expectedTeam = n),
+            expected.copy(actualTeam = w),
+        )
+        for (warning in altered) {
+            val decision = comparator.compare(history, attempt) { state, event ->
+                val replay = replayStoredEvent(state, event)
+                if (event.id.value == pickup.id.toString()) replay.copy(firstPickupTeam = warning) else replay
+            }
+            assertEquals("DIFFERENCE", decision.outcome)
+            assertEquals("HISTORICAL_DISCREPANCY", decision.reason)
+            assertEquals(listOf(expected), decision.currentReplayDiscrepancies)
+            assertEquals(listOfNotNull(warning), decision.replayDiscrepancies)
+        }
+
+        val extra = comparator.compare(history, attempt) { state, event ->
+            val replay = replayStoredEvent(state, event)
+            if (event.id.value == opening.first().id.toString()) replay.copy(firstPickupTeam = expected) else replay
+        }
+        assertEquals("DIFFERENCE", extra.outcome)
+        assertEquals("HISTORICAL_DISCREPANCY", extra.reason)
+        assertEquals(listOf(expected, expected), extra.replayDiscrepancies)
+
+        val changedTime = comparator.compare(history, attempt) { state, event ->
+            val shifted = pickup.event.occurredAt.plusNanos(1)
+            replayStoredEvent(state, if (event.id.value == pickup.id.toString()) {
+                event.copy(occurredAt = MatchTime(shifted.epochSecond, shifted.nano))
+            } else event)
+        }
+        assertEquals("DIFFERENCE", changedTime.outcome)
+        assertEquals("HISTORICAL_PICKUP_JOURNAL", changedTime.reason)
+        assertEquals(true, changedTime.historyEqual)
+    }
+
+    @Test
+    fun `historical warning uses the next rally pull and raw temporary slot ID`() {
+        val goal = StoredEvent(id(104), 4, TwoPlayerEvent(w22, w10, SHADOW_START.plusSeconds(4), GOAL))
+        val pull = one(5, PULL, w22)
+        val slot = id(201)
+        val pickup = one(6, PICKUP, slot)
+        val release = one(7, INCOMPLETE_PASS, slot)
+        val journal = held + goal + pull + pickup
+        val point = PointTimeline.from(id(0), MatchStatus.IN_PROGRESS, journal).last().pointId
+        val lineup = PointLineup(1, listOf(
+            PointLineupTeam(w, listOf(PointLineupPlayer(w22), PointLineupTemporary(slot, 1, w10))),
+            PointLineupTeam(n, listOf(PointLineupPlayer(n11))),
+        ))
+        val frame = prefix(journal).copy(lineups = mapOf(point to lineup),
+            eventSlotIds = mapOf(pickup.id to setOf(slot), release.id to setOf(slot)))
+        val decision = comparator.compare(frame, ShadowAttempt(release, CurrentDecision.ACCEPTED))
+        val expected = ShadowFirstPickupTeam(pickup.id, "FIRST_PICKUP_WRONG_TEAM", slot, n, w)
+        assertEquals("MATCH", decision.outcome)
+        assertEquals(listOf(expected), decision.currentReplayDiscrepancies)
+        assertEquals(listOf(expected), decision.replayDiscrepancies)
+        assertEquals(journal.map { it.id }, decision.retainedHistoryIds)
+    }
+
+    @Test
+    fun `historical first pickup exception does not admit off-lineup actors or an invalid phase`() {
+        val pickup = one(3, PICKUP, n10)
+        val history = opening + pickup
+        val point = PointTimeline.from(id(0), MatchStatus.IN_PROGRESS, history).single().pointId
+        val lineup = PointLineup(1, listOf(
+            PointLineupTeam(w, listOf(PointLineupPlayer(w22), PointLineupPlayer(w10))),
+            PointLineupTeam(n, listOf(PointLineupPlayer(n11))),
+        ))
+        val frame = prefix(history).copy(lineups = mapOf(point to lineup))
+        val offLineup = comparator.compare(frame, ShadowAttempt(one(4, INCOMPLETE_PASS, n10), CurrentDecision.ACCEPTED))
+        val wrongPhase = compare(held + one(4, PICKUP, n10), one(5, INCOMPLETE_PASS, n10))
+        for (decision in listOf(offLineup, wrongPhase)) {
+            assertEquals("GAP", decision.outcome)
+            assertEquals("PREFIX_REJECTED", decision.reason)
+            assertEquals(emptyList(), decision.replayDiscrepancies)
+        }
     }
 
     @Test

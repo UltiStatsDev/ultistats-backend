@@ -1477,7 +1477,9 @@ class MatchEngineShadowIntegrationTest {
         f.confirm()
         val pull = f.one(PULL, "N11", 1)
         val brick = f.one(BRICK, "N11", 2)
-        val pickup = f.one(PICKUP, "W22", 3)
+        val pickup = f.one(PICKUP, "W22", 3).let { it.copy(occurredAt = it.occurredAt.plusNanos(123_456_789)) }
+        val v1 = "/api/v1/matches/${f.match}/events"
+        val v2 = "/api/v2/matches/${f.match}/events"
         val base = f.log()
         val newBatch = CreateEventBatchRequest(base.lastSequenceNumber, base.logRevision, listOf(pull, brick, pickup))
         val seeded = assertIs<EventBatchResult.Success>(events.appendBatch(f.match, newBatch, SUBSTITUTIONS))
@@ -1499,16 +1501,43 @@ class MatchEngineShadowIntegrationTest {
         val before = f.log()
         val beforePoint = lineups.read(f.match)!!.points.single()
         assertEquals(seeded.response.events.map { it.id }, before.events.map { it.id })
-        assertEquals(historicalPickup.participantId, assertIs<OnePlayerEventResponse>(before.events.last()).participantId)
-        assertEquals(EventBatchResult.Success(before, replayed = true), events.appendBatch(f.match, historicalBatch, SUBSTITUTIONS))
+        val rawPickup = readEventHttp(v2).path("events").last()
+        assertEquals(historicalPickup.eventId.toString(), rawPickup.path("id").asText())
+        assertEquals(historicalPickup.participantId.toString(), rawPickup.path("participantId").asText())
+        assertEquals(historicalPickup.occurredAt.toString(), rawPickup.path("occurredAt").asText())
+        assertEquals("PICKUP", rawPickup.path("type").asText())
+        assertEquals(3, rawPickup.path("sequenceNumber").asInt())
+        assertEquals(json.readTree(json.writeValueAsString(before)), writeEventHttp("$v2/batch", historicalBatch, 200))
         assertTrue(assertIs<EventCommandResult.Success>(events.create(f.match, historicalPickup, SUBSTITUTIONS)).replayed)
 
+        val expected = ShadowFirstPickupTeam(requireNotNull(historicalPickup.eventId), "FIRST_PICKUP_WRONG_TEAM",
+            historicalPickup.participantId, f.teamIds.first(), f.teamIds.last())
+        fun checkWarning(holder: UUID?, score: List<Int>, retained: List<UUID>) {
+            if (!enabled) return
+            val report = evidence.reports.last()
+            val expectedWarnings = if (retained.isEmpty()) emptyList() else listOf(expected)
+            assertEquals(expectedWarnings, report.currentReplayDiscrepancies)
+            assertEquals(expectedWarnings, report.replayDiscrepancies)
+            assertEquals(true, report.historyEqual)
+            assertEquals(retained, report.retainedHistoryIds)
+            assertEquals(holder, report.currentHolderId)
+            assertEquals(holder, report.engineHolderId)
+            assertEquals(if (holder == null) null else "FIRST_PULLING", report.enginePossession)
+            assertEquals(score, report.currentScore)
+            assertEquals(score, report.engineScore)
+            assertEquals(retained.isNotEmpty(), "historical_pickup_journal" in report.compared)
+        }
+
+        val prefixIds = before.events.map { it.id }
         val pass = f.two(PASS, "N10", "N9", 4)
         val goal = f.two(GOAL, "N9", "N11", 5)
-        f.accept(pass)
-        game.row("PASS", outcome = "GAP", reason = "PREFIX_FIRST_PICKUP_WRONG_TEAM")
-        f.accept(goal)
-        game.row("GOAL", outcome = "GAP", reason = "PREFIX_FIRST_PICKUP_WRONG_TEAM")
+        val withPassIds = prefixIds + requireNotNull(pass.eventId)
+        writeEventHttp(v1, pass, 201)
+        game.row("PASS", phase = "IN_POSSESSION")
+        checkWarning(f.actors.getValue("N9"), listOf(0, 0), prefixIds)
+        writeEventHttp(v1, goal, 201)
+        game.row("GOAL", phase = "AWAITING_PULL")
+        checkWarning(null, listOf(0, 1), withPassIds)
         assertEquals(before.events, f.log().events.take(3))
         val point = lineups.read(f.match)!!.points.first()
         assertEquals(beforePoint.pointId, point.pointId)
@@ -1537,7 +1566,33 @@ class MatchEngineShadowIntegrationTest {
         assertTrue(preview.changedEvents.any { it.eventId == pull.eventId })
         assertNotNull(lineups.correctStarter(f.match, point.pointId, correction, SUBSTITUTIONS))
         assertEquals(before.events[2], f.log().events[2])
-        game.assertQuiet(legacy = mapOf("historicalPickup" to before.events.last(), "actualScore" to f.score(),
+        assertEquals(rawPickup, readEventHttp(v2).path("events")[2])
+
+        fun undo(eventId: UUID?, phase: String): JsonNode {
+            val command = UndoEventRequest(UUID.randomUUID(), eventId, readEventHttp(v2).path("logRevision").asLong())
+            return writeEventHttp("$v2/undo", command, 200).also {
+                assertEquals("APPLIED", it.path("outcome").asText())
+                assertEquals(it, writeEventHttp("$v2/undo", command, 200))
+                game.row("UNDO", phase = phase)
+            }
+        }
+        val undoGoal = undo(goal.eventId, "IN_POSSESSION")
+        checkWarning(f.actors.getValue("N9"), listOf(0, 0), withPassIds)
+        assertEquals(listOf(0, 0), f.score())
+        undo(pass.eventId, "IN_POSSESSION")
+        checkWarning(historicalPickup.participantId, listOf(0, 0), prefixIds)
+        assertEquals(rawPickup, readEventHttp(v2).path("events").last())
+        undo(historicalPickup.eventId, "AWAITING_PICKUP")
+        checkWarning(null, listOf(0, 0), emptyList())
+        val afterUndo = readEventHttp(v2)
+        assertEquals(prefixIds.take(2).map(UUID::toString), afterUndo.path("events").map { it.path("id").asText() })
+        val wrongNew = historicalPickup.copy(eventId = UUID.randomUUID())
+        assertFirstPickupProblem(writeEventHttp(v1, wrongNew, 409), "PICKUP_REQUIRED")
+        game.row("PICKUP", reason = "INELIGIBLE_PLAYER", current = "WRITE_REJECTED", phase = "AWAITING_PICKUP")
+        checkWarning(null, listOf(0, 0), emptyList())
+        assertEquals(afterUndo, readEventHttp(v2))
+        game.assertQuiet(legacy = mapOf("historicalPickup" to rawPickup, "warning" to expected,
+            "scoreAfterGoal" to listOf(0, 1), "undoGoal" to undoGoal, "scoreAfterUndo" to f.score(),
             "oldReceiptReplayed" to retried.replayed, "portableCopyRetainedPickup" to true, "sameTeamStarterCorrection" to true))
     }
 
