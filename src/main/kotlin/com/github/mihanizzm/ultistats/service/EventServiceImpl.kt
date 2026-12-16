@@ -396,7 +396,7 @@ class EventServiceImpl(
                     if (sequenceError != null) substitutionConflict(sequenceError.problem.detail)
                     if (lineup == null) substitutionConflict("Confirm the active point before substituting")
                 }
-                lineup?.validateWrite(match, prefix, command.event, append = true,
+                lineup?.validateWrite(match, prefix, command.event,
                     introductionId = command.id.takeIf { command.createsReserve },
                 )?.let(incomingSlots::add)
             } catch (problem: PointLineupRejectedException) {
@@ -486,7 +486,7 @@ class EventServiceImpl(
         possessionChangeWrites.rejection(event.type)?.let { return EventCommandResult.Conflict(it) }
         val active = activeEvents(matchId).map { it.toStored() }
         val lineup = pointLineups.journal(matchId)
-        lineup?.validateWrite(match, active.takeWhile { it.id != eventId }, event, append = false)
+        lineup?.validateWrite(match, active.takeWhile { it.id != eventId }, event)
         completionHistory.mutationConflict(match, active, existing.toStored(), event)?.let {
             return EventCommandResult.Conflict(it)
         }

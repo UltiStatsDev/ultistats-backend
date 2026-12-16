@@ -1,4 +1,12 @@
-# Edit a confirmed next point lineup
+# Point lineups
+
+A successful, complete GET `/api/v1/matches/{matchId}/point-lineups` carries the canonical point IDs and `logRevision`. An explicit `lineup: null` for the current point means it has no confirmed lineup. A failed or incomplete read leaves the lineup unknown. Refresh both snapshots if the point or revision differs from the journal.
+
+An eligible match-roster player can record PULL on an unconfirmed `NEXT` point even when an earlier point had a confirmed lineup. After PULL, that point has the same `pointId`, status `ACTIVE`, and the saved `pullEventId`. Its lineup remains null. Confirmed points use their own effective lineup, and existing capability requirements still apply to the journal. Substitutions require a confirmed active point.
+
+A fresh confirmation needs the current log revision and a canonical `NEXT` point. After a successful PULL, a fresh confirmation returns HTTP 409 `EVENT_LOG_STALE` with the old log revision or `POINT_LINEUP_CONFLICT` with the current revision. Omitting `expectedLineupRevision` and replaying the same previously confirmed selection can still return that saved lineup for a canonical point.
+
+## Edit a confirmed next point lineup
 
 Public GET `/api/v1/matches/{matchId}/point-lineups` gives the canonical points and journal revision. If `nextLineupEditsWriteEnabled` is true, staff can edit the confirmed point whose status is `NEXT` and whose `pullEventId` is null. False means the server supports edits with point lineup writes disabled. A missing field means the server does not advertise the edit contract.
 

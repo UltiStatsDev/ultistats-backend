@@ -25,7 +25,6 @@ import com.github.mihanizzm.ultistats.service.EventService
 import com.github.mihanizzm.ultistats.service.MatchService
 import com.github.mihanizzm.ultistats.service.PlayerService
 import com.github.mihanizzm.ultistats.service.PointLineupClient.LINEUPS
-import com.github.mihanizzm.ultistats.service.PointLineupRejectedException
 import com.github.mihanizzm.ultistats.service.PointLineupService
 import com.github.mihanizzm.ultistats.service.TeamPlayerService
 import com.github.mihanizzm.ultistats.service.TeamService
@@ -150,37 +149,36 @@ class MatchEngineShadowIntegrationTest {
         s3.accept(s3.one(PULL, "N11", 1))
         row("S3", "PULL N11 from roster", "ACCEPTED", "MATCH", phase = "AWAITING_PICKUP")
 
-        val beforeNextPull = s1.log()
-        val nextPull = s1.one(PULL, "W5", 6)
-        assertIs<EventCommandResult.BadRequest>(s1.create(s1.two(PASS, "W22", "N10", 6)))
-        assertEquals(beforeNextPull, s1.log())
-        row("S4 context", "factory rejection on NEXT without an authoritative prefix", "FACTORY_REJECTED", "GAP",
-            "FACTORY_PREFIX_UNAVAILABLE")
-        assertFailsWith<PointLineupRejectedException> { s1.create(nextPull) }
-        assertEquals(beforeNextPull, s1.log())
-        row("S4", "PULL W5 from roster", "LINEUP_REJECTED", "DIFFERENCE", "DECISION", phase = "AWAITING_PICKUP")
-
+        val beforeUndo = s1.log()
         val undo = assertIs<UndoCommandResult.Recorded>(events.undo(s1.match,
-            UndoEventRequest(UUID.randomUUID(), goal.eventId, beforeNextPull.logRevision), LINEUPS,
+            UndoEventRequest(UUID.randomUUID(), goal.eventId, beforeUndo.logRevision), LINEUPS,
         ))
         assertEquals(UndoCommandOutcome.APPLIED, undo.response.outcome)
-        assertEquals(beforeNextPull.events.dropLast(1), s1.log().events)
+        assertEquals(beforeUndo.events.dropLast(1), s1.log().events)
         assertEquals(listOf(0, 0), s1.score())
         assertEquals(1L, lineups.read(s1.match)!!.points.single().lineup?.revision)
         row("S5", "UNDO GOAL", "ACCEPTED", "MATCH", phase = "IN_POSSESSION", holder = "LAST_RECEIVER", score = listOf(0, 0))
         if (enabled) assertEquals("CONFIRMED", awaitRow(capture, observed - 1).path("engineLineup").asText())
 
-        s1.accept(s1.two(GOAL, "W10", "W7", 7))
-        row("S4 control", "restore five-action prefix", "ACCEPTED", "MATCH")
-        s1.confirm(next = true)
-        s1.accept(s1.one(PULL, "W5", 8))
-        row("S4 control", "PULL W5 with confirmed lineup", "ACCEPTED", "MATCH", phase = "AWAITING_PICKUP")
+        val absent = fixture().also { it.reachNext { step -> row("S4 setup", step, "ACCEPTED", "MATCH") } }
+        val beforeNextPull = absent.log()
+        assertEquals(null, lineups.read(absent.match)!!.points.last().lineup)
+        assertIs<EventCommandResult.BadRequest>(absent.create(absent.two(PASS, "W22", "N10", 6)))
+        assertEquals(beforeNextPull, absent.log())
+        row("S4 context", "factory rejection on NEXT without an authoritative prefix", "FACTORY_REJECTED", "GAP",
+            "FACTORY_PREFIX_UNAVAILABLE")
+        absent.accept(absent.one(PULL, "W5", 6))
+        assertEquals(6, absent.log().events.size)
+        row("S4", "PULL W5 from roster", "ACCEPTED", "MATCH", phase = "AWAITING_PICKUP")
+        if (enabled) assertEquals("ABSENT", awaitRow(capture, observed - 1).path("engineLineup").asText())
 
-        val unavailable = fixture().also { it.reachPickup { step -> row("S4 unavailable setup", step, "ACCEPTED", "MATCH") } }
-        unavailable.accept(unavailable.two(PASS, "W22", "W10", 4))
-        row("S4 unavailable setup", "PASS W22 to W10", "ACCEPTED", "MATCH")
-        unavailable.accept(unavailable.two(GOAL, "W10", "W7", 5))
-        row("S4 unavailable setup", "GOAL W10 to W7", "ACCEPTED", "MATCH")
+        val confirmed = fixture().also { it.reachNext { step -> row("S4 control setup", step, "ACCEPTED", "MATCH") } }
+        confirmed.confirm(next = true)
+        confirmed.accept(confirmed.one(PULL, "W5", 6))
+        row("S4 control", "PULL W5 with confirmed lineup", "ACCEPTED", "MATCH", phase = "AWAITING_PICKUP")
+        if (enabled) assertEquals("CONFIRMED", awaitRow(capture, observed - 1).path("engineLineup").asText())
+
+        val unavailable = fixture().also { it.reachNext { step -> row("S4 unavailable setup", step, "ACCEPTED", "MATCH") } }
         unavailable.confirm(next = true, temporary = true)
         unavailable.accept(unavailable.one(PULL, "W5", 6))
         assertEquals(6, unavailable.log().events.size)
@@ -328,6 +326,13 @@ class MatchEngineShadowIntegrationTest {
                 accept(request)
                 after(step)
             }
+        }
+        fun reachNext(after: (String) -> Unit) {
+            reachPickup(after)
+            accept(two(PASS, "W22", "W10", 4))
+            after("PASS W22 to W10")
+            accept(two(GOAL, "W10", "W7", 5))
+            after("GOAL W10 to W7")
         }
         fun confirm(next: Boolean = false, temporary: Boolean = false) {
             val state = requireNotNull(lineups.read(match))
