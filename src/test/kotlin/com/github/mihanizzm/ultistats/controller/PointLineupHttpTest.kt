@@ -18,6 +18,7 @@ import com.github.mihanizzm.ultistats.service.PlayerService
 import com.github.mihanizzm.ultistats.service.TeamPlayerService
 import com.github.mihanizzm.ultistats.service.TeamService
 import com.github.mihanizzm.ultistats.service.statistics.StatisticsService
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
@@ -1592,8 +1593,17 @@ class PointLineupHttpTest {
         }
         val points = get(fixture.path)
         assertEquals(listOf("COMPLETED", "NEXT"), points["points"].map { it["status"].asText() })
-        assertEquals("POINT_LINEUP_CONFLICT", response(send("POST", journal, pull + ("eventId" to UUID.randomUUID()) +
-            ("occurredAt" to startedAt.plusSeconds(10).toString()), login, capability = "1"), 409)["code"].asText())
+        val next = points["points"].last()
+        assertTrue(next.has("lineup") && next["lineup"].isNull)
+        val nextPull = eventBody(UUID.randomUUID(), "PULL", right).at(10)
+        assertEquals("POINT_LINEUP_CLIENT_REQUIRED",
+            response(send("POST", journal, nextPull, login), 409)["code"].asText())
+        response(send("POST", journal, nextPull, login, capability = "1"), 201)
+        val active = get(fixture.path)["points"].last()
+        assertEquals(next["pointId"], active["pointId"])
+        assertEquals("ACTIVE", active["status"].asText())
+        assertEquals(nextPull["eventId"].toString(), active["pullEventId"].asText())
+        assertTrue(active.has("lineup") && active["lineup"].isNull)
         val match = get(fixture.matchPath)
         val leftStats = response(send("GET", "${fixture.matchPath}/statistics", session = login), 200)["teams"].single { it["teamId"].asText() == fixture.teamIds[0].toString() }
         assertEquals(1, leftStats["attack"]["score"].asInt())
@@ -1601,6 +1611,159 @@ class PointLineupHttpTest {
         assertTrue(leftStats["participants"].none { it["participantId"].asText() == slot.toString() })
         assertEquals(2, leftStats["participants"].count { it["kind"].asText() == "UNKNOWN" })
         assertEquals(1, match["teams"].single { it["teamId"].asText() == fixture.teamIds[0].toString() }["teamScore"].asInt())
+    }
+
+    @Test
+    fun `a point without a lineup accepts a roster pull between confirmed points`() {
+        val fixture = fixture(rosterSize = 4, playersPerTeam = 3)
+        val (w22, w10, w7, w5) = fixture.leftPlayers
+        val (n11, n10, n9, n8) = fixture.rightPlayers
+        val journal = "${fixture.matchPath}/events".replace("/v1/", "/v2/")
+        fun append(body: Map<String, Any>, status: Int) =
+            response(send("POST", "$journal/batch", body, login, capability = "2"), status)
+        fun action(type: String, from: UUID, second: Long, to: UUID? = null) =
+            eventBody(UUID.randomUUID(), type, from, to).at(second)
+        fun pointPath(point: JsonNode) = "${fixture.path}/${point["pointId"].asText()}"
+        fun confirmAt(point: JsonNode, body: Map<String, Any>, status: Int) =
+            response(send("PUT", pointPath(point), body, login), status)
+        fun scores() = fixture.teamIds.map { id ->
+            get(fixture.matchPath)["teams"].single { it["teamId"].asText() == id.toString() }["teamScore"].asInt()
+        }
+
+        val first = get(fixture.path)["points"].single()
+        val firstSelection = fixture.selection(
+            left = listOf(w22, w10, w7).map(::player), right = listOf(n11, n10, n9).map(::player),
+        )
+        val firstConfirmed = confirmAt(first, firstSelection, 200)
+        append(batch(0, 0,
+            action("PULL", n11, 1),
+            action("BRICK", n11, 2),
+            action("PICKUP", w22, 3),
+            action("PASS", w22, 4, w10),
+            action("GOAL", w10, 5, w7),
+        ), 201)
+        val beforePull = get(fixture.path)
+        val second = beforePull["points"].last()
+        assertEquals(listOf(1, 0), scores())
+        assertEquals(1L, beforePull["logRevision"].asLong())
+        assertEquals(listOf("COMPLETED", "NEXT"), beforePull["points"].map { it["status"].asText() })
+        assertEquals(firstConfirmed["lineup"], beforePull["points"].first()["lineup"])
+        assertTrue(second.has("lineup") && second["lineup"].isNull)
+
+        val secondPull = action("PULL", w5, 6)
+        val pickup = action("PICKUP", n10, 7)
+        val replaceWithoutLineup = action("PLAYER_SUBSTITUTION", n10, 8, n9)
+        val beforeJournal = get(journal)
+        val rejected = append(batch(5, 1, secondPull, pickup, replaceWithoutLineup), 409)
+        assertEquals("POINT_SUBSTITUTION_CONFLICT", rejected["code"].asText())
+        assertEquals(2, rejected["eventIndex"].asInt())
+        assertEquals(beforeJournal, get(journal))
+        assertEquals(beforePull, get(fixture.path))
+
+        val pullBatch = batch(5, 1, secondPull)
+        val accepted = append(pullBatch, 201)
+        assertEquals("PULL", accepted["events"].single()["type"].asText())
+        assertEquals(w5.toString(), accepted["events"].single()["participantId"].asText())
+        assertEquals(accepted, append(pullBatch, 200))
+        val afterPull = get(fixture.path)
+        val active = afterPull["points"].last()
+        assertEquals(2L, afterPull["logRevision"].asLong())
+        assertEquals(second["pointId"], active["pointId"])
+        assertEquals("ACTIVE", active["status"].asText())
+        assertEquals(secondPull["eventId"].toString(), active["pullEventId"].asText())
+        assertTrue(active.has("lineup") && active["lineup"].isNull)
+        assertEquals("EVENT_LOG_STALE", append(batch(5, 1, action("PULL", w22, 6)), 409)["code"].asText())
+        val lateSelection = firstSelection + ("expectedLogRevision" to 1)
+        assertEquals("EVENT_LOG_STALE", confirmAt(second, lateSelection, 409)["code"].asText())
+        assertEquals("POINT_LINEUP_CONFLICT", confirmAt(second, lateSelection + ("expectedLogRevision" to 2), 409)["code"].asText())
+        assertEquals(firstConfirmed["lineup"], confirmAt(first, firstSelection, 200)["lineup"])
+        assertEquals(afterPull, get(fixture.path))
+
+        val pass = action("PASS", n10, 8, n9)
+        val goal = action("GOAL", n9, 9, n11)
+        append(batch(6, 2, pickup, pass, goal), 201)
+        assertEquals(listOf(1, 1), scores())
+        val undoGoal = undo(goal, 3)
+        val undoResult = response(send("POST", "$journal/undo", undoGoal, login, capability = "2"), 200)
+        assertEquals("APPLIED", undoResult["outcome"].asText())
+        assertEquals(undoResult, response(send("POST", "$journal/undo", undoGoal, login, capability = "2"), 200))
+        assertEquals(listOf(1, 0), scores())
+        val reopened = get(fixture.path)["points"].last()
+        assertEquals(second["pointId"], reopened["pointId"])
+        assertEquals("ACTIVE", reopened["status"].asText())
+        assertTrue(reopened.has("lineup") && reopened["lineup"].isNull)
+        val newGoal = action("GOAL", n9, 9, n11)
+        val restored = get(journal)
+        append(batch(restored["lastSequenceNumber"].asInt(), restored["logRevision"].asLong(), newGoal), 201)
+
+        val thirdSnapshot = get(fixture.path)
+        val third = thirdSnapshot["points"].last()
+        val thirdSelection = fixture.selection(
+            revision = thirdSnapshot["logRevision"].asLong(),
+            left = listOf(w22, w10, w5).map(::player), right = listOf(n11, n10, n8).map(::player),
+        )
+        val thirdConfirmed = confirmAt(third, thirdSelection, 200)
+        assertEquals("NEXT", thirdConfirmed["status"].asText())
+        assertEquals("POINT_LINEUP_CONFLICT", confirmAt(third, thirdSelection + ("expectedLineupRevision" to 0), 409)["code"].asText())
+        val beforeThirdPull = get(journal)
+        val sequence = beforeThirdPull["lastSequenceNumber"].asInt()
+        val revision = beforeThirdPull["logRevision"].asLong()
+        assertEquals("POINT_LINEUP_CONFLICT",
+            append(batch(sequence, revision, action("PULL", n9, 10)), 409)["code"].asText())
+        assertEquals(beforeThirdPull, get(journal))
+        append(batch(sequence, revision, action("PULL", n8, 10)), 201)
+
+        val final = get(fixture.path)
+        assertEquals(listOf("COMPLETED", "COMPLETED", "ACTIVE"), final["points"].map { it["status"].asText() })
+        assertEquals(firstConfirmed["lineup"], final["points"][0]["lineup"])
+        assertTrue(final["points"][1].has("lineup") && final["points"][1]["lineup"].isNull)
+        assertEquals(thirdConfirmed["lineup"], final["points"][2]["lineup"])
+        assertEquals(listOf(1, 1), scores())
+    }
+
+    @Test
+    fun `the first point can start from the roster with explicit absence of a lineup`() {
+        val fixture = fixture()
+        val before = get(fixture.path)["points"].single()
+        assertEquals("NEXT", before["status"].asText())
+        assertTrue(before.has("lineup") && before["lineup"].isNull)
+        event(fixture, "PULL", fixture.rightPlayers.first())
+        val after = get(fixture.path)["points"].single()
+        assertEquals(before["pointId"], after["pointId"])
+        assertEquals("ACTIVE", after["status"].asText())
+        assertTrue(after.has("lineup") && after["lineup"].isNull)
+    }
+
+    @Test
+    fun `a failed lineup lookup does not permit a roster pull`() {
+        val source = requireNotNull(jdbc.dataSource)
+        assumeTrue(source.connection.use { it.metaData.url.startsWith("jdbc:h2:mem:") })
+        val fixture = fixture()
+        val (w22, w10) = fixture.leftPlayers
+        val n11 = fixture.rightPlayers.first()
+        confirm(fixture, listOf(player(w22), player(w10)), listOf(player(n11)))
+        val journal = "${fixture.matchPath}/events".replace("/v1/", "/v2/")
+        val pull = eventBody(UUID.randomUUID(), "PULL", n11).at(1)
+        val pickup = eventBody(UUID.randomUUID(), "PICKUP", w22).at(2)
+        val goal = eventBody(UUID.randomUUID(), "GOAL", w22, w10).at(3)
+        response(send("POST", "$journal/batch", batch(0, 0, pull, pickup, goal), login, capability = "2"), 201)
+        val before = get(fixture.path)
+        val rows = journalRows(fixture)
+        val nextPull = batch(3, 1, eventBody(UUID.randomUUID(), "PULL", w22).at(4))
+
+        // Interrupt the lineup query in the embedded test database while keeping the journal and roster readable.
+        jdbc.execute("ALTER TABLE match_point_lineups RENAME COLUMN revision TO unavailable_revision")
+        try {
+            assertEquals(500, send("GET", fixture.path).statusCode())
+            assertEquals(500, send("POST", "$journal/batch", nextPull, login, capability = "2").statusCode())
+            assertEquals(rows, journalRows(fixture))
+        } finally {
+            jdbc.execute("ALTER TABLE match_point_lineups RENAME COLUMN unavailable_revision TO revision")
+        }
+
+        assertEquals(before, get(fixture.path))
+        assertTrue(before["points"].last()["lineup"].isNull)
+        response(send("POST", "$journal/batch", nextPull, login, capability = "2"), 201)
     }
 
     @Test
@@ -3151,7 +3314,7 @@ class PointLineupHttpTest {
             })
     }
 
-    private fun fixture(start: Boolean = true, rosterSize: Int = 2): Fixture {
+    private fun fixture(start: Boolean = true, rosterSize: Int = 2, playersPerTeam: Int = 2): Fixture {
         val teamIds = List(2) { UUID.randomUUID() }.onEach { teams.create(Team(it, "Point lineup team")) }
         val roster = teamIds.map { team ->
             List(rosterSize) { UUID.randomUUID() }.onEach {
@@ -3160,7 +3323,7 @@ class PointLineupHttpTest {
             }
         }
         val id = UUID.randomUUID()
-        matches.create(Match(id, teamIds, playersPerTeam = 2))
+        matches.create(Match(id, teamIds, playersPerTeam = playersPerTeam))
         if (start) matches.startMatch(id, startedAt)
         return Fixture(id, teamIds, roster[0], roster[1])
     }

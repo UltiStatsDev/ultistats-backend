@@ -129,7 +129,7 @@ class ConfirmedJournal(
     val slotIds: Set<UUID> get() = slotPoints.keys
 
     fun validateWrite(
-        match: Match, prefix: List<StoredEvent>, event: Event, append: Boolean, introductionId: UUID? = null,
+        match: Match, prefix: List<StoredEvent>, event: Event, introductionId: UUID? = null,
     ): IntroducedPointSlot? {
         val actors = event.actors()
         if (actors.isEmpty()) return null
@@ -145,7 +145,6 @@ class ConfirmedJournal(
         val initial = lineups[point.pointId]?.teams
         if (initial == null) {
             if (event.type == EventType.PLAYER_SUBSTITUTION) substitutionConflict("Confirm the active point before substituting")
-            if (append && event.type == EventType.PULL) conflict("Confirm the next point lineup before recording PULL")
             if (hasSlot) conflict("Temporary actors must belong to the current confirmed point")
             return null
         }
