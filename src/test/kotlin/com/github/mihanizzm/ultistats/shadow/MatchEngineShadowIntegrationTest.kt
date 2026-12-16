@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.SerializationFeature
 import com.fasterxml.jackson.databind.node.BooleanNode
+import com.github.mihanizzm.ultistats.controller.POINT_LINEUPS_HEADER
 import com.github.mihanizzm.ultistats.dto.request.ConfirmPointLineupPlayer
 import com.github.mihanizzm.ultistats.dto.request.ConfirmPointLineupRequest
 import com.github.mihanizzm.ultistats.dto.request.ConfirmPointLineupTeam
@@ -16,6 +17,8 @@ import com.github.mihanizzm.ultistats.dto.request.SystemEventRequest
 import com.github.mihanizzm.ultistats.dto.request.TeamEventRequest
 import com.github.mihanizzm.ultistats.dto.request.UndoEventRequest
 import com.github.mihanizzm.ultistats.dto.response.UndoCommandOutcome
+import com.github.mihanizzm.ultistats.dto.response.TwoPlayerEventResponse
+import com.github.mihanizzm.ultistats.fixture.LegacyDomainHttpSecurity
 import com.github.mihanizzm.ultistats.model.EventEntity
 import com.github.mihanizzm.ultistats.model.MatchParticipantKind
 import com.github.mihanizzm.ultistats.model.PointLineupTemporary
@@ -24,6 +27,7 @@ import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
 import com.github.mihanizzm.ultistats.service.MatchAnnouncementService
 import com.github.mihanizzm.ultistats.model.events.EventType
 import com.github.mihanizzm.ultistats.model.events.EventType.*
+import com.github.mihanizzm.ultistats.model.events.PointStatus
 import com.github.mihanizzm.ultistats.model.events.TeamEvent
 import com.github.mihanizzm.ultistats.model.events.TwoPlayerEvent
 import com.github.mihanizzm.ultistats.service.EventService
@@ -43,6 +47,7 @@ import org.junit.jupiter.api.extension.ExtendWith
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc
 import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Import
@@ -50,8 +55,12 @@ import org.springframework.context.annotation.Primary
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.system.CapturedOutput
 import org.springframework.boot.test.system.OutputCaptureExtension
+import org.springframework.http.MediaType
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.ActiveProfiles
+import org.springframework.test.web.servlet.MockMvc
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
 import org.springframework.transaction.support.TransactionTemplate
 import java.nio.file.Files
 import java.nio.file.Path
@@ -78,7 +87,8 @@ import kotlin.test.assertTrue
     "ultistats.possession-change.write-enabled=true",
     "spring.datasource.url=jdbc:h2:mem:match-engine-shadow;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
 ])
-@Import(ShadowTestEvidence::class, ShadowFixtures::class)
+@AutoConfigureMockMvc
+@Import(ShadowTestEvidence::class, ShadowFixtures::class, LegacyDomainHttpSecurity::class)
 @ActiveProfiles("point-lineup-h2")
 @ExtendWith(OutputCaptureExtension::class)
 class MatchEngineShadowIntegrationTest {
@@ -92,6 +102,7 @@ class MatchEngineShadowIntegrationTest {
     @Autowired private lateinit var json: ObjectMapper
     @Autowired private lateinit var evidence: ShadowTestEvidence
     @Autowired private lateinit var transactions: TransactionTemplate
+    @Autowired private lateinit var mvc: MockMvc
     private val enabled = System.getenv("ULTISTATS_MATCH_ENGINE_SHADOW_ENABLED") == "true"
 
     @Test
@@ -99,7 +110,7 @@ class MatchEngineShadowIntegrationTest {
         if (enabled) {
             val location = Class.forName("org.ultistats.engine.MatchEngineKt").protectionDomain.codeSource.location.toURI()
             val sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(Path.of(location))))
-            assertEquals("07bff2db241b3e4f2d9b7a9e66170270192da3407daa14b0bb9c868138eb4d41", sha256)
+            assertEquals("0e6f84654ed2085ad727a6c03705be7c6d29870df0fa98c8a7fcd06cfce09c83", sha256)
         }
         val rows = mutableListOf<Map<String, Any?>>()
         var observed = 0
@@ -115,6 +126,7 @@ class MatchEngineShadowIntegrationTest {
             assertFalse(result.has("engineScore"))
             assertFalse(result.has("retainedHistoryIds"))
             assertFalse(result.has("replayDiscrepancies"))
+            assertFalse(result.has("currentReplayDiscrepancies"))
             assertEquals(current, result.path("current").asText(), "$label $step")
             assertEquals(outcome, result.path("outcome").asText(), "$label $step")
             reason?.let { assertEquals(it, result.path("reason").asText(), "$label $step") }
@@ -239,13 +251,18 @@ class MatchEngineShadowIntegrationTest {
 
         val s6 = fixtures.create().also { it.reachPickup { step -> row("S6 setup", step, "ACCEPTED", "MATCH") } }
         val beforeWrongGoal = s6.log()
-        val rejectedGoal = assertIs<EventCommandResult.Conflict>(s6.create(s6.two(GOAL, "W10", "W7", 4)))
-        assertEquals("EVENT_HOLDER_MISMATCH", rejectedGoal.problem.code.name)
+        val wrongGoal = s6.two(GOAL, "W10", "W7", 4)
+        val problem = json.readTree(mvc.perform(post("/api/v1/matches/${s6.match}/events")
+            .header(POINT_LINEUPS_HEADER, "4").contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(wrongGoal)))
+            .andExpect(status().isConflict).andReturn().response.contentAsString)
+        assertEquals("EVENT_HOLDER_MISMATCH", problem.path("code").asText())
+        assertNull(lineups.read(s6.match)?.points?.single()?.closingEventId)
         assertEquals(beforeWrongGoal, s6.log())
         assertEquals(listOf(0, 0), s6.score())
         row("S6", "GOAL W10 to W7 before pass", "WRITE_REJECTED", "MATCH", "HOLDER_MISMATCH",
             phase = "IN_POSSESSION", holder = "LAST_PICKUP", score = listOf(0, 0))
-        rows.add(mapOf("scenario" to "S6", "step" to "strict new rejection", "backendReason" to rejectedGoal.problem.code.name,
+        rows.add(mapOf("scenario" to "S6", "step" to "strict new rejection", "backendReason" to problem.path("code").asText(),
             "backendScore" to s6.score(), "journalUnchanged" to true, "backendGameplayRevision" to beforeWrongGoal.logRevision))
         s6.accept(s6.two(PASS, "W22", "W10", 5))
         row("S6 downstream", "PASS from the unchanged holder", "ACCEPTED", "MATCH",
@@ -261,38 +278,99 @@ class MatchEngineShadowIntegrationTest {
         row("S7", "PASS after persisted announcement pair", "ACCEPTED", "MATCH", phase = "IN_POSSESSION")
         s7.accept(s7.two(GOAL, "W10", "W7", 7))
         assertEquals(listOf(1, 0), s7.score())
-        row("S7", "GOAL after PASS W22 to W10", "ACCEPTED", "MATCH", score = listOf(1, 0))
+        row("S7", "GOAL after PASS W22 to W10", "ACCEPTED", "MATCH", score = listOf(1, 0))?.let {
+            assertTrue(it.replayDiscrepancies.isEmpty())
+            assertTrue(it.currentReplayDiscrepancies.isEmpty())
+        }
         assertEquals(emptyList(), announcements.list(s7.match))
         assertEquals(1, s7.stats().timeStatistics.announcements.getValue(null).count)
 
-        val old = fixtures.create().also { it.reachPickup { step -> row("S7 history setup", step, "ACCEPTED", "MATCH") } }
-        old.accept(AnnouncementStartRequest(ANNOUNCEMENT_START, SHADOW_START.plusSeconds(4), null, UUID.randomUUID()))
-        row("S7 history setup", "legacy START write", "ACCEPTED", "DIFFERENCE", "ACTION_NOT_ALLOWED")
-        old.accept(SystemEventRequest(ANNOUNCEMENT_END, SHADOW_START.plusSeconds(5), UUID.randomUUID()))
-        row("S7 history setup", "legacy END write", "ACCEPTED", "DIFFERENCE", "ACTION_NOT_ALLOWED")
-        val historicalGoal = UUID.randomUUID()
-        transactions.executeWithoutResult {
-            eventRepository.insert(EventEntity.fromDomain(historicalGoal, old.match, 6, TwoPlayerEvent(
-                old.actors.getValue("W10"), old.actors.getValue("W7"), SHADOW_START.plusSeconds(7), GOAL,
-            )))
-            jdbc.update("UPDATE matches SET event_log_revision = event_log_revision + 1 WHERE id = ?", old.match)
-            matches.recalculateScore(old.match)
-        }
-        val historical = old.log().events
-        assertEquals(listOf(PULL, BRICK, PICKUP, ANNOUNCEMENT_START, ANNOUNCEMENT_END, GOAL), historical.map { it.type })
-        assertEquals(historicalGoal, historical.last().id)
-        assertEquals(listOf(1, 0), old.score())
-        old.accept(old.one(PULL, "W5", 8))
-        val replay = row("S7 history", "new PULL after retained old GOAL with no PASS", "ACCEPTED", "DIFFERENCE",
-            "HISTORICAL_DISCREPANCY", score = listOf(1, 0))
-        assertEquals(historical, old.log().events.dropLast(1))
-        replay?.let {
-            assertEquals(listOf(1, 0), it.currentScore)
-            assertEquals(mapOf(historicalGoal to "HOLDER_MISMATCH"), it.replayDiscrepancies)
-            assertEquals(historical.map { event -> event.id }, it.retainedHistoryIds)
-            rows.add(mapOf("scenario" to "S7 history", "step" to "confirmed replay evidence",
-                "retainedEventIds" to it.retainedHistoryIds, "retainedEventTypes" to historical.map { event -> event.type },
-                "discrepancies" to it.replayDiscrepancies, "score" to it.engineScore))
+        for (markers in listOf(false, true)) {
+            val label = if (markers) "H3" else "H2"
+            val old = fixtures.create().also { it.reachPickup { step -> row(label, step, "ACCEPTED", "MATCH") } }
+            if (markers) {
+                val start = AnnouncementStartRequest(ANNOUNCEMENT_START, SHADOW_START.plusSeconds(4), null, UUID.randomUUID())
+                old.accept(start)
+                row(label, "legacy START write", "ACCEPTED", "DIFFERENCE", "ACTION_NOT_ALLOWED")
+                old.accept(SystemEventRequest(ANNOUNCEMENT_END, SHADOW_START.plusSeconds(5), UUID.randomUUID()))
+                row(label, "legacy END write", "ACCEPTED", "DIFFERENCE", "ACTION_NOT_ALLOWED")
+                assertEquals(1, old.stats().timeStatistics.announcements.getValue(null).count)
+            }
+            val beforeGoal = old.log()
+            val historicalGoal = UUID.randomUUID()
+            val holder = old.actors.getValue("W22")
+            val author = old.actors.getValue("W10")
+            val scorer = old.actors.getValue("W7")
+            // Seed an existing historical row directly in the isolated H2 journal.
+            transactions.executeWithoutResult {
+                eventRepository.insert(EventEntity.fromDomain(historicalGoal, old.match, beforeGoal.lastSequenceNumber + 1,
+                    TwoPlayerEvent(author, scorer, SHADOW_START.plusSeconds(7), GOAL)))
+                jdbc.update("UPDATE matches SET event_log_revision = event_log_revision + 1 WHERE id = ?", old.match)
+                matches.recalculateScore(old.match)
+            }
+            val historical = old.log().events
+            assertEquals(beforeGoal.events, historical.dropLast(1))
+            val storedGoal = assertIs<TwoPlayerEventResponse>(historical.last())
+            assertEquals(historicalGoal, storedGoal.id)
+            assertEquals(GOAL, storedGoal.type)
+            assertEquals(author, storedGoal.fromParticipantId)
+            assertEquals(scorer, storedGoal.toParticipantId)
+            assertFalse(historical.any { it.type == PASS })
+            assertEquals(listOf(1, 0), old.score())
+            val stats = old.stats()
+            assertEquals(1, stats.playerStatistics.single { it.participantId == author }.attack.assists)
+            assertEquals(1, stats.playerStatistics.single { it.participantId == scorer }.attack.goals)
+            assertEquals(0, stats.playerStatistics.single { it.participantId == holder }.attack.assists)
+            assertTrue(stats.ordinaryPassAttemptsByParticipantId.values.all { it == 0L })
+            val points = assertNotNull(lineups.read(old.match)).points
+            assertEquals(historicalGoal, points.first().closingEventId)
+            assertEquals(listOf(PointStatus.COMPLETED, PointStatus.NEXT), points.map { it.status })
+
+            val expected = listOf(ShadowHistoryDiscrepancy(historicalGoal, "HOLDER_MISMATCH", holder, author))
+            fun assertWarning(report: ShadowReport?) {
+                report?.let {
+                    assertEquals(true, it.historyEqual)
+                    assertEquals(expected, it.currentReplayDiscrepancies)
+                    assertEquals(expected, it.replayDiscrepancies)
+                    assertEquals(historical.map { event -> event.id }, it.retainedHistoryIds)
+                }
+            }
+
+            val nextPull = old.accept(old.one(PULL, "W5", 8))
+            val replay = row(label, "new PULL after retained old GOAL with no PASS", "ACCEPTED", "MATCH",
+                phase = "AWAITING_PICKUP", score = listOf(1, 0))
+            assertEquals(historical, old.log().events.dropLast(1))
+            assertWarning(replay)
+            if (replay != null) {
+                rows.add(mapOf("scenario" to label, "step" to "confirmed replay evidence",
+                    "retainedEventIds" to replay.retainedHistoryIds, "retainedEventTypes" to historical.map { it.type },
+                    "backendWarnings" to replay.currentReplayDiscrepancies, "engineWarnings" to replay.replayDiscrepancies))
+            }
+            fun undo(id: UUID) {
+                val request = UndoEventRequest(UUID.randomUUID(), id, old.log().logRevision)
+                val result = assertIs<UndoCommandResult.Recorded>(events.undo(old.match, request, LINEUPS))
+                assertEquals(UndoCommandOutcome.APPLIED, result.response.outcome)
+            }
+            undo(nextPull.id)
+            assertWarning(row(label, "Undo of next PULL", "ACCEPTED", "MATCH",
+                phase = "AWAITING_PULL", score = listOf(1, 0)))
+            assertEquals(historical, old.log().events)
+            assertEquals(points, assertNotNull(lineups.read(old.match)).points)
+            undo(historicalGoal)
+            row(label, "Undo of historical GOAL", "ACCEPTED", "MATCH", phase = "IN_POSSESSION", score = listOf(0, 0))?.let {
+                assertEquals(true, it.historyEqual)
+                assertTrue(it.currentReplayDiscrepancies.isEmpty())
+                assertTrue(it.replayDiscrepancies.isEmpty())
+                assertTrue(it.retainedHistoryIds.isEmpty())
+            }
+            assertEquals(beforeGoal.events, old.log().events)
+            assertEquals(listOf(0, 0), old.score())
+            assertNull(lineups.read(old.match)?.points?.single()?.closingEventId)
+            val bad = assertIs<EventCommandResult.Conflict>(old.create(old.two(PASS, "W10", "W7", 9)))
+            assertEquals("EVENT_HOLDER_MISMATCH", bad.problem.code.name)
+            row(label, "PASS from prior GOAL author", "WRITE_REJECTED", "MATCH", "HOLDER_MISMATCH")
+            old.accept(old.two(PASS, "W22", "W10", 9))
+            row(label, "PASS from restored holder", "ACCEPTED", "MATCH", holder = "LAST_RECEIVER", score = listOf(0, 0))
         }
 
         val other = fixtures.create().also { it.reachPickup { step -> row("unsupported setup", step, "ACCEPTED", "MATCH") } }

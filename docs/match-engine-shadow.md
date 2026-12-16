@@ -1,10 +1,10 @@
 # Match Engine shadow comparison
 
-The Backend's existing rules decide what gets recorded and what gets rejected. The opt-in observer compares event append decisions and supported tail undo with Match Engine JVM 0.3.0. It uses the same event prefix and confirmed lineup read that the write path used. Run it locally on synthetic matches.
+The Backend's existing rules decide what gets recorded and what gets rejected. The opt-in observer compares event append decisions and supported tail undo with Match Engine JVM 0.4.0. It uses the same event prefix and confirmed lineup read that the write path used. Run it locally on synthetic matches.
 
 ## Run locally
 
-Use Java 21 and point Gradle at the Maven directory of the local Match Engine distribution. Gradle verifies the expected JAR SHA-256. The Maven coordinate is `org.ultistats:ultistats-match-engine-jvm:0.3.0`.
+Use Java 21 and point Gradle at the Maven directory of the local Match Engine distribution. Gradle verifies the expected JAR SHA-256. The Maven coordinate is `org.ultistats:ultistats-match-engine-jvm:0.4.0`.
 
 ```sh
 export MATCH_ENGINE_MAVEN_REPO=/path/to/distribution/maven
@@ -36,7 +36,7 @@ Each `match-engine-shadow` line on stderr is a JSON object with the action, Back
 
 - `MATCH` and `DIFFERENCE` describe the available common fields. New commands use strict `apply`. Engine rejects new legacy START and END markers with `ACTION_NOT_ALLOWED`. Stored markers use `replayEvent` and restore the game phase as recorded. Standalone intervals and legacy markers remain separate.
 - Timeout diagnostics compare the START team, original END attribution, resume phase, journal, score, holder and effective roster lineup. Team identities stay inside the comparison. The Backend owns occurrence-time validation, duration and receipt handling.
-- A saved pass or goal with `HOLDER_MISMATCH` can replay with its original event and a discrepancy. `historyReasons` records this even when the score and the new action agree. The synthetic matrix includes the retained event IDs and the ID that carried the discrepancy.
+- A saved pass or goal with `HOLDER_MISMATCH` can replay with its original event and a discrepancy. `historyEqual` compares the two active warning lists by event ID, reason, holder and thrower. `historyReasons` can still show the original mismatch on a `MATCH` row. The new action and recorded pass and goal attribution are compared separately. Undo drops a warning when its event leaves the active journal. Only synthetic test output includes the warning IDs and actors.
 - `GAP` describes input the comparison cannot represent. Known absent lineups use the roster. A temporary lineup slot has no faithful mapping and causes a gap. Unsupported history produces `UNSUPPORTED_PREFIX` and a replay rejection produces `PREFIX_REJECTED`.
 - `ERROR` describes a capture or adapter failure. Runtime diagnostics omit identifiers, names, raw scores, request content, and exception details.
 
