@@ -13,7 +13,6 @@ import com.github.mihanizzm.ultistats.model.PointLineup
 import com.github.mihanizzm.ultistats.model.PointLineupPlayer
 import com.github.mihanizzm.ultistats.model.events.Event
 import com.github.mihanizzm.ultistats.model.events.EventCategory
-import com.github.mihanizzm.ultistats.model.events.EventType
 import com.github.mihanizzm.ultistats.model.events.OnePlayerEvent
 import com.github.mihanizzm.ultistats.model.events.PointStatus
 import com.github.mihanizzm.ultistats.model.events.PointTimeline
@@ -37,7 +36,7 @@ internal data class ShadowAttempt(
     val candidate: StoredEvent,
     val current: CurrentDecision,
     val undo: Boolean = false,
-    val stagedPrefix: Boolean = false,
+    val stagedCount: Int = 0,
 )
 
 internal data class ShadowPrefix(
@@ -69,7 +68,10 @@ internal data class ShadowReport(
     val engineLineup: String? = null,
     val inputLineup: String? = null,
     val prefixOrigin: String? = null,
+    @get:JsonIgnore val replayDiscrepancies: Map<UUID, String> = emptyMap(),
+    @get:JsonIgnore val retainedHistoryIds: List<UUID> = emptyList(),
 ) {
+    val historyReasons: List<String> get() = replayDiscrepancies.values.distinct()
     val scoreEqual: Boolean? get() = currentScore?.let { it == engineScore }
 }
 
@@ -96,15 +98,15 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
 
     internal fun appendRejected(
         match: Match, actors: EventActorSnapshot?, lineup: ConfirmedJournal?,
-        prefix: List<StoredEvent>, id: UUID, event: Event, decision: CurrentDecision, stagedPrefix: Boolean,
+        prefix: List<StoredEvent>, id: UUID, event: Event, decision: CurrentDecision, stagedCount: Int,
     ) {
         if (worker == null) return
-        append(match, actors, lineup, prefix, listOf(StoredEvent(id, 0, event)), decision, stagedPrefix)
+        append(match, actors, lineup, prefix, listOf(StoredEvent(id, 0, event)), decision, stagedCount)
     }
 
     private fun append(
         match: Match, actors: EventActorSnapshot?, lineup: ConfirmedJournal?,
-        prefix: List<StoredEvent>, candidates: List<StoredEvent>, decision: CurrentDecision, stagedPrefix: Boolean = false,
+        prefix: List<StoredEvent>, candidates: List<StoredEvent>, decision: CurrentDecision, stagedCount: Int = 0,
     ) {
         if (worker == null) return
         val last = candidates.last()
@@ -119,8 +121,8 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
                     emit(gap(last.event.type.name, decision, gapReason))
                 } else {
                     var history: ShadowPrefix = frame
-                    for (candidate in candidates) {
-                        val attempt = ShadowAttempt(candidate, decision, stagedPrefix = stagedPrefix)
+                    for ((index, candidate) in candidates.withIndex()) {
+                        val attempt = ShadowAttempt(candidate, decision, stagedCount = stagedCount + index)
                         emit(compare(history, attempt))
                         if (decision == CurrentDecision.ACCEPTED) history = history.copy(events = history.events + candidate)
                     }
@@ -174,7 +176,7 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
         protect(action, current) {
             val matchId = match.id
             val frame = snapshot(matchId, lineup?.shadowRoster, lineup?.shadowLineups.orEmpty(), prefix, 0)
-            val removed = prefix.lastOrNull()?.takeIf { it.id == removedId && it.event.type == EventType.GOAL }
+            val removed = prefix.lastOrNull()?.takeIf { it.id == removedId }
             val gapReason = if (lineup == null) "ROSTER_UNAVAILABLE" else "REPLAY_LIMIT"
             committed {
                 recent.remove(matchId)
@@ -250,7 +252,7 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
         } catch (_: LinkageError) {
             gap(action, attempt.current, "ADAPTER_FAILURE", "ERROR")
         }
-        return result.copy(prefixOrigin = if (attempt.stagedPrefix) "VALIDATED_BATCH" else "COMMITTED")
+        return result.copy(prefixOrigin = if (attempt.stagedCount > 0) "VALIDATED_BATCH" else "COMMITTED")
     }
 
     private fun emit(result: ShadowReport) {

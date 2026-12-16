@@ -2,6 +2,7 @@ package com.github.mihanizzm.ultistats.shadow
 
 import com.github.mihanizzm.ultistats.model.MatchStatus
 import com.github.mihanizzm.ultistats.model.PointLineupPlayer
+import com.github.mihanizzm.ultistats.model.events.AnnouncementStartEvent
 import com.github.mihanizzm.ultistats.model.events.Event
 import com.github.mihanizzm.ultistats.model.events.EventType
 import com.github.mihanizzm.ultistats.model.events.EventType.*
@@ -13,16 +14,19 @@ import com.github.mihanizzm.ultistats.model.events.actorId
 import com.github.mihanizzm.ultistats.model.events.afterSubstitution
 import com.github.mihanizzm.ultistats.model.events.substitutions
 import com.github.mihanizzm.ultistats.model.events.scoringTeam
+import com.github.mihanizzm.ultistats.validation.event.EventHolderPolicy
 import com.github.mihanizzm.ultistats.validation.event.EventSequenceDecision
 import com.github.mihanizzm.ultistats.validation.event.EventSequencePolicy
 import com.github.mihanizzm.ultistats.validation.event.EventSequenceState
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.stereotype.Component
 import org.ultistats.engine.Command
+import org.ultistats.engine.Event as EngineEvent
 import org.ultistats.engine.EventId
 import org.ultistats.engine.LineupRead
 import org.ultistats.engine.LineupSnapshot
 import org.ultistats.engine.MatchState
+import org.ultistats.engine.MatchTime
 import org.ultistats.engine.ParticipantId
 import org.ultistats.engine.Phase
 import org.ultistats.engine.Play
@@ -31,7 +35,9 @@ import org.ultistats.engine.TeamId
 import org.ultistats.engine.Transition
 import org.ultistats.engine.apply
 import org.ultistats.engine.eligible
+import org.ultistats.engine.replayEvent
 import org.ultistats.engine.startMatch
+import java.time.Instant
 import java.util.UUID
 
 @Component
@@ -42,7 +48,12 @@ internal class JvmMatchShadowComparator : ShadowComparator {
     override fun compare(prefix: ShadowPrefix, attempt: ShadowAttempt): ShadowReport {
         val candidate = attempt.candidate.event
         val action = if (attempt.undo) "UNDO" else candidate.type.name
-        fun uncovered(reason: String) = gap(action, attempt.current, reason)
+        val discrepancies = mutableMapOf<UUID, String>()
+        var discrepantJournal = emptyList<EngineEvent>()
+        fun retainedIds() = discrepantJournal.map { UUID.fromString(it.id.value) }
+        fun uncovered(reason: String) = gap(action, attempt.current, reason).copy(
+            replayDiscrepancies = discrepancies.toMap(), retainedHistoryIds = retainedIds(),
+        )
         val unsupported = prefix.events.any { it.event.type !in SUPPORTED }
         if (unsupported) return uncovered("UNSUPPORTED_PREFIX")
         if (candidate.type !in SUPPORTED) return uncovered("UNSUPPORTED_EVENT")
@@ -81,14 +92,25 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         }
 
         var state = startMatch(receivingTeam, pullingTeam, roster, pullingTeam)
-        for (record in prefix.events) {
+        val committedCount = prefix.events.size - attempt.stagedCount
+        for ((index, record) in prefix.events.withIndex()) {
             state = confirmedAtBoundary(state) ?: return uncovered("PREFIX_LINEUP_UNAVAILABLE")
-            val replayed = apply(state, state.record(record))
-            if (replayed is Transition.Rejected) return uncovered("PREFIX_REJECTED")
-            state = replayed.state
+            if (index >= committedCount) {
+                val staged = apply(state, state.record(record))
+                if (staged is Transition.Rejected) return uncovered("STAGED_PREFIX_REJECTED")
+                state = staged.state
+            } else {
+                val replayed = replayEvent(state, record.engineEvent(state))
+                if (replayed.transition is Transition.Rejected) return uncovered("PREFIX_REJECTED")
+                replayed.discrepancy?.let { discrepancies[UUID.fromString(it.eventId.value)] = it.reason.name }
+                state = replayed.transition.state
+                if (discrepancies.isNotEmpty()) discrepantJournal = state.journal
+            }
         }
         state = confirmedAtBoundary(state) ?: return uncovered("LINEUP_UNAVAILABLE")
-        val command = if (attempt.undo) Command.UndoGoal(EventId(attempt.candidate.id.toString())) else state.record(attempt.candidate)
+        val command = if (attempt.undo) {
+            Command.UndoLast(EventId(attempt.candidate.id.toString()), state.journalRevision)
+        } else state.record(attempt.candidate)
         val transition = apply(state, command)
         val engineAccepted = transition is Transition.Applied
         val currentAccepted = attempt.current == CurrentDecision.ACCEPTED
@@ -108,16 +130,19 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         val confirmed = prefix.lineups[currentPoint.pointId]
         val currentLineup = confirmed?.revision
         val engineLineup = engineAfter.lineupVersion?.snapshot
-        val restoredReceivers = if (attempt.undo && engineAccepted && confirmed != null) {
+        val restoredReceivers = if (attempt.undo && candidate.type == GOAL && engineAccepted &&
+            confirmed != null && engineAfter.holder != null
+        ) {
             val pointEvents = currentEvents.takeLastWhile { it.id != currentPoint.openingEventId }
             val effective = pointEvents.substitutions().fold(confirmed.teams) { teams, replacement ->
                 teams.afterSubstitution(replacement)
             }
             val engineEligible = eligible(engineAfter).eligibleReceivers + requireNotNull(engineAfter.holder)
-            effective.single { it.teamId.toString() == engineAfter.receivingTeam.value }.entries
+            effective.single { it.teamId.toString() == engineAfter.possession?.value }.entries
                 .map { it.actorId.participant() }.toSet() == engineEligible
         } else null
-        val comparable = mutableListOf("decision", "phase", "score", "lineup")
+        val currentHolder = currentEvents.fold(null as UUID?) { holder, event -> EventHolderPolicy.holderAfter(holder, event.event) }
+        val comparable = mutableListOf("decision", "phase", "score", "lineup", "holder", "possession", "active_journal")
         if (restoredReceivers != null) comparable.add("restored_receiving_lineup")
         val actorMismatch = if (engineAccepted && currentAccepted && !attempt.undo) {
             comparable.add("event")
@@ -131,7 +156,11 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             currentPhase != engineAfter.phase -> "PHASE"
             currentScore != engineScore -> "SCORE"
             currentLineup != engineLineup || restoredReceivers == false -> "LINEUP"
+            currentHolder?.toString() != engineAfter.holder?.value -> "HOLDER"
+            currentHolder?.let(prefix.roster::get)?.toString() != engineAfter.possession?.value -> "POSSESSION"
+            currentEvents.map { it.id.toString() } != engineAfter.journal.map { it.id.value } -> "ACTIVE_JOURNAL"
             actorMismatch -> "EVENT_ATTRIBUTION"
+            discrepancies.isNotEmpty() -> "HISTORICAL_DISCREPANCY"
             else -> null
         }
         val lastPlay = engineAfter.journal.lastOrNull()?.play
@@ -139,6 +168,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             engineAfter.holder == null -> "NONE"
             lastPlay is Play.Pickup && engineAfter.holder == lastPlay.player -> "LAST_PICKUP"
             lastPlay is Play.Pass && engineAfter.holder == lastPlay.to -> "LAST_RECEIVER"
+            lastPlay is Play.PossessionSet && engineAfter.holder == lastPlay.player -> "LAST_POSSESSION_SET"
             else -> "OTHER"
         }
         fun TeamId.side() = if (this == receivingTeam) "FIRST_RECEIVING" else "FIRST_PULLING"
@@ -151,6 +181,8 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             if (engineAfter.receivingTeam == receivingTeam) pullingTeam.side() else receivingTeam.side(),
             if (engineLineup == null) "ABSENT" else "CONFIRMED",
             if (state.lineupVersion == null) "ABSENT" else "CONFIRMED",
+            replayDiscrepancies = discrepancies.toMap(),
+            retainedHistoryIds = retainedIds(),
         )
     }
 
@@ -158,33 +190,47 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         EventSequenceState.BeforeFirstPull, EventSequenceState.PointEnded -> Phase.AWAITING_PULL
         EventSequenceState.PullInFlight, EventSequenceState.PickupRequired -> Phase.AWAITING_PICKUP
         EventSequenceState.PossessionActive -> Phase.IN_POSSESSION
+        is EventSequenceState.Announcement -> Phase.ANNOUNCEMENT
         else -> null
     }
 
-    private fun UUID.participant() = ParticipantId(toString())
-
-    private fun MatchState.record(stored: StoredEvent) =
-        Command.Record(EventId(stored.id.toString()), boundary, lineupVersion, stored.event.play())
+    private fun MatchState.record(stored: StoredEvent) = stored.engineEvent(this).let { event ->
+        Command.Record(event.id, event.boundary, event.lineupVersion, event.play)
+    }
 
     private fun Event.hasRosterActors(roster: Map<UUID, UUID>) = when (this) {
         is OnePlayerEvent -> participant in roster
         is TwoPlayerEvent -> fromParticipant in roster && toParticipant in roster
-        else -> false
-    }
-
-    private fun Event.play(): Play = when (type) {
-        PULL -> Play.Pull((this as OnePlayerEvent).participant.participant())
-        BRICK -> Play.Brick((this as OnePlayerEvent).participant.participant())
-        PICKUP -> Play.Pickup((this as OnePlayerEvent).participant.participant())
-        PASS -> (this as TwoPlayerEvent).let { Play.Pass(it.fromParticipant.participant(), it.toParticipant.participant()) }
-        GOAL -> (this as TwoPlayerEvent).let { Play.Goal(it.fromParticipant.participant(), it.toParticipant.participant()) }
-        PLAYER_SUBSTITUTION -> (this as TwoPlayerEvent).let {
-            Play.Substitute(it.fromParticipant.participant(), it.toParticipant.participant())
-        }
-        else -> error("Event is outside the match engine subset")
+        is AnnouncementStartEvent -> true
+        else -> type == ANNOUNCEMENT_END
     }
 
     private companion object {
-        val SUPPORTED: Set<EventType> = setOf(PULL, BRICK, PICKUP, PASS, GOAL, PLAYER_SUBSTITUTION)
+        val SUPPORTED: Set<EventType> =
+            setOf(PULL, BRICK, PICKUP, PASS, GOAL, PLAYER_SUBSTITUTION, POSSESSION_SET, ANNOUNCEMENT_START, ANNOUNCEMENT_END)
     }
+}
+
+private fun UUID.participant() = ParticipantId(toString())
+
+internal fun Instant.engineTime() = MatchTime(epochSecond, nano)
+
+internal fun StoredEvent.engineEvent(state: MatchState) =
+    EngineEvent(EventId(id.toString()), state.boundary, state.lineupVersion, event.play())
+
+private fun Event.play(): Play = when (type) {
+    PULL -> Play.Pull((this as OnePlayerEvent).participant.participant())
+    BRICK -> Play.Brick((this as OnePlayerEvent).participant.participant())
+    PICKUP -> Play.Pickup((this as OnePlayerEvent).participant.participant())
+    POSSESSION_SET -> Play.PossessionSet((this as OnePlayerEvent).participant.participant())
+    ANNOUNCEMENT_START -> (this as AnnouncementStartEvent).let {
+        Play.AnnouncementStart(it.team?.let { team -> TeamId(team.toString()) }, occurredAt.engineTime())
+    }
+    ANNOUNCEMENT_END -> Play.AnnouncementEnd(occurredAt.engineTime())
+    PASS -> (this as TwoPlayerEvent).let { Play.Pass(it.fromParticipant.participant(), it.toParticipant.participant()) }
+    GOAL -> (this as TwoPlayerEvent).let { Play.Goal(it.fromParticipant.participant(), it.toParticipant.participant()) }
+    PLAYER_SUBSTITUTION -> (this as TwoPlayerEvent).let {
+        Play.Substitute(it.fromParticipant.participant(), it.toParticipant.participant())
+    }
+    else -> error("Event is outside the match engine subset")
 }

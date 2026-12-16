@@ -370,7 +370,7 @@ class EventServiceImpl(
         var holder: UUID? = policyMatch.events.fold(null, EventHolderPolicy::holderAfter)
         pending.forEachIndexed { index, command ->
             fun observeRejected(decision: CurrentDecision) {
-                shadow.appendRejected(match, actors, lineup, prefix, command.id, command.event, decision, stagedPrefix = index > 0)
+                shadow.appendRejected(match, actors, lineup, prefix, command.id, command.event, decision, stagedCount = index)
             }
             fun writeRejected(result: EventCommandResult): AppendResult.Rejected {
                 observeRejected(CurrentDecision.WRITE_REJECTED)
