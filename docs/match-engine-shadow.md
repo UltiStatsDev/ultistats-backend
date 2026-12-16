@@ -1,10 +1,10 @@
 # Match Engine shadow comparison
 
-The Backend's existing rules decide what gets recorded and what gets rejected. The opt-in observer compares event append decisions and supported tail undo with Match Engine JVM 0.4.0. It uses the same event prefix and confirmed lineup read that the write path used. Run it locally on synthetic matches.
+The Backend's existing rules decide what gets recorded and what gets rejected. The opt-in observer compares event append decisions and supported tail undo with Match Engine JVM 0.4.1. It uses the same event prefix and confirmed lineup read that the write path used. Run it locally on synthetic matches.
 
 ## Run locally
 
-Use Java 21 and point Gradle at the Maven directory of the local Match Engine distribution. Gradle verifies the expected JAR SHA-256. The Maven coordinate is `org.ultistats:ultistats-match-engine-jvm:0.4.0`.
+Use Java 21 and point Gradle at the Maven directory of the local Match Engine distribution. Gradle verifies the expected JAR SHA-256. The Maven coordinate is `org.ultistats:ultistats-match-engine-jvm:0.4.1`.
 
 ```sh
 export MATCH_ENGINE_MAVEN_REPO=/path/to/distribution/maven
@@ -34,10 +34,10 @@ The standalone announcement comparison runs in the synthetic tests. It calls `Ma
 
 Each `match-engine-shadow` line on stderr is a JSON object with the action, Backend and Engine decisions, comparison outcome, reason, and comparable fields. Score equality uses the application's scoring attribution. Test output alone lists synthetic score values. The Backend phase and holder derive from its journal policies. Before the first accepted PULL, the observer applies the same input under both opening-side hypotheses and compares their common state. The pulling side and pull eligibility are unknown at that boundary. The first accepted PULL selects the hypothesis through the actor’s roster team. Undo of that PULL restores the unknown direction.
 
-- `MATCH` and `DIFFERENCE` describe the available common fields. New commands use strict `apply`. Engine rejects new legacy START and END markers with `ACTION_NOT_ALLOWED`. Stored markers use `replayEvent` and restore the game phase as recorded. Standalone intervals and legacy markers remain separate.
+- `MATCH` and `DIFFERENCE` describe the available common fields. A matched rejection reports the Engine reason in the diagnostic and the Backend problem code in the HTTP response. Ordinary commands use strict `apply`. New legacy START and END use `applyLegacyAnnouncement`, and stored markers use `replayEvent`. New START and tail Undo compare the maximum and completeness of the active game timestamps, including earlier validated commands in the same batch. Standalone intervals and legacy markers remain separate.
 - Timeout diagnostics compare the START team, original END attribution, resume phase, journal, score, holder and effective roster lineup. Team identities stay inside the comparison. The Backend owns occurrence-time validation, duration and receipt handling.
 - A saved pass or goal with `HOLDER_MISMATCH` can replay with its original event and a discrepancy. `historyEqual` compares the two active warning lists by event ID, reason, holder and thrower. `historyReasons` can still show the original mismatch on a `MATCH` row. The new action and recorded pass and goal attribution are compared separately. Undo drops a warning when its event leaves the active journal. Only synthetic test output includes the warning IDs and actors.
-- `GAP` describes input the comparison cannot represent. Known absent lineups use the roster. A temporary lineup slot has no faithful mapping and causes a gap. Unsupported history produces `UNSUPPORTED_PREFIX` and a replay rejection produces `PREFIX_REJECTED`.
+- `GAP` describes input the comparison cannot represent. Known absent lineups use the roster. A temporary lineup slot has no faithful mapping and causes a gap. Unsupported history produces `UNSUPPORTED_PREFIX` and a replay rejection produces `PREFIX_REJECTED`. Missing game timestamps produce `EVENT_TIMES_INCOMPLETE`. Accepted historical END order and first-pickup team warnings produce reason-only gaps pending comparison of their fields.
 - `ERROR` describes a capture or adapter failure. Runtime diagnostics omit identifiers, names, raw scores, request content, and exception details.
 
 Accepted observations are queued after commit. Earlier commands from the same batch still use strict `apply` for `VALIDATED_BATCH` comparisons. If a staged command is rejected by Engine, the downstream comparison produces `STAGED_PREFIX_REJECTED`. A factory rejection can use a cached, same-revision snapshot for an active point with a confirmed roster-only lineup. An unavailable or stale snapshot, including a factory rejection at a NEXT point, produces a gap. Supported tail undo uses `UndoLast` with the Engine revision from its reconstructed journal. Backend checks its own revision and returns its own receipt. For an absent lineup, Undo can reuse the roster from a cached frame with the exact preceding revision and identical journal. Without that frame it reports a gap. Exact Backend receipt retries return before the observer runs.
