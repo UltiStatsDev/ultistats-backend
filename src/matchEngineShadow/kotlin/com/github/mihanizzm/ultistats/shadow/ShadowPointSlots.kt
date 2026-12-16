@@ -3,6 +3,8 @@ package com.github.mihanizzm.ultistats.shadow
 import com.github.mihanizzm.ultistats.model.MatchStatus
 import com.github.mihanizzm.ultistats.model.PointLineupTeam
 import com.github.mihanizzm.ultistats.model.PointLineupTemporary
+import com.github.mihanizzm.ultistats.model.events.EventType.INCOMPLETE_PASS
+import com.github.mihanizzm.ultistats.model.events.EventType.PICKUP
 import com.github.mihanizzm.ultistats.model.events.EventType.PLAYER_SUBSTITUTION
 import com.github.mihanizzm.ultistats.model.events.PointTimeline
 import com.github.mihanizzm.ultistats.model.events.StoredEvent
@@ -37,11 +39,14 @@ internal class ShadowPointSlots(private val prefix: ShadowPrefix, trial: List<St
             prefix.introducedSlots.map { it.slot.slotId to (it.pointId to it.slot.teamId) }
         ).groupBy({ it.first }, { it.second })
 
+    val hasUnknownCollision: Boolean =
+        prefix.unknownTeams.keys.any { it in prefix.roster || it in slotsById }
+
     private fun point(boundary: RallyBoundary): UUID? =
         pointByOpening[(boundary as? RallyBoundary.AfterGoal)?.goal?.value]?.pointId
 
     fun teamAt(pointId: UUID?, actor: UUID): UUID? =
-        prefix.roster[actor] ?: slotsById[actor]?.singleOrNull()?.takeIf { it.first == pointId }?.second
+        prefix.roster[actor] ?: prefix.unknownTeams[actor] ?: slotsById[actor]?.singleOrNull()?.takeIf { it.first == pointId }?.second
 
     fun teamAt(record: StoredEvent, actor: UUID): UUID? = teamAt(pointByEvent[record.id], actor)
 
@@ -60,11 +65,14 @@ internal class ShadowPointSlots(private val prefix: ShadowPrefix, trial: List<St
     ): String? {
         val actors = record.event.actorIds()
         val slotIds = prefix.eventSlotIds[record.id].orEmpty()
-        if (actors.any(prefix.unknownIds::contains)) return if (committed) "PREFIX_UNKNOWN_ACTOR" else "UNKNOWN_ACTOR"
+        val knownUnknownAllowed = record.event.type == PICKUP || record.event.type == INCOMPLETE_PASS
+        if (!knownUnknownAllowed && actors.any(prefix.unknownTeams::containsKey)) {
+            return if (committed) "PREFIX_UNKNOWN_ACTOR" else "UNKNOWN_ACTOR"
+        }
         if (slotIds.any { slotsById[it]?.size != 1 || it in prefix.roster } ||
             actors.any { it in slotsById && it !in slotIds }) return "SLOT_METADATA_UNAVAILABLE"
         if (createsReserve && record.id !in prefix.validatedIntroductions) return "RESERVE_INTRODUCTION_UNVALIDATED"
-        if (actors.any { it !in slotIds && it !in prefix.roster }) {
+        if (actors.any { it !in slotIds && it !in prefix.roster && it !in prefix.unknownTeams }) {
             return if (committed) "UNSUPPORTED_PREFIX_ACTOR" else "UNSUPPORTED_ACTOR"
         }
         val needsIntroduction = (committed && record.id in reservesByEvent) || record.id in prefix.validatedIntroductions
@@ -88,9 +96,11 @@ internal class ShadowPointSlots(private val prefix: ShadowPrefix, trial: List<St
         val saved = prefix.lineups[point] ?: return if (introductions.isEmpty()) LineupRead.Absent else null
         val active = saved.teams.activeActors()
         if (active.size != saved.teams.sumOf { it.entries.size } ||
-            saved.teams.any { team -> team.entries.any { it.actorId in prefix.unknownIds } } ||
-            starters[point].orEmpty().any { (_, slot) -> slotsById[slot.slotId]?.size != 1 } ||
-            introductions.any { it.pointId != point || slotsById[it.slot.slotId]?.size != 1 || it.slot.slotId in prefix.unknownIds }
+            saved.teams.any { team -> team.entries.any { it.actorId in prefix.unknownTeams } } ||
+            starters[point].orEmpty().any { (_, slot) ->
+                slotsById[slot.slotId]?.size != 1 || slot.resolvedParticipantId in prefix.unknownTeams
+            } ||
+            introductions.any { it.pointId != point || slotsById[it.slot.slotId]?.size != 1 || it.slot.resolvedParticipantId in prefix.unknownTeams }
         ) return null
         return LineupRead.Confirmed(LineupSnapshot(boundary, saved.revision, active, slots(point, boundary, introductions)))
     }

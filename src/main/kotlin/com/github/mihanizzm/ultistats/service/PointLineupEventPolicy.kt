@@ -78,12 +78,14 @@ class PointLineupEventPolicy(
     fun journal(matchId: UUID): ConfirmedJournal? {
         if (!lineups.exists(matchId)) return null
         val roster = participants.findAllByMatchId(matchId)
+        val unknownTeams = roster.filter { it.kind == MatchParticipantKind.UNKNOWN }.associate { it.participantId to it.teamId }
         return ConfirmedJournal(
             lineups.list(matchId, roster.map { it.teamId }.distinct()),
-            roster.filter { it.kind == MatchParticipantKind.UNKNOWN }.map { it.participantId }.toSet(),
+            unknownTeams.keys,
             roster.filter { it.kind == MatchParticipantKind.PLAYER }.associate { it.participantId to it.teamId },
             writesEnabled,
             lineups.introducedSlots(matchId),
+            shadowUnknownTeams = unknownTeams,
         )
     }
 
@@ -113,10 +115,10 @@ class ConfirmedJournal(
     private val rosterTeams: Map<UUID, UUID>,
     private val writesEnabled: Boolean,
     introducedSlots: List<IntroducedPointSlot> = emptyList(),
+    internal val shadowUnknownTeams: Map<UUID, UUID> = emptyMap(),
 ) {
     internal val shadowLineups: Map<UUID, PointLineup> get() = lineups
     internal val shadowRoster: Map<UUID, UUID> get() = rosterTeams
-    internal val shadowUnknownIds: Set<UUID> get() = unknownIds
     internal val shadowIntroducedSlots: List<IntroducedPointSlot> = introducedSlots
 
     private val introduced = introducedSlots.associateByTo(mutableMapOf()) { it.slot.slotId }

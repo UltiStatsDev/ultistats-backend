@@ -117,8 +117,9 @@ class EventFactory(
 
 internal class EventActorSnapshot(private val participants: List<MatchParticipant>, slots: Map<UUID, UUID>) {
     val slotIds: Set<UUID> = slots.keys
-    val unknownIds: Set<UUID>
-        get() = participants.asSequence().filter { it.kind == MatchParticipantKind.UNKNOWN }.map { it.participantId }.toSet()
+    val unknownTeams: Map<UUID, UUID>
+        get() = participants.asSequence().filter { it.kind == MatchParticipantKind.UNKNOWN }
+            .associate { it.participantId to it.teamId }
     val teams: Map<UUID, UUID> = participants.associate { it.participantId to it.teamId } + slots
 
     fun playerTeams(limit: Int): Map<UUID, UUID>? {

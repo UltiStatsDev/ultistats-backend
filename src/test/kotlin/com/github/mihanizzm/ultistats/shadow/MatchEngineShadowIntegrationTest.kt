@@ -16,6 +16,7 @@ import com.github.mihanizzm.ultistats.dto.request.IdentifyPointLineupSlotRequest
 import com.github.mihanizzm.ultistats.dto.request.SystemEventRequest
 import com.github.mihanizzm.ultistats.dto.request.TeamEventRequest
 import com.github.mihanizzm.ultistats.dto.request.UndoEventRequest
+import com.github.mihanizzm.ultistats.dto.response.OnePlayerEventResponse
 import com.github.mihanizzm.ultistats.dto.response.AnnouncementStartResponse
 import com.github.mihanizzm.ultistats.dto.response.SystemEventResponse
 import com.github.mihanizzm.ultistats.dto.response.UndoCommandOutcome
@@ -30,6 +31,7 @@ import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
 import com.github.mihanizzm.ultistats.service.MatchAnnouncementService
 import com.github.mihanizzm.ultistats.model.events.EventType
 import com.github.mihanizzm.ultistats.model.events.EventType.*
+import com.github.mihanizzm.ultistats.model.events.OnePlayerEvent
 import com.github.mihanizzm.ultistats.model.events.PointStatus
 import com.github.mihanizzm.ultistats.model.events.TeamEvent
 import com.github.mihanizzm.ultistats.model.events.TwoPlayerEvent
@@ -62,6 +64,7 @@ import org.springframework.http.MediaType
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.ActiveProfiles
 import org.springframework.test.web.servlet.MockMvc
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
 import org.springframework.transaction.support.TransactionTemplate
@@ -751,10 +754,8 @@ class MatchEngineShadowIntegrationTest {
         game.conflict(f.two(PASS, "W10", "W7", 8), "EVENT_HOLDER_MISMATCH", "HOLDER_MISMATCH")
         game.accept(f.two(PASS, "W22", "W10", 9), "IN_POSSESSION")
         assertEquals(listOf(0, 0), f.score())
-        f.accept(f.one(INCOMPLETE_PASS, "W10", 10))
-        game.row("INCOMPLETE_PASS", "GAP", "UNSUPPORTED_EVENT")
-        f.accept(f.one(PICKUP, "N10", 11))
-        game.row("PICKUP", "GAP", "UNSUPPORTED_PREFIX")
+        game.accept(f.one(INCOMPLETE_PASS, "W10", 10), "AWAITING_PICKUP")
+        game.accept(f.one(PICKUP, "N10", 11), "IN_POSSESSION")
         game.assertQuiet()
     }
 
@@ -950,11 +951,266 @@ class MatchEngineShadowIntegrationTest {
         game.assertQuiet(mapOf("WY" to wy, "introducedBy" to substitution.eventId))
     }
 
+    @Test
+    fun `I1 I2 I3 loss takes a single thrower and either team can recover before or after Undo`(capture: CapturedOutput) {
+        val game = ObservedGame("I1/I2/I3", capture)
+        val f = game.fixture
+        f.reachPickup { game.row(it.substringBefore(' ')) }
+        val pointBefore = lineups.read(f.match)!!.points.single()
+        val westHolder = f.actors.getValue("W22")
+        game.conflict(f.one(INCOMPLETE_PASS, "W10", 4), "EVENT_HOLDER_MISMATCH", "HOLDER_MISMATCH")
+        game.disc(null, "FIRST_RECEIVING", westHolder)
+        val loss = f.one(INCOMPLETE_PASS, "W22", 4)
+        assertEquals(westHolder, assertIs<OnePlayerEvent>(game.accept(loss, "AWAITING_PICKUP").event).participant)
+        val raw = assertIs<OnePlayerEventResponse>(f.log().events.last())
+        val wire = json.valueToTree<JsonNode>(raw)
+        assertEquals(westHolder.toString(), wire.path("participantId").asText())
+        assertFalse(wire.has("fromParticipantId"))
+        assertFalse(wire.has("toParticipantId"))
+        game.disc("FIRST_PULLING", "FIRST_RECEIVING", null)
+        game.losses(listOf(ShadowIncompletePass(raw.id, westHolder)))
+        assertEquals(pointBefore.pointId, lineups.read(f.match)!!.points.single().pointId)
+        assertEquals(pointBefore.lineup, lineups.read(f.match)!!.points.single().lineup)
+        assertEquals(listOf(0, 0), f.score())
+
+        val stats = f.stats()
+        val attack = stats.playerStatistics.single { it.participantId == westHolder }.attack
+        assertEquals(listOf(1, 0, 0, 0, 0), listOf(attack.incompletePasses, attack.passes, attack.catches, attack.goals, attack.assists))
+        assertEquals(mapOf(westHolder to 1L), stats.ordinaryPassAttemptsByParticipantId.filterValues { it > 0 })
+        val west = stats.teamStatistics.single { it.teamId == f.teamIds[0] }.attack
+        assertEquals(1, west.allPasses)
+        assertEquals(0, west.completePasses)
+        game.conflict(f.one(INCOMPLETE_PASS, "W22", 5))
+        game.conflict(f.two(PASS, "W22", "W10", 5))
+
+        val north = f.one(PICKUP, "N10", 5)
+        game.accept(north, "IN_POSSESSION")
+        game.disc(null, "FIRST_RECEIVING", f.actors.getValue("N10"))
+        game.undo(north, "AWAITING_PICKUP")
+        game.disc("FIRST_PULLING", "FIRST_RECEIVING", null)
+        val sameSide = f.one(PICKUP, "W10", 6)
+        game.accept(sameSide, "IN_POSSESSION")
+        game.disc(null, "FIRST_RECEIVING", f.actors.getValue("W10"))
+        game.undo(sameSide, "AWAITING_PICKUP")
+        val set = f.one(POSSESSION_SET, "N10", 7)
+        game.accept(set, "IN_POSSESSION")
+        game.disc(null, "FIRST_RECEIVING", f.actors.getValue("N10"))
+        assertEquals(stats.ordinaryPassAttemptsByParticipantId, f.stats().ordinaryPassAttemptsByParticipantId)
+        assertEquals(stats.teamStatistics.map { it.attack.possessions }, f.stats().teamStatistics.map { it.attack.possessions })
+        game.undo(set, "AWAITING_PICKUP")
+        game.undo(loss, "IN_POSSESSION")
+        game.disc(null, "FIRST_RECEIVING", westHolder)
+        game.losses(emptyList())
+        game.accept(f.two(PASS, "W22", "W10", 8), "IN_POSSESSION")
+
+        game.assertQuiet(legacy = mapOf("storedLoss" to raw, "actualAttack" to attack,
+            "actualOrdinaryAttempts" to stats.ordinaryPassAttemptsByParticipantId, "actualTeamAttack" to west))
+    }
+
+    @Test
+    fun `I1 the original loss pickup pass goal chain scores only for the recovering side`(capture: CapturedOutput) {
+        val game = ObservedGame("I1 goal chain", capture)
+        val f = game.fixture
+        f.reachPickup { game.row(it.substringBefore(' ')) }
+        val loss = f.one(INCOMPLETE_PASS, "W22", 4)
+        val pickup = f.one(PICKUP, "N10", 5)
+        val pass = f.two(PASS, "N10", "N9", 6)
+        val goal = f.two(GOAL, "N9", "N11", 7)
+        game.accept(loss, "AWAITING_PICKUP")
+        game.accept(pickup, "IN_POSSESSION")
+        game.accept(pass, "IN_POSSESSION")
+        val scored = assertIs<TwoPlayerEvent>(game.accept(goal, "AWAITING_PULL").event)
+        assertEquals(f.actors.getValue("N9"), scored.fromParticipant)
+        assertEquals(f.actors.getValue("N11"), scored.toParticipant)
+        assertEquals(listOf(0, 1), f.score())
+        val points = lineups.read(f.match)!!.points
+        assertEquals(goal.eventId, points.first().closingEventId)
+        assertEquals(PointStatus.NEXT, points.last().status)
+        assertEquals(listOf(loss.eventId, pickup.eventId, pass.eventId, goal.eventId), f.log().events.takeLast(4).map { it.id })
+        game.losses(listOf(ShadowIncompletePass(loss.eventId!!, f.actors.getValue("W22"))))
+        game.assertQuiet(legacy = mapOf("storedChain" to f.log().events.takeLast(4), "actualScore" to f.score()))
+    }
+
+    @Test
+    fun `I4 completed timeout preserves the holder and legacy pause and substitution preserve the loose disc`(capture: CapturedOutput) {
+        val game = ObservedGame("I4", capture)
+        val f = game.fixture
+        f.confirm()
+        game.accept(f.one(PULL, "N11", 1), "AWAITING_PICKUP")
+        game.accept(f.one(PICKUP, "W22", 3), "IN_POSSESSION")
+        game.accept(game.timeout(TIMEOUT_START, 4, 0), "TIMEOUT", "IN_POSSESSION")
+        game.accept(game.timeout(TIMEOUT_END, 8, 1), "IN_POSSESSION")
+        game.disc(null, "FIRST_RECEIVING", f.actors.getValue("W22"))
+        game.accept(f.one(INCOMPLETE_PASS, "W22", 9), "AWAITING_PICKUP")
+        game.disc("FIRST_PULLING", "FIRST_RECEIVING", null)
+        game.conflict(game.timeout(TIMEOUT_START, 10, 0))
+        game.conflict(game.timeout(TIMEOUT_END, 11, 0))
+        game.conflict(f.one(BRICK, "N11", 12))
+        val at = SHADOW_START.plusSeconds(13)
+        game.accept(AnnouncementStartRequest(ANNOUNCEMENT_START, at, null, UUID.randomUUID()), "ANNOUNCEMENT",
+            announcementResume = "AWAITING_PICKUP")
+        game.disc(null, "FIRST_RECEIVING", null)
+        val base = f.log()
+        val sub = f.two(PLAYER_SUBSTITUTION, "W22", "W5", 14)
+        val end = SystemEventRequest(ANNOUNCEMENT_END, at.plusSeconds(2), UUID.randomUUID())
+        assertIs<EventBatchResult.Success>(events.appendBatch(f.match, CreateEventBatchRequest(
+            base.lastSequenceNumber, base.logRevision, listOf(sub, end)), SUBSTITUTIONS))
+        game.row("PLAYER_SUBSTITUTION", phase = "ANNOUNCEMENT", announcementResume = "AWAITING_PICKUP")
+        game.disc(null, "FIRST_RECEIVING", null)
+        game.row("ANNOUNCEMENT_END", phase = "AWAITING_PICKUP", origin = "VALIDATED_BATCH")
+        game.disc("FIRST_PULLING", "FIRST_RECEIVING", null)
+        game.accept(f.one(PICKUP, "N10", 16), "IN_POSSESSION")
+        game.disc(null, "FIRST_RECEIVING", f.actors.getValue("N10"))
+        assertEquals(listOf(0, 0), f.score())
+        game.assertQuiet(legacy = mapOf("actualTimeoutSeconds" to f.stats().teamStatistics
+            .single { it.teamId == f.teamIds[0] }.time.totalTimeSpentOnTimeouts.seconds))
+    }
+
+    @Test
+    fun `I3 pre BF ordinary first pickup after Pull and Brick still accepts a pulling team actor`(capture: CapturedOutput) {
+        val game = ObservedGame("I3 pre-BF", capture)
+        val f = game.fixture
+        f.confirm()
+        game.accept(f.one(PULL, "N11", 1), "AWAITING_PICKUP")
+        game.accept(f.one(BRICK, "N11", 2), "AWAITING_PICKUP")
+        game.disc("FIRST_RECEIVING", "FIRST_RECEIVING", null)
+        val pick = f.one(PICKUP, "N10", 3)
+        val accepted = f.accept(pick)
+        assertEquals(f.actors.getValue("N10"), assertIs<OnePlayerEvent>(accepted.event).participant)
+        assertEquals(accepted.id, f.log().events.last().id)
+        game.row("PICKUP", "DIFFERENCE", "INELIGIBLE_PLAYER", phase = "AWAITING_PICKUP")
+        game.assertQuiet(legacy = mapOf("storedFirstPickup" to f.log().events.last()))
+    }
+
+    @Test
+    fun `I5 temporary holder stays raw through loss and Undo without gaining a new lineup place`(capture: CapturedOutput) {
+        val game = ObservedGame("I5 temporary", capture)
+        val f = game.fixture
+        f.confirm(temporary = true)
+        val before = lineups.read(f.match)!!.points.single().lineup
+        val slot = before!!.teams.flatMap { it.entries }.filterIsInstance<PointLineupTemporary>().single()
+        game.accept(f.one(PULL, "N11", 1), "AWAITING_PICKUP")
+        game.accept(f.one(PICKUP, "W22", 2).copy(participantId = slot.slotId), "IN_POSSESSION")
+        val loss = f.one(INCOMPLETE_PASS, "W22", 3).copy(participantId = slot.slotId)
+        game.accept(loss, "AWAITING_PICKUP")
+        game.losses(listOf(ShadowIncompletePass(loss.eventId!!, slot.slotId)))
+        val entity = eventRepository.findById(loss.eventId!!).orElseThrow()
+        assertEquals(slot.slotId, entity.fromSlotId)
+        assertNull(entity.fromParticipantId)
+        assertNull(entity.toSlotId)
+        assertNull(entity.toParticipantId)
+        assertEquals(before, lineups.read(f.match)!!.points.single().lineup)
+        game.undo(loss, "IN_POSSESSION", temporary = true)
+        game.disc(null, "FIRST_RECEIVING", slot.slotId)
+        game.assertQuiet(synthetic = mapOf("temporaryHolder" to slot.slotId, "lossEvent" to loss.eventId))
+    }
+
+    @Test
+    fun `I5 I6 two same-team UNKNOWN actors survive receipts with confirmed lineup`(capture: CapturedOutput) {
+        unknownLossRecovery(capture, confirm = true)
+    }
+
+    @Test
+    fun `I5 I6 two same-team UNKNOWN actors survive receipts with absent lineup`(capture: CapturedOutput) {
+        unknownLossRecovery(capture, confirm = false)
+    }
+
+    private fun unknownLossRecovery(capture: CapturedOutput, confirm: Boolean) {
+        val game = ObservedGame("I5/I6 UNKNOWN confirmed=$confirm", capture)
+        val f = game.fixture
+        val baseMatch = matches.getOrThrow(f.match)
+        val unknowns = baseMatch.participantsByTeam.getValue(f.teamIds[0])
+            .filter { it.kind == MatchParticipantKind.UNKNOWN }.sortedBy { it.unknownSlot }
+        val (first, second) = unknowns.map { it.participantId }
+        assertTrue(first != second)
+        val foreign = matches.getOrThrow(fixtures.create().match).participantsByTeam.values.flatten()
+            .first { it.kind == MatchParticipantKind.UNKNOWN }.participantId
+        if (confirm) f.confirm()
+        val lineupBefore = lineups.read(f.match)!!.points.single().lineup
+        game.accept(f.one(PULL, "N11", 1), "AWAITING_PICKUP")
+        val base = f.log()
+        val pick = f.one(PICKUP, "W22", 2).copy(participantId = first)
+        val loss = f.one(INCOMPLETE_PASS, "W22", 3).copy(participantId = first)
+        val recover = f.one(PICKUP, "W10", 4).copy(participantId = second)
+        fun request(vararg rows: CreateEventRequest) = CreateEventBatchRequest(base.lastSequenceNumber, base.logRevision, rows.toList())
+        fun receipt() = batchReceipts.findByMatchIdAndBaseSequenceNumberAndBaseLogRevision(
+            f.match, base.lastSequenceNumber, base.logRevision)
+        val invalid = request(pick, loss.copy(participantId = second), recover)
+        val rejected = assertIs<EventBatchResult.Rejected>(events.appendBatch(f.match, invalid, SUBSTITUTIONS))
+        assertEquals("EVENT_HOLDER_MISMATCH", rejected.problem.code.name)
+        assertEquals(loss.eventId, rejected.eventId)
+        assertEquals(1, rejected.eventIndex)
+        assertEquals(base, f.log())
+        assertNull(receipt())
+        game.row("INCOMPLETE_PASS", current = "WRITE_REJECTED", reason = "HOLDER_MISMATCH",
+            phase = "IN_POSSESSION", origin = "VALIDATED_BATCH")
+        game.disc(null, "FIRST_RECEIVING", first)
+
+        val valid = request(pick, loss, recover)
+        transactions.executeWithoutResult { status ->
+            assertIs<EventBatchResult.Success>(events.appendBatch(f.match, valid, SUBSTITUTIONS))
+            status.setRollbackOnly()
+        }
+        assertEquals(base, f.log())
+        assertNull(receipt())
+        val stored = assertIs<EventBatchResult.Success>(events.appendBatch(f.match, valid, SUBSTITUTIONS))
+        assertEquals(base.logRevision + 1, stored.response.logRevision)
+        assertEquals(listOf(pick.eventId, loss.eventId, recover.eventId), stored.response.events.map { it.id })
+        assertEquals(listOf(first, first, second), stored.response.events.map { assertIs<OnePlayerEventResponse>(it).participantId })
+        game.row("PICKUP", phase = "IN_POSSESSION", origin = "COMMITTED")
+        game.disc(null, "FIRST_RECEIVING", first)
+        game.row("INCOMPLETE_PASS", phase = "AWAITING_PICKUP", origin = "VALIDATED_BATCH")
+        game.losses(listOf(ShadowIncompletePass(loss.eventId!!, first)))
+        game.disc("FIRST_PULLING", "FIRST_RECEIVING", null)
+        game.row("PICKUP", phase = "IN_POSSESSION", origin = "VALIDATED_BATCH")
+        game.disc(null, "FIRST_RECEIVING", second)
+
+        val committed = f.log()
+        val receiptId = assertNotNull(receipt()).id
+        assertEquals(stored.copy(replayed = true), events.appendBatch(f.match, valid, SUBSTITUTIONS))
+        assertEquals(receiptId, receipt()?.id)
+        val different = assertIs<EventBatchResult.Rejected>(events.appendBatch(f.match, invalid, SUBSTITUTIONS))
+        assertEquals("EVENT_IDEMPOTENCY_CONFLICT", different.problem.code.name)
+        assertEquals(committed, f.log())
+        val path = "/api/v2/matches/${f.match}/events"
+        val read = mvc.perform(get(path).header(POINT_LINEUPS_HEADER, "2")).andExpect(status().isOk)
+            .andReturn().response.contentAsString
+        assertEquals(json.readTree(json.writeValueAsString(committed)), json.readTree(read))
+        assertEquals(lineupBefore, lineups.read(f.match)!!.points.single().lineup)
+        assertEquals(listOf(0, 0), f.score())
+        assertEquals(1L, f.stats().ordinaryPassAttemptsByParticipantId.getValue(first))
+
+        game.conflict(f.one(INCOMPLETE_PASS, "W22", 5).copy(participantId = first),
+            "EVENT_HOLDER_MISMATCH", "HOLDER_MISMATCH")
+        game.disc(null, "FIRST_RECEIVING", second)
+        val absent = f.one(INCOMPLETE_PASS, "W22", 5).copy(participantId = foreign)
+        assertIs<EventCommandResult.BadRequest>(f.create(absent))
+        game.row("INCOMPLETE_PASS", "GAP", if (confirm) "UNSUPPORTED_ACTOR" else "FACTORY_PREFIX_UNAVAILABLE",
+            "FACTORY_REJECTED", comparatorInvoked = confirm)
+        assertEquals(committed, f.log())
+
+        game.undo(recover, "AWAITING_PICKUP")
+        game.disc("FIRST_PULLING", "FIRST_RECEIVING", null)
+        game.undo(loss, "IN_POSSESSION")
+        game.disc(null, "FIRST_RECEIVING", first)
+        game.losses(emptyList())
+        assertEquals(listOf(first), f.log().events.filter { it.type == PICKUP }
+            .map { assertIs<OnePlayerEventResponse>(it).participantId })
+        val anotherLoss = f.one(INCOMPLETE_PASS, "W22", 6).copy(participantId = first)
+        if (enabled) evidence.failNext.set(true)
+        f.accept(anotherLoss)
+        game.row("INCOMPLETE_PASS", "ERROR", "ADAPTER_FAILURE", comparatorInvoked = false)
+        assertEquals(first, assertIs<OnePlayerEventResponse>(f.log().events.last()).participantId)
+        game.assertQuiet(legacy = mapOf("firstUnknown" to first, "secondUnknown" to second,
+            "backendStoredBatch" to stored.response, "receiptId" to receiptId, "changedPayload" to different.problem.code))
+    }
+
     private inner class ObservedGame(
         private val scenario: String, private val capture: CapturedOutput, private val client: PointLineupClient = SUBSTITUTIONS,
     ) {
         val fixture = fixtures.create()
         private val rows = mutableListOf<JsonNode>()
+        private var diagnosticsWithoutComparison = 0
 
         fun timeout(type: EventType, sec: Long, side: Int) =
             TeamEventRequest(type, SHADOW_START.plusSeconds(sec), fixture.teamIds[side], UUID.randomUUID())
@@ -1007,10 +1263,12 @@ class MatchEngineShadowIntegrationTest {
 
         fun row(action: String, outcome: String = "MATCH", reason: String? = null, current: String = "ACCEPTED",
                 phase: String? = null, resume: String? = null, unknownSide: Boolean = false, origin: String? = null,
-                timeoutHistory: Boolean = false, temporary: Boolean? = null, announcementResume: String? = null) {
+                timeoutHistory: Boolean = false, temporary: Boolean? = null, announcementResume: String? = null,
+                comparatorInvoked: Boolean = true) {
             if (!enabled) return
             val result = awaitRow(capture, rows.size)
             rows.add(result)
+            if (!comparatorInvoked) diagnosticsWithoutComparison++
             assertEquals(action, result.path("action").asText())
             assertEquals(current, result.path("current").asText())
             assertEquals(outcome, result.path("outcome").asText(), result.toString())
@@ -1036,15 +1294,33 @@ class MatchEngineShadowIntegrationTest {
             }
         }
 
+        fun disc(hint: String?, receiving: String, holder: UUID?) {
+            if (!enabled) return
+            val report = evidence.reports.elementAt(rows.lastIndex - diagnosticsWithoutComparison)
+            assertEquals(hint, report.pickupHint)
+            assertEquals(hint, report.enginePickupHint)
+            assertEquals(receiving, report.engineReceivingTeam)
+            assertEquals(holder, report.currentHolderId)
+            assertEquals(holder, report.engineHolderId)
+        }
+
+        fun losses(expected: List<ShadowIncompletePass>) {
+            if (!enabled) return
+            val report = evidence.reports.elementAt(rows.lastIndex - diagnosticsWithoutComparison)
+            assertEquals(expected, report.currentIncompletePasses)
+            assertEquals(expected, report.engineIncompletePasses)
+        }
+
         fun assertQuiet(synthetic: Map<String, UUID?> = emptyMap(), legacy: Map<String, Any?> = emptyMap()) {
             assertEquals(rows.size, diagnostics(capture).size)
             assertFalse(diagnostics(capture).any { fixture.match.toString() in it })
             assertFalse(diagnostics(capture).any { diagnostic -> fixture.teamIds.any { it.toString() in diagnostic } })
             assertFalse(diagnostics(capture).any { row -> uuidPattern.containsMatchIn(row) || "Synthetic" in row ||
                 "currentScore" in row || "engineScore" in row || "currentAnnouncementJournal" in row ||
-                "engineAnnouncementJournal" in row })
+                "engineAnnouncementJournal" in row || "HolderId" in row || "IncompletePasses" in row })
             if (enabled) {
                 val (marker, details) = when {
+                    scenario.startsWith("I") -> "match-engine-incomplete-pass-matrix" to (legacy + synthetic)
                     legacy.isNotEmpty() -> "match-engine-legacy-matrix" to legacy
                     synthetic.isNotEmpty() -> "match-engine-temporary-matrix" to synthetic
                     else -> "match-engine-timeout-matrix" to emptyMap<String, Any?>()
