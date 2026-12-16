@@ -31,6 +31,7 @@ import org.ultistats.engine.RallyBoundary
 import org.ultistats.engine.TeamId
 import org.ultistats.engine.Transition
 import org.ultistats.engine.apply
+import org.ultistats.engine.applyLegacyAnnouncement
 import org.ultistats.engine.eligible
 import org.ultistats.engine.replayEvent
 import org.ultistats.engine.startMatch
@@ -125,7 +126,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             return observe(state, introduced.filter { it.pointId == reserve.pointId })
         }
 
-        var state = startMatch(receivingTeam, pullingTeam, roster, pullingTeam)
+        var state = startMatch(receivingTeam, pullingTeam, roster, pullingTeam, prefix.startedAt?.engineTime())
         val committedCount = prefix.events.size - attempt.stagedCount
         for ((index, record) in prefix.events.withIndex()) {
             state = confirmedAtBoundary(state) ?: return uncovered("PREFIX_LINEUP_UNAVAILABLE")
@@ -133,7 +134,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
                 ?: return uncovered("PREFIX_RESERVE_METADATA_CONFLICT")
             if (!slots.introductionsSeen(record, introduced)) return uncovered("PREFIX_RESERVE_INTRODUCTION_UNAVAILABLE")
             if (index >= committedCount) {
-                val staged = apply(state, state.record(record))
+                val staged = applyAppend(state, record)
                 if (staged is Transition.Rejected) return uncovered("STAGED_PREFIX_REJECTED")
                 state = staged.state
             } else {
@@ -141,9 +142,11 @@ internal class JvmMatchShadowComparator : ShadowComparator {
                 val (replayed, discrepancy) = replay(state, event)
                 val rejected = replayed as? Transition.Rejected
                 if (rejected != null) {
-                    val reason = if (record.event.type in TIMEOUT_TYPES) {
-                        "PREFIX_TIMEOUT_${rejected.reason.name}"
-                    } else "PREFIX_REJECTED"
+                    val reason = when (record.event.type) {
+                        in TIMEOUT_TYPES -> "PREFIX_TIMEOUT_${rejected.reason.name}"
+                        in ANNOUNCEMENT_TYPES -> "PREFIX_LEGACY_${rejected.reason.name}"
+                        else -> "PREFIX_REJECTED"
+                    }
                     return uncovered(reason)
                 }
                 discrepancy?.let { discrepancies.add(event.id to it) }
@@ -159,10 +162,9 @@ internal class JvmMatchShadowComparator : ShadowComparator {
                 return uncovered("RESERVE_INTRODUCTION_UNAVAILABLE")
             }
         }
-        val command = if (attempt.undo) {
-            Command.UndoLast(EventId(attempt.candidate.id.toString()), state.journalRevision)
-        } else state.record(attempt.candidate)
-        val transition = apply(state, command)
+        val transition = if (attempt.undo) {
+            apply(state, Command.UndoLast(EventId(attempt.candidate.id.toString()), state.journalRevision))
+        } else applyAppend(state, attempt.candidate)
         val engineAccepted = transition is Transition.Applied
         val currentAccepted = attempt.current == CurrentDecision.ACCEPTED
         val engineAfter = confirmedAtBoundary(transition.state) ?: return uncovered("RESULT_LINEUP_UNAVAILABLE")
@@ -174,6 +176,10 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         val currentState = (sequence.validate(currentEvents.map { it.event }) as? EventSequenceDecision.Allowed)
             ?.state ?: return uncovered("PHASE_UNAVAILABLE")
         val currentPhase = currentState.phase() ?: return uncovered("PHASE_UNAVAILABLE")
+        val announcementResume = (currentState as? EventSequenceState.Announcement)?.resume?.phase()
+        // The Engine exposes the retained holder of a legacy pause, from which we project its resume phase.
+        val engineAnnouncementResume = if (engineAfter.phase != Phase.ANNOUNCEMENT) null else
+            if (engineAfter.holder == null) Phase.AWAITING_PICKUP else Phase.IN_POSSESSION
         val resume = (currentState as? EventSequenceState.Timeout)?.resume?.phase()
         val startingTeam = if (resume != null) {
             (currentEvents.last { it.event.type == TIMEOUT_START }.event as TeamEvent).team
@@ -224,6 +230,8 @@ internal class JvmMatchShadowComparator : ShadowComparator {
                 else -> null
             }
         }
+        val currentAnnouncements = currentEvents.mapNotNull(StoredEvent::announcementMarker)
+        val engineAnnouncements = engineAfter.journal.mapNotNull(EngineEvent::announcementMarker)
         val currentBoundary = currentPoint.openingEventId?.let { RallyBoundary.AfterGoal(EventId(it.toString())) }
             ?: RallyBoundary.MatchStart
         val comparable = mutableListOf(
@@ -234,6 +242,10 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             comparable.addAll(listOf("timeout_start_team", "timeout_resume"))
         }
         if (currentTimeouts.isNotEmpty() || engineTimeouts.isNotEmpty()) comparable.add("timeout_journal_teams")
+        if (currentAnnouncements.isNotEmpty() || engineAnnouncements.isNotEmpty() ||
+            candidate.type in ANNOUNCEMENT_TYPES) {
+            comparable.addAll(listOf("legacy_announcement_journal", "legacy_announcement_resume"))
+        }
         if (restoredReceivers != null) comparable.add("restored_receiving_lineup")
         val currentSlots = slots.slots(currentPoint.pointId, currentBoundary, activeIntroductions).toSet()
         val activeJournalIds = engineAfter.journal.map { it.id }.toSet()
@@ -258,7 +270,11 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         }
         val eventMismatch = if (engineAccepted && currentAccepted && !attempt.undo) {
             comparable.add("event")
-            comparable.add(if (candidate.type in TIMEOUT_TYPES) "timeout_event_team" else "actors")
+            comparable.add(when (candidate.type) {
+                in TIMEOUT_TYPES -> "timeout_event_team"
+                in ANNOUNCEMENT_TYPES -> "legacy_announcement_event"
+                else -> "actors"
+            })
             if (candidate.type == GOAL) comparable.add("assist_and_scorer")
             val actual = engineAfter.journal.lastOrNull()
             actual?.id != EventId(attempt.candidate.id.toString()) || actual.play != candidate.play()
@@ -268,6 +284,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             currentPhase != engineAfter.phase -> "PHASE"
             currentScore != engineScore -> "SCORE"
             currentBoundary != engineAfter.boundary -> "BOUNDARY"
+            announcementResume != engineAnnouncementResume -> "ANNOUNCEMENT_RESUME"
             resume != engineAfter.timeout?.resumePhase -> "TIMEOUT_RESUME"
             startingTeam?.toString() != engineAfter.timeout?.teamId?.value -> "TIMEOUT_START_TEAM"
             currentLineup != engineLineup || currentActive != engineAfter.activeLineup ||
@@ -278,6 +295,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             currentHolder?.let { slots.teamAt(currentPoint.pointId, it) }?.toString() != engineAfter.possession?.value -> "POSSESSION"
             currentEvents.map { it.id.toString() } != engineAfter.journal.map { it.id.value } -> "ACTIVE_JOURNAL"
             currentTimeouts != engineTimeouts -> "TIMEOUT_EVENT_ATTRIBUTION"
+            currentAnnouncements != engineAnnouncements -> "LEGACY_ANNOUNCEMENT_JOURNAL"
             eventMismatch -> "EVENT_ATTRIBUTION"
             currentEvents.mapNotNull(StoredEvent::journalThrow) != engineAfter.journal.mapNotNull(EngineEvent::journalThrow) ->
                 "HISTORICAL_EVENT_ATTRIBUTION"
@@ -310,6 +328,9 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             currentReplayDiscrepancies = currentHistory,
             historyEqual = historyEqual,
             retainedHistoryIds = retainedIds,
+            engineAnnouncementResume = engineAnnouncementResume?.name,
+            currentAnnouncementJournal = currentAnnouncements,
+            engineAnnouncementJournal = engineAnnouncements,
         )
     }
 
@@ -322,15 +343,19 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         else -> null
     }
 
-    private fun MatchState.record(stored: StoredEvent) = stored.engineEvent(this).let { event ->
-        Command.Record(event.id, event.boundary, event.lineupVersion, event.play)
+    private fun applyAppend(state: MatchState, stored: StoredEvent): Transition {
+        val event = stored.engineEvent(state)
+        // The Backend gameplay protocol includes these two legacy marker types.
+        return if (stored.event.type in ANNOUNCEMENT_TYPES) applyLegacyAnnouncement(state, event) else
+            apply(state, Command.Record(event.id, event.boundary, event.lineupVersion, event.play))
     }
 
     private companion object {
         val HISTORY_THROW_TYPES = setOf(PASS, GOAL)
         val TIMEOUT_TYPES = setOf(TIMEOUT_START, TIMEOUT_END)
-        val SUPPORTED: Set<EventType> = TIMEOUT_TYPES +
-            setOf(PULL, BRICK, PICKUP, PASS, GOAL, PLAYER_SUBSTITUTION, POSSESSION_SET, ANNOUNCEMENT_START, ANNOUNCEMENT_END)
+        val ANNOUNCEMENT_TYPES = setOf(ANNOUNCEMENT_START, ANNOUNCEMENT_END)
+        val SUPPORTED: Set<EventType> = TIMEOUT_TYPES + ANNOUNCEMENT_TYPES +
+            setOf(PULL, BRICK, PICKUP, PASS, GOAL, PLAYER_SUBSTITUTION, POSSESSION_SET)
     }
 }
 
@@ -354,6 +379,24 @@ private fun StoredEvent.journalThrow(): JournalThrow? {
 private fun EngineEvent.journalThrow(): JournalThrow? = when (val raw = play) {
     is Play.Pass -> JournalThrow(id.value, PASS, raw.from.value, raw.to.value)
     is Play.Goal -> JournalThrow(id.value, GOAL, raw.from.value, raw.scorer.value)
+    else -> null
+}
+
+private fun StoredEvent.announcementMarker(): ShadowAnnouncementMarker? = when (event.type) {
+    ANNOUNCEMENT_START -> ShadowAnnouncementMarker(id, ANNOUNCEMENT_START, (event as AnnouncementStartEvent).team, event.occurredAt)
+    ANNOUNCEMENT_END -> ShadowAnnouncementMarker(id, ANNOUNCEMENT_END, null, event.occurredAt)
+    else -> null
+}
+
+private fun EngineEvent.announcementMarker(): ShadowAnnouncementMarker? = when (val marker = play) {
+    is Play.AnnouncementStart -> ShadowAnnouncementMarker(
+        UUID.fromString(id.value), ANNOUNCEMENT_START, marker.teamId?.let { UUID.fromString(it.value) },
+        Instant.ofEpochSecond(marker.startedAt.epochSecond, marker.startedAt.nano.toLong()),
+    )
+    is Play.AnnouncementEnd -> ShadowAnnouncementMarker(
+        UUID.fromString(id.value), ANNOUNCEMENT_END, null,
+        Instant.ofEpochSecond(marker.endedAt.epochSecond, marker.endedAt.nano.toLong()),
+    )
     else -> null
 }
 

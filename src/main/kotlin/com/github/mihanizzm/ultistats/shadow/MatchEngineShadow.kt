@@ -3,6 +3,7 @@ package com.github.mihanizzm.ultistats.shadow
 import com.fasterxml.jackson.annotation.JsonIgnore
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.SerializationFeature
+import com.github.mihanizzm.ultistats.dto.request.AnnouncementStartRequest
 import com.github.mihanizzm.ultistats.dto.request.CreateEventRequest
 import com.github.mihanizzm.ultistats.dto.request.OnePlayerEventRequest
 import com.github.mihanizzm.ultistats.dto.request.TeamEventRequest
@@ -13,6 +14,7 @@ import com.github.mihanizzm.ultistats.model.Match
 import com.github.mihanizzm.ultistats.model.MatchStatus
 import com.github.mihanizzm.ultistats.model.PointLineup
 import com.github.mihanizzm.ultistats.model.PointLineupPlayer
+import com.github.mihanizzm.ultistats.model.events.AnnouncementStartEvent
 import com.github.mihanizzm.ultistats.model.events.Event
 import com.github.mihanizzm.ultistats.model.events.EventCategory
 import com.github.mihanizzm.ultistats.model.events.EventType
@@ -29,6 +31,7 @@ import org.springframework.beans.factory.ObjectProvider
 import org.springframework.stereotype.Component
 import org.springframework.transaction.support.TransactionSynchronization
 import org.springframework.transaction.support.TransactionSynchronizationManager
+import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -56,6 +59,7 @@ internal data class ShadowPrefix(
     val validatedIntroductions: Set<UUID> = emptySet(),
     // Committed records keep actor-column provenance. Staged records use the locked lineup validation.
     val eventSlotIds: Map<UUID, Set<UUID>> = emptyMap(),
+    val startedAt: Instant? = null,
 )
 
 internal interface ShadowComparator {
@@ -68,6 +72,8 @@ internal data class ShadowHistoryDiscrepancy(
     val holder: UUID,
     val thrower: UUID,
 )
+
+internal data class ShadowAnnouncementMarker(val id: UUID, val type: EventType, val teamId: UUID?, val at: Instant)
 
 /** The local output schema. Keep user data and exception content out of these fields. */
 internal data class ShadowReport(
@@ -93,6 +99,9 @@ internal data class ShadowReport(
     @get:JsonIgnore val currentReplayDiscrepancies: List<ShadowHistoryDiscrepancy> = emptyList(),
     val historyEqual: Boolean? = null,
     @get:JsonIgnore val retainedHistoryIds: List<UUID> = emptyList(),
+    val engineAnnouncementResume: String? = null,
+    @get:JsonIgnore val currentAnnouncementJournal: List<ShadowAnnouncementMarker> = emptyList(),
+    @get:JsonIgnore val engineAnnouncementJournal: List<ShadowAnnouncementMarker> = emptyList(),
 ) {
     val historyReasons: List<String>
         get() = (currentReplayDiscrepancies + replayDiscrepancies).map { it.reason }.distinct()
@@ -124,7 +133,7 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
         val last = candidates.last()
         val decision = CurrentDecision.ACCEPTED
         protect(last.event.type.name, decision) {
-            val frame = snapshot(match.id, actors, lineup, prefix, active, candidates.size, incoming, written)
+            val frame = snapshot(match, actors, lineup, prefix, active, candidates.size, incoming, written)
             val revision = match.eventLogRevision
             val gapReason = captureGap(actors, lineup)
             committed {
@@ -150,7 +159,7 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
         if (worker == null) return
         protect(event.type.name, decision) {
             val stagedCount = prefix.size - active.size
-            val frame = snapshot(match.id, actors, lineup, prefix, active, 1, incoming)?.let { frame ->
+            val frame = snapshot(match, actors, lineup, prefix, active, 1, incoming)?.let { frame ->
                 val slotIds = lineup?.slotIds.orEmpty()
                 val staged = (prefix.drop(active.size) + StoredEvent(id, 0, event)).associate { record ->
                     record.id to record.event.actorIds().filter(slotIds::contains).toSet()
@@ -174,6 +183,7 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
             val matchId = match.id
             val revision = match.eventLogRevision
             val inProgress = match.status == MatchStatus.IN_PROGRESS
+            val startedAt = match.effectiveStartedAt
             val roster = actors.playerTeams(MAX_ACTORS)
             val type = request.type
             val candidate = when {
@@ -184,6 +194,8 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
                     TwoPlayerEvent(request.fromParticipantId, request.toParticipantId, request.occurredAt, type)
                 request is TeamEventRequest && (type == EventType.TIMEOUT_START || type == EventType.TIMEOUT_END) ->
                     TeamEvent(request.teamId, request.occurredAt, type)
+                request is AnnouncementStartRequest && type == EventType.ANNOUNCEMENT_START ->
+                    AnnouncementStartEvent(request.teamId, request.occurredAt)
                 else -> null
             }
             val candidateId = request.eventId ?: UUID.randomUUID()
@@ -208,7 +220,7 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
                     emit(gap(type.name, current, "EVENT_ID_IN_PREFIX"))
                 } else {
                     val attempt = ShadowAttempt(StoredEvent(candidateId, 0, candidate), current)
-                    emit(compare(cached.prefix, attempt))
+                    emit(compare(cached.prefix.copy(startedAt = startedAt), attempt))
                 }
             }
         }
@@ -223,7 +235,8 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
         protect(action, current) {
             val matchId = match.id
             val revision = match.eventLogRevision
-            val frame = snapshot(matchId, null, lineup, prefix, active, 0)
+            val frame = snapshot(match, null, lineup, prefix, active, 0)
+            val startedAt = match.effectiveStartedAt
             val absentJournal = prefix.takeIf { lineup == null && it.size <= MAX_EVENTS }?.toList()
             val activeSlotIds = if (absentJournal == null) emptyMap() else active.associate { it.id to it.slotIds() }
             val removed = prefix.lastOrNull()?.takeIf { it.id == removedId }
@@ -237,7 +250,8 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
                     it.revision == revision - 1 && it.prefix.events == absentJournal
                 }?.let { cachedFrame ->
                     ShadowPrefix(matchId, cachedFrame.prefix.roster, emptyMap(), cachedFrame.prefix.events,
-                        unknownIds = cachedFrame.prefix.unknownIds, eventSlotIds = activeSlotIds)
+                        unknownIds = cachedFrame.prefix.unknownIds, eventSlotIds = activeSlotIds,
+                        startedAt = startedAt)
                 }
                 val result = when {
                     removed == null -> gap(action, current, "UNSUPPORTED_UNDO")
@@ -254,7 +268,7 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
     }
 
     private fun snapshot(
-        matchId: UUID, actors: EventActorSnapshot?, lineup: ConfirmedJournal?, events: List<StoredEvent>,
+        match: Match, actors: EventActorSnapshot?, lineup: ConfirmedJournal?, events: List<StoredEvent>,
         active: List<EventEntity>, pending: Int, incoming: List<IntroducedPointSlot> = emptyList(),
         written: List<EventEntity> = emptyList(),
     ): ShadowPrefix? {
@@ -267,11 +281,12 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
             lineups.values.any { it.teams.sumOf { team -> team.entries.size } > MAX_ACTORS }
         ) return null
         return ShadowPrefix(
-            matchId, roster.toMap(), lineups.mapValues { (_, saved) ->
+            match.id, roster.toMap(), lineups.mapValues { (_, saved) ->
                 saved.copy(teams = saved.teams.map { it.copy(entries = it.entries.toList()) })
             }, events.toList(), unknownIds.toSet(), historicalSlots + incoming,
             incoming.map { it.slot.introducedByEventId }.toSet(),
             (active + written).associate { it.id to it.slotIds() },
+            startedAt = match.effectiveStartedAt,
         )
     }
 
