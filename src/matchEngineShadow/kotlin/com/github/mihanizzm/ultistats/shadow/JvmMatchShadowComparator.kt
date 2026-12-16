@@ -60,6 +60,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         }
         val trial = if (attempt.undo) prefix.events else prefix.events + attempt.candidate
         val slots = ShadowPointSlots(prefix, trial)
+        if (slots.hasUnknownCollision) return gap(action, attempt.current, "UNKNOWN_ACTOR_COLLISION")
         val committedCount = prefix.events.size - attempt.stagedCount
         for ((index, record) in prefix.events.withIndex()) {
             slots.gapFor(record, committed = index < committedCount, accepted = true)?.let {
@@ -73,6 +74,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
 
         val teams = prefix.roster.values.distinct().sorted()
         if (teams.size != 2) return gap(action, attempt.current, "ROSTER_TEAMS_UNAVAILABLE")
+        if (prefix.unknownTeams.values.any { it !in teams }) return gap(action, attempt.current, "UNKNOWN_TEAM_UNAVAILABLE")
         val prefixPull = prefix.events.firstOrNull { it.event.type == PULL }
         val acceptedPull = prefixPull ?: attempt.candidate.takeIf {
             candidate.type == PULL && attempt.current == CurrentDecision.ACCEPTED
@@ -126,7 +128,9 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             return observe(state, introduced.filter { it.pointId == reserve.pointId })
         }
 
-        var state = startMatch(receivingTeam, pullingTeam, roster, pullingTeam, prefix.startedAt?.engineTime())
+        val unknownParticipants = prefix.unknownTeams.map { (id, team) -> id.participant() to TeamId(team.toString()) }.toMap()
+        var state = startMatch(receivingTeam, pullingTeam, roster, pullingTeam, prefix.startedAt?.engineTime(),
+            unknownParticipants = unknownParticipants)
         val committedCount = prefix.events.size - attempt.stagedCount
         for ((index, record) in prefix.events.withIndex()) {
             state = confirmedAtBoundary(state) ?: return uncovered("PREFIX_LINEUP_UNAVAILABLE")
@@ -145,6 +149,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
                     val reason = when (record.event.type) {
                         in TIMEOUT_TYPES -> "PREFIX_TIMEOUT_${rejected.reason.name}"
                         in ANNOUNCEMENT_TYPES -> "PREFIX_LEGACY_${rejected.reason.name}"
+                        INCOMPLETE_PASS -> "PREFIX_INCOMPLETE_PASS_${rejected.reason.name}"
                         else -> "PREFIX_REJECTED"
                     }
                     return uncovered(reason)
@@ -193,6 +198,18 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         val currentLineup = confirmed?.revision
         val engineLineup = engineAfter.lineupVersion?.snapshot
         val pointEvents = currentEvents.takeLastWhile { it.id != currentPoint.openingEventId }
+        // Derive the operator suggestion from the raw Backend log. The writer has its own acceptance rules.
+        val currentReceiving = pointEvents.firstOrNull { it.event.type == PULL }?.let { record ->
+            val actor = (record.event as OnePlayerEvent).participant
+            slots.teamAt(record, actor)?.let { pulling -> sideOrder.single { it != pulling } }
+        }
+        val currentPickupHint = if (currentPhase == Phase.AWAITING_PICKUP) {
+            val loss = pointEvents.lastOrNull { it.event.type == INCOMPLETE_PASS }
+            if (loss == null) currentReceiving else {
+                val thrower = (loss.event as OnePlayerEvent).participant
+                slots.teamAt(loss, thrower)?.let { team -> sideOrder.single { it != team } }
+            }
+        } else null
         val activeIntroductions = pointEvents.mapNotNull(slots::introduction)
         val effective = confirmed?.let {
             pointEvents.filter { record -> record.event.type == PLAYER_SUBSTITUTION }.fold(it.teams) { teams, record ->
@@ -230,6 +247,8 @@ internal class JvmMatchShadowComparator : ShadowComparator {
                 else -> null
             }
         }
+        val currentLosses = currentEvents.mapNotNull(StoredEvent::incompletePass)
+        val engineLosses = engineAfter.journal.mapNotNull(EngineEvent::incompletePass)
         val currentAnnouncements = currentEvents.mapNotNull(StoredEvent::announcementMarker)
         val engineAnnouncements = engineAfter.journal.mapNotNull(EngineEvent::announcementMarker)
         val currentBoundary = currentPoint.openingEventId?.let { RallyBoundary.AfterGoal(EventId(it.toString())) }
@@ -245,6 +264,13 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         if (currentAnnouncements.isNotEmpty() || engineAnnouncements.isNotEmpty() ||
             candidate.type in ANNOUNCEMENT_TYPES) {
             comparable.addAll(listOf("legacy_announcement_journal", "legacy_announcement_resume"))
+        }
+        if (currentReceiving != null) comparable.add("rally_receiving_team")
+        if (currentPickupHint != null || engineAfter.pickupTeam != null || currentLosses.isNotEmpty() ||
+            engineLosses.isNotEmpty() || candidate.type == INCOMPLETE_PASS
+        ) comparable.add("pickup_suggestion")
+        if (currentLosses.isNotEmpty() || engineLosses.isNotEmpty() || candidate.type == INCOMPLETE_PASS) {
+            comparable.add("journal_incomplete_pass_thrower")
         }
         if (restoredReceivers != null) comparable.add("restored_receiving_lineup")
         val currentSlots = slots.slots(currentPoint.pointId, currentBoundary, activeIntroductions).toSet()
@@ -284,6 +310,8 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             currentPhase != engineAfter.phase -> "PHASE"
             currentScore != engineScore -> "SCORE"
             currentBoundary != engineAfter.boundary -> "BOUNDARY"
+            currentReceiving != null && currentReceiving.toString() != engineAfter.receivingTeam.value -> "RALLY_RECEIVING_TEAM"
+            currentPickupHint?.toString() != engineAfter.pickupTeam?.value -> "PICKUP_SUGGESTION"
             announcementResume != engineAnnouncementResume -> "ANNOUNCEMENT_RESUME"
             resume != engineAfter.timeout?.resumePhase -> "TIMEOUT_RESUME"
             startingTeam?.toString() != engineAfter.timeout?.teamId?.value -> "TIMEOUT_START_TEAM"
@@ -297,6 +325,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             currentTimeouts != engineTimeouts -> "TIMEOUT_EVENT_ATTRIBUTION"
             currentAnnouncements != engineAnnouncements -> "LEGACY_ANNOUNCEMENT_JOURNAL"
             eventMismatch -> "EVENT_ATTRIBUTION"
+            currentLosses != engineLosses -> "INCOMPLETE_PASS_ATTRIBUTION"
             currentEvents.mapNotNull(StoredEvent::journalThrow) != engineAfter.journal.mapNotNull(EngineEvent::journalThrow) ->
                 "HISTORICAL_EVENT_ATTRIBUTION"
             !historyEqual -> "HISTORICAL_DISCREPANCY"
@@ -331,6 +360,13 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             engineAnnouncementResume = engineAnnouncementResume?.name,
             currentAnnouncementJournal = currentAnnouncements,
             engineAnnouncementJournal = engineAnnouncements,
+            pickupHint = currentPickupHint?.let { TeamId(it.toString()).side() },
+            enginePickupHint = engineAfter.pickupTeam?.takeIf { directionKnownAfter }?.side(),
+            engineReceivingTeam = engineAfter.receivingTeam.takeIf { currentReceiving != null && directionKnownAfter }?.side(),
+            currentHolderId = currentHolder,
+            engineHolderId = engineAfter.holder?.let { UUID.fromString(it.value) },
+            currentIncompletePasses = currentLosses,
+            engineIncompletePasses = engineLosses,
         )
     }
 
@@ -355,7 +391,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         val TIMEOUT_TYPES = setOf(TIMEOUT_START, TIMEOUT_END)
         val ANNOUNCEMENT_TYPES = setOf(ANNOUNCEMENT_START, ANNOUNCEMENT_END)
         val SUPPORTED: Set<EventType> = TIMEOUT_TYPES + ANNOUNCEMENT_TYPES +
-            setOf(PULL, BRICK, PICKUP, PASS, GOAL, PLAYER_SUBSTITUTION, POSSESSION_SET)
+            setOf(PULL, BRICK, PICKUP, PASS, GOAL, INCOMPLETE_PASS, PLAYER_SUBSTITUTION, POSSESSION_SET)
     }
 }
 
@@ -381,6 +417,12 @@ private fun EngineEvent.journalThrow(): JournalThrow? = when (val raw = play) {
     is Play.Goal -> JournalThrow(id.value, GOAL, raw.from.value, raw.scorer.value)
     else -> null
 }
+
+private fun StoredEvent.incompletePass(): ShadowIncompletePass? =
+    (event as? OnePlayerEvent)?.takeIf { it.type == INCOMPLETE_PASS }?.let { ShadowIncompletePass(id, it.participant) }
+
+private fun EngineEvent.incompletePass(): ShadowIncompletePass? =
+    (play as? Play.IncompletePass)?.let { ShadowIncompletePass(UUID.fromString(id.value), UUID.fromString(it.player.value)) }
 
 private fun StoredEvent.announcementMarker(): ShadowAnnouncementMarker? = when (event.type) {
     ANNOUNCEMENT_START -> ShadowAnnouncementMarker(id, ANNOUNCEMENT_START, (event as AnnouncementStartEvent).team, event.occurredAt)
@@ -409,6 +451,7 @@ private fun Event.play(): Play = when (type) {
     PULL -> Play.Pull((this as OnePlayerEvent).participant.participant())
     BRICK -> Play.Brick((this as OnePlayerEvent).participant.participant())
     PICKUP -> Play.Pickup((this as OnePlayerEvent).participant.participant())
+    INCOMPLETE_PASS -> Play.IncompletePass((this as OnePlayerEvent).participant.participant())
     POSSESSION_SET -> Play.PossessionSet((this as OnePlayerEvent).participant.participant())
     ANNOUNCEMENT_START -> (this as AnnouncementStartEvent).let {
         Play.AnnouncementStart(it.team?.let { team -> TeamId(team.toString()) }, occurredAt.engineTime())
