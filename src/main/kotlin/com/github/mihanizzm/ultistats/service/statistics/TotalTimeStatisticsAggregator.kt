@@ -69,8 +69,11 @@ class TotalTimeStatisticsAggregator : StatisticsAggregator {
                 event.type != EventType.POINT_RESULT && (!awaitingTimedPull || isStopped)
             }
             val eventTime = event.occurredAt
+            val reversedAnnouncementStart = if (event.type == EventType.ANNOUNCEMENT_END && eventTime != null) {
+                announcementStart?.occurredAt?.takeIf { it > eventTime }
+            } else null
             var duration = Duration.ZERO
-            if (previousEventTime != null && eventTime != null) {
+            if (reversedAnnouncementStart == null && previousEventTime != null && eventTime != null) {
                 duration = Duration.between(previousEventTime, eventTime)
                 totalMatchTime = totalMatchTime.plus(duration)
 
@@ -89,7 +92,8 @@ class TotalTimeStatisticsAggregator : StatisticsAggregator {
             }
 
             if (eventTime == null) lastBetweenPointsStart = null
-            lastEventTime = eventTime
+            // Close a reversed legacy pair without rewinding the clock or adding a measured span.
+            lastEventTime = reversedAnnouncementStart?.let { maxOf(it, lastEventTime ?: it) } ?: eventTime
 
             val completesHold = when (event.type) {
                 EventType.PASS, EventType.GOAL, EventType.PICKUP,
@@ -174,7 +178,7 @@ class TotalTimeStatisticsAggregator : StatisticsAggregator {
                 }
                 EventType.ANNOUNCEMENT_END -> {
                     announcementStart?.let { start ->
-                        val end = requireNotNull(eventTime)
+                        val end = reversedAnnouncementStart ?: requireNotNull(eventTime)
                         countAnnouncement(start.teamId, Duration.between(start.occurredAt, end))
                         recordExistingPause(start.occurredAt, end)
                         isStopped = false
