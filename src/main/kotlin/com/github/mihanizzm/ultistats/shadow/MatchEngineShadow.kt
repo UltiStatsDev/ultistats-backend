@@ -62,6 +62,13 @@ internal interface ShadowComparator {
     fun compare(prefix: ShadowPrefix, attempt: ShadowAttempt): ShadowReport
 }
 
+internal data class ShadowHistoryDiscrepancy(
+    val eventId: UUID,
+    val reason: String,
+    val holder: UUID,
+    val thrower: UUID,
+)
+
 /** The local output schema. Keep user data and exception content out of these fields. */
 internal data class ShadowReport(
     val action: String,
@@ -82,10 +89,13 @@ internal data class ShadowReport(
     val engineTimeoutResume: String? = null,
     val openingPullDirection: String? = null,
     val prefixOrigin: String? = null,
-    @get:JsonIgnore val replayDiscrepancies: Map<UUID, String> = emptyMap(),
+    @get:JsonIgnore val replayDiscrepancies: List<ShadowHistoryDiscrepancy> = emptyList(),
+    @get:JsonIgnore val currentReplayDiscrepancies: List<ShadowHistoryDiscrepancy> = emptyList(),
+    val historyEqual: Boolean? = null,
     @get:JsonIgnore val retainedHistoryIds: List<UUID> = emptyList(),
 ) {
-    val historyReasons: List<String> get() = replayDiscrepancies.values.distinct()
+    val historyReasons: List<String>
+        get() = (currentReplayDiscrepancies + replayDiscrepancies).map { it.reason }.distinct()
     val scoreEqual: Boolean? get() = currentScore?.let { it == engineScore }
 }
 

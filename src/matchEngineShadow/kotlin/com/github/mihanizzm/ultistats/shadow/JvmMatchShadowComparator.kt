@@ -42,7 +42,14 @@ import java.util.UUID
 internal class JvmMatchShadowComparator : ShadowComparator {
     private val sequence = EventSequencePolicy()
 
-    override fun compare(prefix: ShadowPrefix, attempt: ShadowAttempt): ShadowReport {
+    override fun compare(prefix: ShadowPrefix, attempt: ShadowAttempt): ShadowReport =
+        compare(prefix, attempt, ::replayStoredEvent)
+
+    internal fun compare(
+        prefix: ShadowPrefix,
+        attempt: ShadowAttempt,
+        replay: (MatchState, EngineEvent) -> Pair<Transition, ShadowHistoryDiscrepancy?>,
+    ): ShadowReport {
         val candidate = attempt.candidate.event
         val action = if (attempt.undo) "UNDO" else candidate.type.name
         if (prefix.events.any { it.event.type !in SUPPORTED }) return gap(action, attempt.current, "UNSUPPORTED_PREFIX")
@@ -73,7 +80,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         if (pulling != null && pulling !in teams) return gap(action, attempt.current, "PULL_TEAM_UNAVAILABLE")
         val knownAfter = pulling != null && !(attempt.undo && acceptedPull.id == attempt.candidate.id)
         fun hypothesis(team: UUID) =
-            compareFromOpeningSide(prefix, attempt, action, teams.single { it != team }, team, knownAfter, trial, slots)
+            compareFromOpeningSide(prefix, attempt, action, teams.single { it != team }, team, knownAfter, trial, slots, replay)
 
         if (pulling != null) return hypothesis(pulling)
         val first = hypothesis(teams[0])
@@ -90,13 +97,14 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         directionKnownAfter: Boolean,
         trial: List<StoredEvent>,
         slots: ShadowPointSlots,
+        replay: (MatchState, EngineEvent) -> Pair<Transition, ShadowHistoryDiscrepancy?>,
     ): ShadowReport {
         val candidate = attempt.candidate.event
-        val discrepancies = mutableMapOf<UUID, String>()
+        val discrepancies = mutableListOf<Pair<EventId, ShadowHistoryDiscrepancy>>()
         var discrepantJournal = emptyList<EngineEvent>()
-        fun retainedIds() = discrepantJournal.map { UUID.fromString(it.id.value) }
         fun uncovered(reason: String) = gap(action, attempt.current, reason).copy(
-            replayDiscrepancies = discrepancies.toMap(), retainedHistoryIds = retainedIds(),
+            replayDiscrepancies = discrepancies.map { it.second },
+            retainedHistoryIds = discrepantJournal.map { UUID.fromString(it.id.value) },
         )
         val receivingTeam = TeamId(receiving.toString())
         val pullingTeam = TeamId(pulling.toString())
@@ -129,16 +137,17 @@ internal class JvmMatchShadowComparator : ShadowComparator {
                 if (staged is Transition.Rejected) return uncovered("STAGED_PREFIX_REJECTED")
                 state = staged.state
             } else {
-                val replayed = replayEvent(state, record.engineEvent(state))
-                val rejected = replayed.transition as? Transition.Rejected
+                val event = record.engineEvent(state)
+                val (replayed, discrepancy) = replay(state, event)
+                val rejected = replayed as? Transition.Rejected
                 if (rejected != null) {
                     val reason = if (record.event.type in TIMEOUT_TYPES) {
                         "PREFIX_TIMEOUT_${rejected.reason.name}"
                     } else "PREFIX_REJECTED"
                     return uncovered(reason)
                 }
-                replayed.discrepancy?.let { discrepancies[UUID.fromString(it.eventId.value)] = it.reason.name }
-                state = replayed.transition.state
+                discrepancy?.let { discrepancies.add(event.id to it) }
+                state = replayed.state
                 if (discrepancies.isNotEmpty()) discrepantJournal = state.journal
             }
         }
@@ -195,7 +204,15 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             effective.single { it.teamId.toString() == engineAfter.possession?.value }.entries
                 .map { it.actorId.participant() }.toSet() == engineEligible
         } else null
-        val currentHolder = currentEvents.fold(null as UUID?) { holder, event -> EventHolderPolicy.holderAfter(holder, event.event) }
+        val currentHistory = mutableListOf<ShadowHistoryDiscrepancy>()
+        val currentHolder = currentEvents.foldIndexed(null as UUID?) { index, holder, record ->
+            if (index < committedCount && record.event.type in HISTORY_THROW_TYPES) {
+                EventHolderPolicy.mismatch(holder, record.event)?.let {
+                    currentHistory.add(ShadowHistoryDiscrepancy(record.id, "HOLDER_MISMATCH", it.holder, it.thrower))
+                }
+            }
+            EventHolderPolicy.holderAfter(holder, record.event)
+        }
         val currentTimeouts = currentEvents.filter { it.event.type in TIMEOUT_TYPES }.map {
             val event = it.event as TeamEvent
             Triple(it.id.toString(), event.type, event.team.toString())
@@ -211,6 +228,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             ?: RallyBoundary.MatchStart
         val comparable = mutableListOf(
             "decision", "phase", "score", "boundary", "lineup", "active_lineup", "holder", "possession", "active_journal",
+            "journal_pass_goal_attribution", "historical_discrepancies",
         )
         if (currentPhase == Phase.TIMEOUT || engineAfter.phase == Phase.TIMEOUT || candidate.type in TIMEOUT_TYPES) {
             comparable.addAll(listOf("timeout_start_team", "timeout_resume"))
@@ -219,6 +237,13 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         if (restoredReceivers != null) comparable.add("restored_receiving_lineup")
         val currentSlots = slots.slots(currentPoint.pointId, currentBoundary, activeIntroductions).toSet()
         val activeJournalIds = engineAfter.journal.map { it.id }.toSet()
+        val engineHistory = discrepancies.mapNotNull { (source, warning) ->
+            // Filter by the replayed record, so a warning with the wrong ID cannot disappear on Undo of another event.
+            warning.takeUnless { attempt.undo && engineAccepted && source !in activeJournalIds }
+        }
+        val retainedIds = if (engineHistory.isEmpty()) emptyList() else
+            discrepantJournal.filter { it.id in activeJournalIds }.map { UUID.fromString(it.id.value) }
+        val historyEqual = currentHistory == engineHistory
         val engineSlots = engineAfter.temporarySlots.filter {
             it.introducedByEventId == null || it.introducedByEventId in activeJournalIds
         }.toSet()
@@ -254,7 +279,9 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             currentEvents.map { it.id.toString() } != engineAfter.journal.map { it.id.value } -> "ACTIVE_JOURNAL"
             currentTimeouts != engineTimeouts -> "TIMEOUT_EVENT_ATTRIBUTION"
             eventMismatch -> "EVENT_ATTRIBUTION"
-            discrepancies.isNotEmpty() -> "HISTORICAL_DISCREPANCY"
+            currentEvents.mapNotNull(StoredEvent::journalThrow) != engineAfter.journal.mapNotNull(EngineEvent::journalThrow) ->
+                "HISTORICAL_EVENT_ATTRIBUTION"
+            !historyEqual -> "HISTORICAL_DISCREPANCY"
             else -> null
         }
         val lastPlay = engineAfter.journal.lastOrNull()?.play
@@ -279,8 +306,10 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             if (state.lineupVersion == null) "ABSENT" else "CONFIRMED",
             engineTimeoutResume = engineAfter.timeout?.resumePhase?.name,
             openingPullDirection = if (directionKnownAfter) "KNOWN" else "UNKNOWN",
-            replayDiscrepancies = discrepancies.toMap(),
-            retainedHistoryIds = retainedIds(),
+            replayDiscrepancies = engineHistory,
+            currentReplayDiscrepancies = currentHistory,
+            historyEqual = historyEqual,
+            retainedHistoryIds = retainedIds,
         )
     }
 
@@ -298,10 +327,34 @@ internal class JvmMatchShadowComparator : ShadowComparator {
     }
 
     private companion object {
+        val HISTORY_THROW_TYPES = setOf(PASS, GOAL)
         val TIMEOUT_TYPES = setOf(TIMEOUT_START, TIMEOUT_END)
         val SUPPORTED: Set<EventType> = TIMEOUT_TYPES +
             setOf(PULL, BRICK, PICKUP, PASS, GOAL, PLAYER_SUBSTITUTION, POSSESSION_SET, ANNOUNCEMENT_START, ANNOUNCEMENT_END)
     }
+}
+
+internal fun replayStoredEvent(state: MatchState, event: EngineEvent): Pair<Transition, ShadowHistoryDiscrepancy?> {
+    val result = replayEvent(state, event)
+    val warning = result.discrepancy?.let {
+        ShadowHistoryDiscrepancy(UUID.fromString(it.eventId.value), it.reason.name,
+            UUID.fromString(it.holder.value), UUID.fromString(it.thrower.value))
+    }
+    return result.transition to warning
+}
+
+private data class JournalThrow(val id: String, val type: EventType, val from: String, val to: String)
+
+private fun StoredEvent.journalThrow(): JournalThrow? {
+    val raw = event as? TwoPlayerEvent ?: return null
+    if (raw.type != PASS && raw.type != GOAL) return null
+    return JournalThrow(id.toString(), raw.type, raw.fromParticipant.toString(), raw.toParticipant.toString())
+}
+
+private fun EngineEvent.journalThrow(): JournalThrow? = when (val raw = play) {
+    is Play.Pass -> JournalThrow(id.value, PASS, raw.from.value, raw.to.value)
+    is Play.Goal -> JournalThrow(id.value, GOAL, raw.from.value, raw.scorer.value)
+    else -> null
 }
 
 internal fun Instant.engineTime() = MatchTime(epochSecond, nano)
