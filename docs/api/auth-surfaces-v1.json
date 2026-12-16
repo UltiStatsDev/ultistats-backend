@@ -201,7 +201,7 @@
       "policy": "PUBLIC",
       "owner": "enforcement",
       "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/MatchAnnouncementController.kt",
-      "line": 44
+      "line": 47
     },
     {
       "method": "POST",
@@ -209,7 +209,7 @@
       "policy": "SPORTS_WRITE",
       "owner": "enforcement",
       "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/MatchAnnouncementController.kt",
-      "line": 67
+      "line": 78
     },
     {
       "method": "POST",
@@ -217,7 +217,15 @@
       "policy": "SPORTS_WRITE",
       "owner": "enforcement",
       "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/MatchAnnouncementController.kt",
-      "line": 95
+      "line": 106
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/matches/{matchId}/announcements/{id}/cancel",
+      "policy": "SPORTS_WRITE",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/MatchAnnouncementController.kt",
+      "line": 130
     },
     {
       "method": "PATCH",
@@ -225,7 +233,7 @@
       "policy": "SPORTS_WRITE",
       "owner": "enforcement",
       "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/MatchAnnouncementController.kt",
-      "line": 119
+      "line": 163
     },
     {
       "method": "GET",

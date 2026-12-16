@@ -1,6 +1,7 @@
 package com.github.mihanizzm.ultistats.config
 
 import com.github.mihanizzm.ultistats.auth.ingress.AuthOriginConfiguration
+import com.github.mihanizzm.ultistats.controller.ANNOUNCEMENT_CANCEL_ENABLED_HEADER
 import com.github.mihanizzm.ultistats.controller.ANNOUNCEMENT_START_ENABLED_HEADER
 import com.github.mihanizzm.ultistats.controller.ANNOUNCEMENT_STATISTICS_HEADER
 import com.github.mihanizzm.ultistats.controller.POSSESSION_CHANGE_ENABLED_HEADER
@@ -33,7 +34,10 @@ class WebConfig(
             .allowedMethods("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
             .allowedHeaders("Content-Type", "Accept", "X-CSRF-TOKEN",
                 "X-UltiStats-Installation-Id", "X-UltiStats-Account-Id", "X-UltiStats-Session-Id", POINT_LINEUPS_HEADER)
-            .exposedHeaders(ANNOUNCEMENT_START_ENABLED_HEADER, ANNOUNCEMENT_STATISTICS_HEADER, POSSESSION_CHANGE_ENABLED_HEADER)
+            .exposedHeaders(
+                ANNOUNCEMENT_START_ENABLED_HEADER, ANNOUNCEMENT_STATISTICS_HEADER, POSSESSION_CHANGE_ENABLED_HEADER,
+                ANNOUNCEMENT_CANCEL_ENABLED_HEADER,
+            )
             .maxAge(3600)
     }
 

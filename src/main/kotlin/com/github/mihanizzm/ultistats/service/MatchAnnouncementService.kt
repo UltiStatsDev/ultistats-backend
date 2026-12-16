@@ -15,6 +15,7 @@ import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
+import java.time.Clock
 import java.time.Instant
 import java.util.UUID
 
@@ -24,6 +25,7 @@ class MatchAnnouncementService(
     private val teams: SpringDataMatchTeamRepository,
     private val announcements: MatchAnnouncementRepository,
     private val realtime: MatchRealtimePublisher,
+    private val clock: Clock,
     @Value("\${ultistats.announcements.write-enabled:false}") val startEnabled: Boolean,
 ) {
     data class StartResult(val interval: MatchAnnouncement, val created: Boolean)
@@ -35,6 +37,7 @@ class MatchAnnouncementService(
     @Transactional
     fun start(matchId: UUID, id: UUID, teamId: UUID?, startedAt: Instant): MatchCommandResult<StartResult> {
         val match = matches.findByIdForUpdate(matchId) ?: return MatchCommandResult.NotFound
+        rejectCancelled(matchId, id)
         val intervals = announcements.list(matchId)
         intervals.firstOrNull { it.id == id }?.let { existing ->
             if (existing.startTeamId == teamId && existing.startedAt == startedAt) {
@@ -70,6 +73,7 @@ class MatchAnnouncementService(
     @Transactional
     fun end(matchId: UUID, id: UUID, endedAt: Instant): MatchCommandResult<MatchAnnouncement> {
         val match = matches.findByIdForUpdate(matchId) ?: return MatchCommandResult.NotFound
+        rejectCancelled(matchId, id)
         val existing = announcements.find(matchId, id) ?: return MatchCommandResult.NotFound
         if (existing.endedAt == endedAt) return MatchCommandResult.Success(existing)
         if (existing.endedAt != null) {
@@ -82,6 +86,27 @@ class MatchAnnouncementService(
         announcements.end(matchId, id, endedAt)
         realtime.matchChanged(matchId)
         return MatchCommandResult.Success(existing.copy(endedAt = endedAt))
+    }
+
+    @Transactional
+    fun cancel(matchId: UUID, id: UUID, actorAccountId: UUID? = null): MatchCommandResult<Instant> {
+        matches.findByIdForUpdate(matchId) ?: return MatchCommandResult.NotFound
+        announcements.findCancelledAt(matchId, id)?.let { return MatchCommandResult.Success(it) }
+        val existing = announcements.find(matchId, id) ?: return MatchCommandResult.NotFound
+        if (existing.endedAt != null) {
+            throw AnnouncementConflictException(
+                AnnouncementConflictCode.ANNOUNCEMENT_NOT_OPEN, "Only an open announcement can be cancelled",
+            )
+        }
+        if (!startEnabled) {
+            throw AnnouncementConflictException(
+                AnnouncementConflictCode.ANNOUNCEMENT_WRITE_DISABLED, "Cancelling announcements is disabled",
+            )
+        }
+        val cancelledAt = clock.instant()
+        announcements.moveToCancellationAudit(matchId, id, cancelledAt, actorAccountId)
+        realtime.matchChanged(matchId)
+        return MatchCommandResult.Success(cancelledAt)
     }
 
     @Transactional
@@ -136,6 +161,14 @@ class MatchAnnouncementService(
     fun requireNewIntervalsEnabled() {
         if (!startEnabled) {
             throw AnnouncementConflictException(AnnouncementConflictCode.ANNOUNCEMENT_WRITE_DISABLED, "Starting announcements is disabled")
+        }
+    }
+
+    private fun rejectCancelled(matchId: UUID, id: UUID) {
+        if (announcements.findCancelledAt(matchId, id) != null) {
+            throw AnnouncementConflictException(
+                AnnouncementConflictCode.ANNOUNCEMENT_CONFLICT, "Announcement was cancelled",
+            )
         }
     }
 
