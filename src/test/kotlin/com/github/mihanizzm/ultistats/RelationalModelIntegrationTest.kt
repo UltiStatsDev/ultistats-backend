@@ -106,6 +106,9 @@ class RelationalModelIntegrationTest {
         assertEquals(listOf(firstTeam.id, secondTeam.id), matchService.getOrThrow(match.id).teamIds)
     }
 
+    private fun opposingPuller() =
+        matchService.getOrThrow(match.id).participantsByTeam.getValue(secondTeam.id).first().participantId
+
     @Test
     fun `cached score follows active goal events`() {
         val goalAt = Instant.parse("2026-07-13T12:00:00Z")
@@ -119,7 +122,7 @@ class RelationalModelIntegrationTest {
             matchService.startMatch(match.id, Instant.parse("2026-07-13T11:00:00Z")),
         )
 
-        eventService.create(OnePlayerEvent(firstPlayer.id, goalAt.minusSeconds(2), EventType.PULL), match.id)
+        eventService.create(OnePlayerEvent(opposingPuller(), goalAt.minusSeconds(2), EventType.PULL), match.id)
         eventService.create(OnePlayerEvent(firstPlayer.id, goalAt.minusSeconds(1), EventType.PICKUP), match.id)
         eventService.create(goal, match.id)
         assertEquals(1, matchService.getOrThrow(match.id).teamScores.single { it.teamId == firstTeam.id }.score)
@@ -179,7 +182,7 @@ class RelationalModelIntegrationTest {
             matchService.startMatch(match.id, Instant.parse("2026-07-13T11:00:00Z")),
         )
         eventService.create(
-            OnePlayerEvent(unknowns[0].participantId, Instant.parse("2026-07-13T11:59:58Z"), EventType.PULL),
+            OnePlayerEvent(opposingPuller(), Instant.parse("2026-07-13T11:59:58Z"), EventType.PULL),
             match.id,
         )
         eventService.create(

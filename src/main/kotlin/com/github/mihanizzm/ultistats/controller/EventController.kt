@@ -151,7 +151,7 @@ class EventController(
                     ExampleObject(
                         name = "PICKUP",
                         summary = "PICKUP — Подбор свободного диска",
-                        description = "participantId — подобравший диск участник. Применяется после PULL, BRICK, INCOMPLETE_PASS или блока; начинает новое владение.",
+                        description = "participantId — подобравший диск участник. До установления первого владения после PULL или BRICK подбор может выполнить только участник принимающей команды. Подбор после потери может выполнить любая команда.",
                         value = """{"eventId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","type":"PICKUP","occurredAt":"2026-07-28T12:30:00Z","participantId":"11111111-1111-1111-1111-111111111111"}""",
                     ),
                     ExampleObject(

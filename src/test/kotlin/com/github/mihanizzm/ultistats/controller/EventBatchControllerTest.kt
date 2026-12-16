@@ -44,6 +44,7 @@ open class EventBatchControllerTest {
     @Autowired lateinit var teams: TeamService
     private lateinit var match: Match
     private lateinit var participant: UUID
+    private lateinit var puller: UUID
     private val at = Instant.parse("2026-07-28T12:00:00Z")
     private val path get() = "/api/v2/matches/${match.id}/events"
 
@@ -55,11 +56,14 @@ open class EventBatchControllerTest {
         match = Match(UUID.randomUUID(), listOf(one.id, two.id))
         matches.create(match)
         matches.startMatch(match.id, at)
-        participant = matches.getOrThrow(match.id).participantsByTeam.getValue(one.id).first().participantId
+        val roster = matches.getOrThrow(match.id).participantsByTeam
+        participant = roster.getValue(one.id).first().participantId
+        puller = roster.getValue(two.id).first().participantId
     }
 
     private fun event(type: String, id: UUID = UUID.randomUUID(), time: Instant = at) =
-        mapOf("eventId" to id, "type" to type, "occurredAt" to time.toString(), "participantId" to participant)
+        mapOf("eventId" to id, "type" to type, "occurredAt" to time.toString(),
+            "participantId" to if (type in listOf("PULL", "BRICK")) puller else participant)
 
     private fun batch(events: List<Map<String, Any?>>, sequence: Int = 0, revision: Long = 0) =
         mapOf("events" to events, "expectedLastSequenceNumber" to sequence, "expectedLogRevision" to revision)
@@ -247,9 +251,9 @@ open class EventBatchControllerTest {
                 .andExpect(status().isOk)
                 .andExpect(jsonPath("$.occurredAt").value(original.toString()))
         }
-        patchParticipant(participant) // no-op PATCH still invalidates immutable retry binding
+        patchParticipant(puller) // no-op PATCH still invalidates immutable retry binding
         send(body, 409)
-        val teammate = matches.getOrThrow(match.id).participantsByTeam.getValue(match.teamIds.first())[1].participantId
+        val teammate = matches.getOrThrow(match.id).participantsByTeam.getValue(match.teamIds[1])[1].participantId
         patchParticipant(teammate)
         assertEquals(original.toString(), snapshot()["events"][0]["occurredAt"].asText())
         send(batch(listOf(event("PICKUP", time = original)), 1, 3))
@@ -283,10 +287,12 @@ open class EventBatchControllerTest {
             .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsBytes(mapOf("timestamp" to time.toString()))))
         timestamp("start", started).andExpect(status().isOk)
         mvc.perform(get(root)).andExpect(status().isOk).andExpect(jsonPath("$.startedAt").value(started.toString()))
-        val players = matches.getOrThrow(other.id).participantsByTeam.values.first()
+        val roster = matches.getOrThrow(other.id).participantsByTeam
+        val players = roster.getValue(other.teamIds.first())
+        val opposingPuller = roster.getValue(other.teamIds[1]).first().participantId
         val who = players[0].participantId
         fun one(type: String, time: Instant) = mapOf("eventId" to UUID.randomUUID(), "type" to type,
-            "occurredAt" to time.toString(), "participantId" to who)
+            "occurredAt" to time.toString(), "participantId" to if (type == "PULL") opposingPuller else who)
         val batchPath = "/api/v2/matches/${other.id}/events/batch"
         mvc.perform(post(batchPath).contentType(MediaType.APPLICATION_JSON)
             .content(mapper.writeValueAsBytes(batch(listOf(one("PULL", started.minusNanos(1)))))))

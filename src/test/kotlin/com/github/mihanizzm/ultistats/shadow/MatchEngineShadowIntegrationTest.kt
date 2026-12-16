@@ -13,6 +13,8 @@ import com.github.mihanizzm.ultistats.dto.request.AnnouncementStartRequest
 import com.github.mihanizzm.ultistats.dto.request.CreateEventBatchRequest
 import com.github.mihanizzm.ultistats.dto.request.CreateEventRequest
 import com.github.mihanizzm.ultistats.dto.request.IdentifyPointLineupSlotRequest
+import com.github.mihanizzm.ultistats.dto.request.OnePlayerEventRequest
+import com.github.mihanizzm.ultistats.dto.request.PointStarterCorrectionRequest
 import com.github.mihanizzm.ultistats.dto.request.SystemEventRequest
 import com.github.mihanizzm.ultistats.dto.request.TeamEventRequest
 import com.github.mihanizzm.ultistats.dto.request.UndoEventRequest
@@ -47,6 +49,7 @@ import com.github.mihanizzm.ultistats.service.result.EventBatchResult
 import com.github.mihanizzm.ultistats.service.result.EventCommandResult
 import com.github.mihanizzm.ultistats.service.result.MatchCommandResult
 import com.github.mihanizzm.ultistats.service.result.UndoCommandResult
+import com.github.mihanizzm.ultistats.transfer.MatchTransferService
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.springframework.beans.factory.annotation.Autowired
@@ -64,7 +67,9 @@ import org.springframework.http.MediaType
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.ActiveProfiles
 import org.springframework.test.web.servlet.MockMvc
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
 import org.springframework.transaction.support.TransactionTemplate
@@ -110,6 +115,7 @@ class MatchEngineShadowIntegrationTest {
     @Autowired private lateinit var json: ObjectMapper
     @Autowired private lateinit var evidence: ShadowTestEvidence
     @Autowired private lateinit var transactions: TransactionTemplate
+    @Autowired private lateinit var transfer: MatchTransferService
     @Autowired private lateinit var mvc: MockMvc
     private val enabled = System.getenv("ULTISTATS_MATCH_ENGINE_SHADOW_ENABLED") == "true"
 
@@ -1067,19 +1073,240 @@ class MatchEngineShadowIntegrationTest {
     }
 
     @Test
-    fun `I3 pre BF ordinary first pickup after Pull and Brick still accepts a pulling team actor`(capture: CapturedOutput) {
-        val game = ObservedGame("I3 pre-BF", capture)
+    fun `F1 v1 rejects the pulling team in an unconfirmed point and direct retry replays`(capture: CapturedOutput) {
+        firstPickup(capture, brick = false)
+    }
+
+    @Test
+    fun `F2 v1 rejects the pulling team after BRICK in a confirmed point`(capture: CapturedOutput) {
+        firstPickup(capture, brick = true)
+    }
+
+    private fun firstPickup(capture: CapturedOutput, brick: Boolean) {
+        val game = ObservedGame(if (brick) "F2" else "F1", capture)
+        val f = game.fixture
+        if (brick) f.confirm()
+        game.accept(f.one(PULL, "N11", 1), "AWAITING_PICKUP")
+        if (brick) game.accept(f.one(BRICK, "N11", 2), "AWAITING_PICKUP")
+        val before = f.log()
+        val path = "/api/v1/matches/${f.match}/events"
+        fun postEvent(request: CreateEventRequest, expectedStatus: Int) = mvc.perform(post(path)
+            .header(POINT_LINEUPS_HEADER, "2").contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(request)))
+            .andExpect(status().`is`(expectedStatus)).andReturn().response.contentAsByteArray.let(json::readTree)
+        val wrong = f.one(PICKUP, "N10", 3)
+        val rejected = postEvent(wrong, 409)
+        assertFirstPickupProblem(rejected, if (brick) "PICKUP_REQUIRED" else "PULL_IN_FLIGHT")
+        assertEquals(before, f.log())
+        assertFalse(eventRepository.existsById(wrong.eventId!!))
+        game.row("PICKUP", reason = "INELIGIBLE_PLAYER", current = "WRITE_REJECTED", phase = "AWAITING_PICKUP")
+
+        val right = f.one(PICKUP, "W22", 3)
+        val accepted = postEvent(right, 201)
+        assertEquals(right.participantId.toString(), accepted.path("participantId").asText())
+        assertEquals(accepted, postEvent(right, 200))
+        game.row("PICKUP", phase = "IN_POSSESSION")
+        assertEquals(before.events.map { it.id } + right.eventId, f.log().events.map { it.id })
+        assertEquals(listOf(0, 0), f.score())
+        game.assertQuiet(legacy = mapOf("rejected" to rejected, "storedFirstPickup" to accepted))
+    }
+
+    @Test
+    fun `F3 atomic staged first pickup uses introduced teams through announcements and nested substitutions`(capture: CapturedOutput) {
+        val game = ObservedGame("F3", capture, INCOMING_RESERVES)
+        val f = game.fixture
+        f.confirm(temporary = true)
+        val westSlot = lineups.read(f.match)!!.points.single().lineup!!.teams
+            .flatMap { it.entries }.filterIsInstance<PointLineupTemporary>().single()
+        val westReserve = UUID.randomUUID()
+        val nestedWestReserve = UUID.randomUUID()
+        val northReserve = UUID.randomUUID()
+        val pull = f.one(PULL, "N11", 1)
+        val brick = f.one(BRICK, "N11", 2)
+        assertIs<MatchCommandResult.Success<*>>(announcements.start(f.match, UUID.randomUUID(), null, SHADOW_START.plusSeconds(3)))
+        val announcement = AnnouncementStartRequest(ANNOUNCEMENT_START, SHADOW_START.plusSeconds(4), null, UUID.randomUUID())
+        val substitutions = listOf(
+            f.two(PLAYER_SUBSTITUTION, "W22", "W5", 5).copy(fromParticipantId = westSlot.slotId, toParticipantId = westReserve, createIncomingReserve = BooleanNode.TRUE),
+            f.two(PLAYER_SUBSTITUTION, "W22", "W5", 6).copy(fromParticipantId = westReserve, toParticipantId = nestedWestReserve, createIncomingReserve = BooleanNode.TRUE),
+            f.two(PLAYER_SUBSTITUTION, "N11", "N8", 7).copy(toParticipantId = northReserve, createIncomingReserve = BooleanNode.TRUE),
+        )
+        val end = SystemEventRequest(ANNOUNCEMENT_END, SHADOW_START.plusSeconds(8), UUID.randomUUID())
+        val prefix = listOf(pull, brick, announcement) + substitutions + end
+        val before = requireNotNull(events.snapshot(f.match, INCOMING_RESERVES))
+        val beforeAnnouncements = announcements.list(f.match)
+        val wrong = f.one(PICKUP, "N10", 9).copy(participantId = northReserve)
+        val batch = CreateEventBatchRequest(before.lastSequenceNumber, before.logRevision, prefix + wrong)
+        val path = "/api/v2/matches/${f.match}/events/batch"
+        val rejected = mvc.perform(post(path).header(POINT_LINEUPS_HEADER, "3").contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(batch))).andExpect(status().isConflict)
+            .andReturn().response.contentAsByteArray.let(json::readTree)
+        assertFirstPickupProblem(rejected, "PICKUP_REQUIRED")
+        assertEquals(wrong.eventId.toString(), rejected.path("eventId").asText())
+        assertEquals(prefix.size, rejected.path("eventIndex").asInt())
+        assertEquals(before.lastSequenceNumber, rejected.path("lastSequenceNumber").asInt())
+        assertEquals(before.logRevision, rejected.path("logRevision").asLong())
+        assertEquals(before, events.snapshot(f.match, INCOMING_RESERVES))
+        assertTrue(batch.events.filterNotNull().none { eventRepository.existsById(it.eventId!!) })
+        assertTrue(lineups.read(f.match)!!.points.single().substitutionSlots.isEmpty())
+        assertNull(batchReceipts.findByMatchIdAndBaseSequenceNumberAndBaseLogRevision(f.match, before.lastSequenceNumber, before.logRevision))
+        game.row("PICKUP", reason = "INELIGIBLE_PLAYER", current = "WRITE_REJECTED", phase = "AWAITING_PICKUP", origin = "VALIDATED_BATCH")
+
+        val right = f.one(PICKUP, "W22", 9).copy(participantId = nestedWestReserve)
+        val valid = batch.copy(events = prefix + right)
+        val accepted = assertIs<EventBatchResult.Success>(events.appendBatch(f.match, valid, INCOMING_RESERVES))
+        assertEquals(accepted.copy(replayed = true), events.appendBatch(f.match, valid, INCOMING_RESERVES))
+        assertEquals(prefix.map { it.eventId } + right.eventId, accepted.response.events.map { it.id })
+        assertEquals(nestedWestReserve, eventRepository.findById(right.eventId!!).orElseThrow().fromSlotId)
+        assertEquals(beforeAnnouncements, announcements.list(f.match))
+        assertEquals(listOf(0, 0), f.score())
+        (prefix + right).forEach { game.row(it.type.name) }
+        game.assertQuiet(legacy = mapOf("rejected" to rejected, "storedFirstPickup" to accepted.response.events.last()))
+    }
+
+    @Test
+    fun `F4 Undo and DELETE restore first pickup with proven UNKNOWN teams and preserve PATCH roles`(capture: CapturedOutput) {
+        val game = ObservedGame("F4", capture)
         val f = game.fixture
         f.confirm()
+        val byTeam = matches.getOrThrow(f.match).participantsByTeam
+        fun unknown(side: Int) = byTeam.getValue(f.teamIds[side]).first { it.kind == MatchParticipantKind.UNKNOWN }.participantId
+        val wrong = f.one(PICKUP, "N10", 2).copy(participantId = unknown(1))
+        val right = f.one(PICKUP, "W22", 2).copy(participantId = unknown(0))
         game.accept(f.one(PULL, "N11", 1), "AWAITING_PICKUP")
-        game.accept(f.one(BRICK, "N11", 2), "AWAITING_PICKUP")
-        game.disc("FIRST_RECEIVING", "FIRST_RECEIVING", null)
-        val pick = f.one(PICKUP, "N10", 3)
-        val accepted = f.accept(pick)
-        assertEquals(f.actors.getValue("N10"), assertIs<OnePlayerEvent>(accepted.event).participant)
-        assertEquals(accepted.id, f.log().events.last().id)
-        game.row("PICKUP", "DIFFERENCE", "INELIGIBLE_PLAYER", phase = "AWAITING_PICKUP")
-        game.assertQuiet(legacy = mapOf("storedFirstPickup" to f.log().events.last()))
+        game.conflict(wrong, engine = "INELIGIBLE_PLAYER")
+        game.accept(right, "IN_POSSESSION")
+        val beforeEdit = f.log()
+        val path = "/api/v1/matches/${f.match}/events"
+        mvc.perform(patch("$path/${right.eventId}").header(POINT_LINEUPS_HEADER, "2").contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(mapOf("type" to "PICKUP", "participantId" to wrong.participantId))))
+            .andExpect(status().isBadRequest)
+        assertEquals(beforeEdit, f.log())
+        // The shared mutation path also rejects a newly invalid first pickup.
+        val invalidEdit = assertIs<EventCommandResult.Conflict>(events.update(right.eventId!!, f.match, SUBSTITUTIONS) {
+            assertIs<OnePlayerEvent>(it.event).copy(participant = wrong.participantId)
+        })
+        assertEquals("EVENT_SEQUENCE_VIOLATION", invalidEdit.problem.code.name)
+        assertEquals(beforeEdit, f.log())
+
+        game.undo(right, "AWAITING_PICKUP")
+        game.conflict(wrong, engine = "INELIGIBLE_PLAYER")
+        val afterUndo = f.log()
+        val deletedId = assertIs<EventCommandResult.Conflict>(events.create(f.match, right, SUBSTITUTIONS))
+        assertEquals("EVENT_IDEMPOTENCY_CONFLICT", deletedId.problem.code.name)
+        assertEquals(afterUndo, f.log())
+
+        val second = right.copy(eventId = UUID.randomUUID())
+        game.accept(second, "IN_POSSESSION")
+        mvc.perform(delete("$path/${second.eventId}").header(POINT_LINEUPS_HEADER, "2"))
+            .andExpect(status().isNoContent)
+        assertEquals(listOf(PULL), f.log().events.map { it.type })
+        game.conflict(wrong, engine = "INELIGIBLE_PLAYER")
+        game.accept(f.one(PICKUP, "W22", 3), "IN_POSSESSION")
+        game.assertQuiet(legacy = mapOf("replayedUndo" to true, "retainedWrongActor" to wrong.participantId,
+            "rightActor" to right.participantId, "existingPatchRoles" to true))
+    }
+
+    @Test
+    fun `F5 historical first pickup keeps its actor boundaries receipt and correct continuation`(capture: CapturedOutput) {
+        val game = ObservedGame("F5", capture)
+        val f = game.fixture
+        f.confirm()
+        val pull = f.one(PULL, "N11", 1)
+        val brick = f.one(BRICK, "N11", 2)
+        val pickup = f.one(PICKUP, "W22", 3)
+        val base = f.log()
+        val newBatch = CreateEventBatchRequest(base.lastSequenceNumber, base.logRevision, listOf(pull, brick, pickup))
+        val seeded = assertIs<EventBatchResult.Success>(events.appendBatch(f.match, newBatch, SUBSTITUTIONS))
+        listOf("PULL", "BRICK", "PICKUP").forEach { game.row(it) }
+
+        // Emulate the receipt and exact journal produced by the pre-BF server.
+        val historicalPickup = pickup.copy(participantId = f.actors.getValue("N10"))
+        val historicalBatch = newBatch.copy(events = listOf(pull, brick, historicalPickup))
+        fun hash(value: String) = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.toByteArray()))
+        fun fingerprint(event: OnePlayerEventRequest) =
+            hash("${event.type}|${event.occurredAt}|${event.participantId}")
+        val receiptFingerprint = hash(listOf(pull, brick, historicalPickup).joinToString("|") { "${it.eventId}:${fingerprint(it)}" })
+        transactions.executeWithoutResult {
+            assertEquals(1, jdbc.update("UPDATE events SET from_participant_id = ?, creation_fingerprint = ? WHERE id = ?",
+                historicalPickup.participantId, fingerprint(historicalPickup), historicalPickup.eventId))
+            assertEquals(1, jdbc.update("UPDATE event_batch_receipts SET fingerprint = ? WHERE match_id = ?", receiptFingerprint, f.match))
+        }
+
+        val before = f.log()
+        val beforePoint = lineups.read(f.match)!!.points.single()
+        assertEquals(seeded.response.events.map { it.id }, before.events.map { it.id })
+        assertEquals(historicalPickup.participantId, assertIs<OnePlayerEventResponse>(before.events.last()).participantId)
+        assertEquals(EventBatchResult.Success(before, replayed = true), events.appendBatch(f.match, historicalBatch, SUBSTITUTIONS))
+        assertTrue(assertIs<EventCommandResult.Success>(events.create(f.match, historicalPickup, SUBSTITUTIONS)).replayed)
+
+        val pass = f.two(PASS, "N10", "N9", 4)
+        val goal = f.two(GOAL, "N9", "N11", 5)
+        f.accept(pass)
+        game.row("PASS", outcome = "GAP", reason = "PREFIX_REJECTED")
+        f.accept(goal)
+        game.row("GOAL", outcome = "GAP", reason = "PREFIX_REJECTED")
+        assertEquals(before.events, f.log().events.take(3))
+        val point = lineups.read(f.match)!!.points.first()
+        assertEquals(beforePoint.pointId, point.pointId)
+        assertEquals(pull.eventId, point.pullEventId)
+        assertEquals(goal.eventId, point.closingEventId)
+        assertEquals(listOf(0, 1), f.score())
+        val retried = assertIs<EventBatchResult.Success>(events.appendBatch(f.match, historicalBatch, SUBSTITUTIONS))
+        assertTrue(retried.replayed)
+        assertEquals(before.events, retried.response.events)
+
+        val source = transfer.export(listOf(f.match), SUBSTITUTIONS)
+        val copy = transfer.importPackage(source, SUBSTITUTIONS)
+        val copiedMatch = copy.matchIds.getValue(f.match)
+        val copiedJournal = requireNotNull(events.snapshot(copiedMatch, SUBSTITUTIONS)).events
+        val copiedPickup = assertIs<OnePlayerEventResponse>(copiedJournal[2])
+        assertEquals(copy.participantIds.getValue(f.match).getValue(historicalPickup.participantId), copiedPickup.participantId)
+        assertEquals(f.log().events.map { it.type }, copiedJournal.map { it.type })
+        assertEquals(f.log().events.map { copy.eventIds.getValue(it.id) }, copiedJournal.map { it.id })
+        assertEquals(f.score(), matches.getOrThrow(copiedMatch).teamScores.map { it.score })
+
+        val correction = PointStarterCorrectionRequest(
+            f.log().logRevision, point.lineup!!.revision, goal.eventId!!,
+            f.actors.getValue("N11"), f.actors.getValue("N8"),
+        )
+        val preview = requireNotNull(lineups.previewStarterCorrection(f.match, point.pointId, correction, SUBSTITUTIONS))
+        assertTrue(preview.changedEvents.any { it.eventId == pull.eventId })
+        assertNotNull(lineups.correctStarter(f.match, point.pointId, correction, SUBSTITUTIONS))
+        assertEquals(before.events[2], f.log().events[2])
+        game.assertQuiet(legacy = mapOf("historicalPickup" to before.events.last(), "actualScore" to f.score(),
+            "oldReceiptReplayed" to retried.replayed, "portableCopyRetainedPickup" to true, "sameTeamStarterCorrection" to true))
+    }
+
+    @Test
+    fun `F6 first possession ends the gate, either side can recover a loss, and next pull uses its own team`(capture: CapturedOutput) {
+        val game = ObservedGame("F6", capture)
+        val f = game.fixture
+        game.accept(f.one(PULL, "N11", 1), "AWAITING_PICKUP")
+        val firstSet = f.one(POSSESSION_SET, "N10", 2)
+        game.accept(firstSet, "IN_POSSESSION")
+        game.undo(firstSet, "AWAITING_PICKUP")
+        game.conflict(f.one(PICKUP, "N10", 3), engine = "INELIGIBLE_PLAYER")
+        game.accept(f.one(POSSESSION_SET, "W22", 3), "IN_POSSESSION")
+        game.accept(f.one(INCOMPLETE_PASS, "W22", 4), "AWAITING_PICKUP")
+        game.disc("FIRST_PULLING", "FIRST_RECEIVING", null)
+        val recoveredByNorth = f.one(PICKUP, "N10", 5)
+        game.accept(recoveredByNorth, "IN_POSSESSION")
+        game.undo(recoveredByNorth, "AWAITING_PICKUP")
+        game.disc("FIRST_PULLING", "FIRST_RECEIVING", null)
+        game.accept(f.one(PICKUP, "W10", 5), "IN_POSSESSION")
+        game.accept(f.two(GOAL, "W10", "W22", 6), "AWAITING_PULL")
+        game.accept(f.one(PULL, "W22", 7), "AWAITING_PICKUP")
+        game.conflict(f.one(PICKUP, "W10", 8), engine = "INELIGIBLE_PLAYER")
+        game.accept(f.one(PICKUP, "N10", 8), "IN_POSSESSION")
+        assertEquals(listOf(1, 0), f.score())
+        game.assertQuiet(legacy = mapOf("actualScore" to f.score(), "storedFirstPickupNextPoint" to f.log().events.last()))
+    }
+
+    private fun assertFirstPickupProblem(problem: JsonNode, state: String) {
+        assertEquals("EVENT_SEQUENCE_VIOLATION", problem.path("code").asText())
+        assertEquals("PICKUP", problem.path("attemptedEventType").asText())
+        assertEquals(state, problem.path("currentState").asText())
+        assertEquals("Only a participant on the receiving team can make the first PICKUP after PULL.", problem.path("detail").asText())
     }
 
     @Test
@@ -1320,6 +1547,7 @@ class MatchEngineShadowIntegrationTest {
                 "engineAnnouncementJournal" in row || "HolderId" in row || "IncompletePasses" in row })
             if (enabled) {
                 val (marker, details) = when {
+                    scenario.startsWith("F") -> "match-engine-first-pickup-matrix" to (legacy + synthetic)
                     scenario.startsWith("I") -> "match-engine-incomplete-pass-matrix" to (legacy + synthetic)
                     legacy.isNotEmpty() -> "match-engine-legacy-matrix" to legacy
                     synthetic.isNotEmpty() -> "match-engine-temporary-matrix" to synthetic

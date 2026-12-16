@@ -15,13 +15,15 @@ class MatchEventTestFixture(
     private val eventService: EventService,
 ) {
     fun recordCompletedPoint(matchId: UUID, goalAt: Instant) {
-        val teammates = matchService.getOrThrow(matchId).participantsByTeam.values
-            .first { it.size >= 2 }
+        val roster = matchService.getOrThrow(matchId).participantsByTeam
+        val receivingTeam = roster.entries.first { it.value.size >= 2 }
+        val teammates = receivingTeam.value
+        val puller = roster.entries.first { it.key != receivingTeam.key }.value.first().participantId
         val first = teammates[0].participantId
         val second = teammates[1].participantId
 
         assertIs<EventCommandResult.Success>(
-            eventService.create(OnePlayerEvent(first, goalAt.minusSeconds(2), EventType.PULL), matchId),
+            eventService.create(OnePlayerEvent(puller, goalAt.minusSeconds(2), EventType.PULL), matchId),
         )
         assertIs<EventCommandResult.Success>(
             eventService.create(OnePlayerEvent(first, goalAt.minusSeconds(1), EventType.PICKUP), matchId),
