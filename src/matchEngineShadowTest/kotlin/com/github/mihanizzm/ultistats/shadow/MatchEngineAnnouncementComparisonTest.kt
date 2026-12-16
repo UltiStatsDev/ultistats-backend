@@ -143,14 +143,48 @@ class MatchEngineAnnouncementComparisonTest {
     }
 
     @Test
-    fun `accepted reverse marker warning remains an explicit comparison gap`() {
+    fun `accepted reverse marker warning matches independent history`() {
         val earlierEnd = end.copy(event = SystemEvent(at.minusNanos(1), ANNOUNCEMENT_END))
         val history = ShadowPrefix(id(0), roster, emptyMap(), prefix + start + earlierEnd, startedAt = SHADOW_START)
         val laterStart = start.copy(id = id(106), sequenceNumber = 6)
-        val result = JvmMatchShadowComparator().compare(history, ShadowAttempt(laterStart, CurrentDecision.ACCEPTED))
-        assertEquals("GAP", result.outcome)
-        assertEquals("PREFIX_LEGACY_ANNOUNCEMENT_END_BEFORE_START", result.reason)
-        assertNull(result.engine)
+        val comparator = JvmMatchShadowComparator()
+        val attempt = ShadowAttempt(laterStart, CurrentDecision.ACCEPTED)
+        val result = comparator.compare(history, attempt)
+        assertEquals("MATCH", result.outcome)
+        assertNull(result.reason)
+        assertEquals(listOf("LEGACY_ANNOUNCEMENT_ORDER"), result.historyReasons)
+        assertEquals(true, result.historyEqual)
+        val expected = ShadowLegacyAnnouncementOrder(earlierEnd.id, start.id, "ANNOUNCEMENT_END_BEFORE_START",
+            at, earlierEnd.event.occurredAt)
+        assertEquals(listOf(expected), result.currentReplayDiscrepancies)
+        assertEquals(listOf(expected), result.replayDiscrepancies)
+
+        val changedWarnings = listOf(null, expected.copy(eventId = id(999)), expected.copy(startEventId = id(999)),
+            expected.copy(reason = "EVENT_OUT_OF_ORDER"), expected.copy(startedAt = at.plusNanos(1)),
+            expected.copy(endedAt = at.minusNanos(2)))
+        for (warning in changedWarnings) {
+            val changed = comparator.compare(history, attempt) { state, event ->
+                val replay = replayStoredEvent(state, event)
+                if (event.id.value == earlierEnd.id.toString()) replay.copy(announcementOrder = warning) else replay
+            }
+            assertEquals("DIFFERENCE", changed.outcome, warning.toString())
+            assertEquals("HISTORICAL_DISCREPANCY", changed.reason)
+            assertEquals(false, changed.historyEqual)
+            assertEquals(listOf(expected), changed.currentReplayDiscrepancies)
+            assertEquals(listOfNotNull(warning), changed.replayDiscrepancies)
+            assertEquals(result.engineAnnouncementJournal, changed.engineAnnouncementJournal)
+        }
+
+        val ordered = history.copy(events = prefix + start + end)
+        val later = start.copy(event = AnnouncementStartEvent(null, end.event.occurredAt), id = id(106), sequenceNumber = 6)
+        val extra = comparator.compare(ordered, ShadowAttempt(later, CurrentDecision.ACCEPTED)) { state, event ->
+            val replay = replayStoredEvent(state, event)
+            if (event.id.value == end.id.toString()) replay.copy(announcementOrder = expected) else replay
+        }
+        assertEquals("DIFFERENCE", extra.outcome)
+        assertEquals("HISTORICAL_DISCREPANCY", extra.reason)
+        assertEquals(emptyList(), extra.currentReplayDiscrepancies)
+        assertEquals(listOf(expected), extra.replayDiscrepancies)
     }
 
     @Test

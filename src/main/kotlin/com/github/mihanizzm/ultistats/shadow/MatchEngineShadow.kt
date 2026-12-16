@@ -66,12 +66,29 @@ internal interface ShadowComparator {
     fun compare(prefix: ShadowPrefix, attempt: ShadowAttempt): ShadowReport
 }
 
+internal sealed interface ShadowReplayNotice {
+    val eventId: UUID
+    val code: String
+}
+
 internal data class ShadowHistoryDiscrepancy(
-    val eventId: UUID,
+    override val eventId: UUID,
     val reason: String,
     val holder: UUID,
     val thrower: UUID,
-)
+) : ShadowReplayNotice {
+    override val code get() = reason
+}
+
+internal data class ShadowLegacyAnnouncementOrder(
+    override val eventId: UUID,
+    val startEventId: UUID,
+    val reason: String,
+    val startedAt: Instant,
+    val endedAt: Instant,
+) : ShadowReplayNotice {
+    override val code get() = "LEGACY_ANNOUNCEMENT_ORDER"
+}
 
 internal data class ShadowIncompletePass(val eventId: UUID, val thrower: UUID)
 
@@ -97,8 +114,8 @@ internal data class ShadowReport(
     val engineTimeoutResume: String? = null,
     val openingPullDirection: String? = null,
     val prefixOrigin: String? = null,
-    @get:JsonIgnore val replayDiscrepancies: List<ShadowHistoryDiscrepancy> = emptyList(),
-    @get:JsonIgnore val currentReplayDiscrepancies: List<ShadowHistoryDiscrepancy> = emptyList(),
+    @get:JsonIgnore val replayDiscrepancies: List<ShadowReplayNotice> = emptyList(),
+    @get:JsonIgnore val currentReplayDiscrepancies: List<ShadowReplayNotice> = emptyList(),
     val historyEqual: Boolean? = null,
     @get:JsonIgnore val retainedHistoryIds: List<UUID> = emptyList(),
     val engineAnnouncementResume: String? = null,
@@ -113,7 +130,7 @@ internal data class ShadowReport(
     @get:JsonIgnore val engineIncompletePasses: List<ShadowIncompletePass> = emptyList(),
 ) {
     val historyReasons: List<String>
-        get() = (currentReplayDiscrepancies + replayDiscrepancies).map { it.reason }.distinct()
+        get() = (currentReplayDiscrepancies + replayDiscrepancies).map { it.code }.distinct()
     val scoreEqual: Boolean? get() = currentScore?.let { it == engineScore }
 }
 
