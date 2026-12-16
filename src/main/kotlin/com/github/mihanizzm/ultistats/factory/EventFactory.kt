@@ -1,5 +1,7 @@
 package com.github.mihanizzm.ultistats.factory
 
+import com.github.mihanizzm.ultistats.model.MatchParticipant
+import com.github.mihanizzm.ultistats.model.MatchParticipantKind
 import com.github.mihanizzm.ultistats.dto.request.AnnouncementStartRequest
 import com.github.mihanizzm.ultistats.dto.request.CreateEventRequest
 import com.github.mihanizzm.ultistats.dto.request.OnePlayerEventRequest
@@ -32,9 +34,12 @@ class EventFactory(
             is EventCreationResult.Invalid -> null
         }
 
-    fun actorTeams(matchId: UUID): Map<UUID, UUID> =
-        matchParticipantRepository.findAllByMatchId(matchId).associate { it.participantId to it.teamId } +
-            pointLineups.slots(matchId).mapValues { it.value.teamId }
+    fun actorTeams(matchId: UUID): Map<UUID, UUID> = actorSnapshot(matchId).teams
+
+    internal fun actorSnapshot(matchId: UUID): EventActorSnapshot = EventActorSnapshot(
+        matchParticipantRepository.findAllByMatchId(matchId),
+        pointLineups.slots(matchId).mapValues { it.value.teamId },
+    )
 
     fun createValidatedFromRequest(
         request: CreateEventRequest,
@@ -107,5 +112,15 @@ class EventFactory(
 
     private companion object {
         val SAME_TEAM_TYPES = setOf(EventType.PASS, EventType.GOAL, EventType.PLAYER_SUBSTITUTION)
+    }
+}
+
+internal class EventActorSnapshot(private val participants: List<MatchParticipant>, slots: Map<UUID, UUID>) {
+    val teams: Map<UUID, UUID> = participants.associate { it.participantId to it.teamId } + slots
+
+    fun playerTeams(limit: Int): Map<UUID, UUID>? {
+        if (participants.size > limit) return null
+        return participants.asSequence().filter { it.kind == MatchParticipantKind.PLAYER }
+            .associate { it.participantId to it.teamId }
     }
 }
