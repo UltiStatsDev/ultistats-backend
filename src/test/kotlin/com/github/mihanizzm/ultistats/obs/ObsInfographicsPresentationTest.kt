@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.transaction.annotation.Transactional
 import org.springframework.transaction.support.TransactionTemplate
 import java.time.Instant
 import java.util.UUID
@@ -92,6 +93,7 @@ class ObsInfographicsPresentationTest : MatchAbstractTest() {
         assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM obs_infographics_presentations", Int::class.java))
     }
 
+    @Transactional
     @Test fun `settings and undo invalidate active and pending commands`() {
         goal()
         val started = commands.show(request())
