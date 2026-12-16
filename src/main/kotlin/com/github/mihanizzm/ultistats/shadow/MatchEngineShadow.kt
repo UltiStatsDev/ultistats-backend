@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.SerializationFeature
 import com.github.mihanizzm.ultistats.dto.request.CreateEventRequest
 import com.github.mihanizzm.ultistats.dto.request.OnePlayerEventRequest
+import com.github.mihanizzm.ultistats.dto.request.TeamEventRequest
 import com.github.mihanizzm.ultistats.dto.request.TwoPlayerEventRequest
 import com.github.mihanizzm.ultistats.factory.EventActorSnapshot
 import com.github.mihanizzm.ultistats.model.Match
@@ -13,10 +14,12 @@ import com.github.mihanizzm.ultistats.model.PointLineup
 import com.github.mihanizzm.ultistats.model.PointLineupPlayer
 import com.github.mihanizzm.ultistats.model.events.Event
 import com.github.mihanizzm.ultistats.model.events.EventCategory
+import com.github.mihanizzm.ultistats.model.events.EventType
 import com.github.mihanizzm.ultistats.model.events.OnePlayerEvent
 import com.github.mihanizzm.ultistats.model.events.PointStatus
 import com.github.mihanizzm.ultistats.model.events.PointTimeline
 import com.github.mihanizzm.ultistats.model.events.StoredEvent
+import com.github.mihanizzm.ultistats.model.events.TeamEvent
 import com.github.mihanizzm.ultistats.model.events.TwoPlayerEvent
 import com.github.mihanizzm.ultistats.service.ConfirmedJournal
 import jakarta.annotation.PreDestroy
@@ -67,6 +70,8 @@ internal data class ShadowReport(
     val enginePullingTeam: String? = null,
     val engineLineup: String? = null,
     val inputLineup: String? = null,
+    val engineTimeoutResume: String? = null,
+    val openingPullDirection: String? = null,
     val prefixOrigin: String? = null,
     @get:JsonIgnore val replayDiscrepancies: Map<UUID, String> = emptyMap(),
     @get:JsonIgnore val retainedHistoryIds: List<UUID> = emptyList(),
@@ -86,7 +91,7 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
         }, { _, _ -> skipped.updateAndGet { count -> if (count < Int.MAX_VALUE) count + 1 else count } })
     }
 
-    private data class Committed(val revision: Long, val prefix: ShadowPrefix)
+    private data class Committed(val revision: Long, val prefix: ShadowPrefix, val factorySafe: Boolean)
 
     // Accessed only by the single shadow worker.
     private val recent = LinkedHashMap<UUID, Committed>()
@@ -147,13 +152,15 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
                 request is TwoPlayerEventRequest && type.category == EventCategory.TWO_PLAYER &&
                     request.fromParticipantId != request.toParticipantId ->
                     TwoPlayerEvent(request.fromParticipantId, request.toParticipantId, request.occurredAt, type)
+                request is TeamEventRequest && (type == EventType.TIMEOUT_START || type == EventType.TIMEOUT_END) ->
+                    TeamEvent(request.teamId, request.occurredAt, type)
                 else -> null
             }
             val candidateId = request.eventId ?: UUID.randomUUID()
             enqueue {
                 val current = CurrentDecision.FACTORY_REJECTED
                 val cached = recent[matchId]?.takeIf {
-                    index == 0 && inProgress && it.revision == revision && it.prefix.roster == roster
+                    index == 0 && inProgress && it.factorySafe && it.revision == revision && it.prefix.roster == roster
                 }
                 if (candidate == null) {
                     emit(gap(type.name, current, "UNSUPPORTED_FACTORY_INPUT"))
@@ -175,15 +182,27 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
         val current = CurrentDecision.ACCEPTED
         protect(action, current) {
             val matchId = match.id
+            val revision = match.eventLogRevision
             val frame = snapshot(matchId, lineup?.shadowRoster, lineup?.shadowLineups.orEmpty(), prefix, 0)
+            val absentJournal = prefix.takeIf { lineup == null && it.size <= MAX_EVENTS }?.toList()
             val removed = prefix.lastOrNull()?.takeIf { it.id == removedId }
-            val gapReason = if (lineup == null) "ROSTER_UNAVAILABLE" else "REPLAY_LIMIT"
+            val gapReason = if (absentJournal == null) "REPLAY_LIMIT" else "ROSTER_UNAVAILABLE"
             committed {
-                recent.remove(matchId)
+                val cached = recent[matchId]?.takeIf { it.revision < revision }
+                if (cached != null) recent.remove(matchId)
+                // The locked Undo knows lineup absence. Borrow only a roster from the identical
+                // pre-Undo journal, never a possibly stale NEXT lineup from an earlier request.
+                val observed = frame ?: cached?.takeIf {
+                    it.revision == revision - 1 && it.prefix.events == absentJournal
+                }?.let { it.prefix.copy(lineups = emptyMap()) }
                 val result = when {
                     removed == null -> gap(action, current, "UNSUPPORTED_UNDO")
-                    frame == null -> gap(action, current, gapReason)
-                    else -> compare(frame, ShadowAttempt(removed, current, undo = true))
+                    observed == null -> gap(action, current, gapReason)
+                    else -> {
+                        compare(observed, ShadowAttempt(removed, current, undo = true)).also {
+                            remember(revision, observed.copy(events = observed.events.dropLast(1)))
+                        }
+                    }
                 }
                 emit(result)
             }
@@ -201,15 +220,14 @@ class MatchEngineShadow internal constructor(comparators: ObjectProvider<ShadowC
 
     private fun remember(revision: Long, frame: ShadowPrefix) {
         val point = PointTimeline.from(frame.matchId, MatchStatus.IN_PROGRESS, frame.events).last()
-        if (point.status != PointStatus.ACTIVE || point.pointId !in frame.lineups ||
-            frame.lineups.values.any { lineup -> lineup.teams.any { team -> team.entries.any { it !is PointLineupPlayer } } }
-        ) return
+        val factorySafe = point.status == PointStatus.ACTIVE && point.pointId in frame.lineups &&
+            frame.lineups.values.all { lineup -> lineup.teams.all { team -> team.entries.all { it is PointLineupPlayer } } }
         // Confirm/edit cannot change ACTIVE selections. Starter corrections bump the event
         // revision, and slot identification is outside this roster-only cached subset.
         if (recent[frame.matchId]?.revision?.let { it >= revision } == true) return
         recent.remove(frame.matchId)
         if (recent.size == 8) recent.remove(recent.keys.first())
-        recent[frame.matchId] = Committed(revision, frame)
+        recent[frame.matchId] = Committed(revision, frame, factorySafe)
     }
 
     private fun committed(action: () -> Unit) {

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.SerializationFeature
 import com.github.mihanizzm.ultistats.dto.request.AnnouncementStartRequest
+import com.github.mihanizzm.ultistats.dto.request.CreateEventRequest
 import com.github.mihanizzm.ultistats.dto.request.CreateEventBatchRequest
 import com.github.mihanizzm.ultistats.dto.request.SystemEventRequest
 import com.github.mihanizzm.ultistats.dto.request.TeamEventRequest
@@ -13,15 +14,19 @@ import com.github.mihanizzm.ultistats.model.EventEntity
 import com.github.mihanizzm.ultistats.model.events.actorId
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
 import com.github.mihanizzm.ultistats.service.MatchAnnouncementService
+import com.github.mihanizzm.ultistats.model.events.EventType
 import com.github.mihanizzm.ultistats.model.events.EventType.*
+import com.github.mihanizzm.ultistats.model.events.TeamEvent
 import com.github.mihanizzm.ultistats.model.events.TwoPlayerEvent
 import com.github.mihanizzm.ultistats.service.EventService
 import com.github.mihanizzm.ultistats.service.MatchService
 import com.github.mihanizzm.ultistats.service.PointLineupClient.LINEUPS
+import com.github.mihanizzm.ultistats.service.PointLineupClient.SUBSTITUTIONS
 import com.github.mihanizzm.ultistats.service.PointLineupService
 import com.github.mihanizzm.ultistats.service.PointLineupRejectedException
 import com.github.mihanizzm.ultistats.service.result.EventBatchResult
 import com.github.mihanizzm.ultistats.service.result.EventCommandResult
+import com.github.mihanizzm.ultistats.service.result.MatchCommandResult
 import com.github.mihanizzm.ultistats.service.result.UndoCommandResult
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
@@ -55,6 +60,8 @@ import kotlin.test.assertTrue
 
 @SpringBootTest(properties = [
     "ultistats.point-lineups.write-enabled=true",
+    "ultistats.point-substitutions.write-enabled=true",
+    "ultistats.announcements.write-enabled=true",
     "ultistats.possession-change.write-enabled=true",
     "spring.datasource.url=jdbc:h2:mem:match-engine-shadow;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
 ])
@@ -79,7 +86,7 @@ class MatchEngineShadowIntegrationTest {
         if (enabled) {
             val location = Class.forName("org.ultistats.engine.MatchEngineKt").protectionDomain.codeSource.location.toURI()
             val sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(Path.of(location))))
-            assertEquals("3e27ff28068e67737b7b87cc565d44927fb240ad6c21343a6f2a4fda57eee075", sha256)
+            assertEquals("07bff2db241b3e4f2d9b7a9e66170270192da3407daa14b0bb9c868138eb4d41", sha256)
         }
         val rows = mutableListOf<Map<String, Any?>>()
         var observed = 0
@@ -277,11 +284,11 @@ class MatchEngineShadowIntegrationTest {
 
         val other = fixtures.create().also { it.reachPickup { step -> row("unsupported setup", step, "ACCEPTED", "MATCH") } }
         other.accept(TeamEventRequest(TIMEOUT_START, SHADOW_START.plusSeconds(4), other.teamIds.first(), UUID.randomUUID()))
-        row("coverage", "unsupported TIMEOUT_START", "ACCEPTED", "GAP", "UNSUPPORTED_EVENT")
+        row("coverage", "TIMEOUT_START", "ACCEPTED", "MATCH", phase = "TIMEOUT")
         other.accept(TeamEventRequest(TIMEOUT_END, SHADOW_START.plusSeconds(5), other.teamIds.first(), UUID.randomUUID()))
-        row("coverage", "TIMEOUT_END after unsupported marker", "ACCEPTED", "GAP", "UNSUPPORTED_PREFIX")
+        row("coverage", "TIMEOUT_END after committed START", "ACCEPTED", "MATCH", phase = "IN_POSSESSION")
         other.accept(other.two(PASS, "W22", "W10", 6))
-        row("coverage", "supported PASS after unsupported marker", "ACCEPTED", "GAP", "UNSUPPORTED_PREFIX")
+        row("coverage", "PASS after committed timeout", "ACCEPTED", "MATCH")
 
         val possession = fixtures.create().also { it.reachPickup { step -> row("correction setup", step, "ACCEPTED", "MATCH") } }
         val set = possession.one(POSSESSION_SET, "N10", 6)
@@ -394,6 +401,219 @@ class MatchEngineShadowIntegrationTest {
             assertTrue(diagnostics(capture).isEmpty())
         }
         evidence.reports.clear()
+    }
+
+    @Test
+    fun `T1 compares pre-pull timeouts without disclosing either hypothetical side`(capture: CapturedOutput) {
+        val game = TimeoutGame("T1", capture)
+        val f = game.fixture
+        val initial = lineups.read(f.match)!!.points.single()
+        game.accept(game.timeout(TIMEOUT_START, 1, 0), "TIMEOUT", "AWAITING_PULL", unknownSide = true)
+        val end = game.timeout(TIMEOUT_END, 2, 1)
+        assertEquals(f.teamIds[1], assertIs<TeamEvent>(
+            game.accept(end, "AWAITING_PULL", unknownSide = true).event,
+        ).team)
+        val beforePull = lineups.read(f.match)!!.points.single()
+        assertEquals(initial.pointId, beforePull.pointId)
+        assertEquals(null, beforePull.lineup)
+        assertEquals(null, beforePull.pullEventId)
+
+        val pull = f.one(PULL, "N11", 3)
+        game.accept(pull, "AWAITING_PICKUP")
+        game.undo(pull, "AWAITING_PULL", unknownSide = true)
+        game.undo(end, "TIMEOUT", "AWAITING_PULL", unknownSide = true)
+        game.accept(game.timeout(TIMEOUT_END, 4, 0), "AWAITING_PULL", unknownSide = true)
+        game.accept(f.one(PULL, "N11", 5), "AWAITING_PICKUP")
+        game.accept(f.one(PICKUP, "W22", 6), "IN_POSSESSION")
+        game.accept(f.two(GOAL, "W22", "W7", 7), "AWAITING_PULL")
+        val next = lineups.read(f.match)!!.points.last()
+        game.accept(game.timeout(TIMEOUT_START, 8, 1), "TIMEOUT", "AWAITING_PULL")
+        game.accept(game.timeout(TIMEOUT_END, 9, 0), "AWAITING_PULL")
+        assertEquals(next, lineups.read(f.match)!!.points.last())
+        assertEquals(listOf(1, 0), f.score())
+        game.accept(f.one(PULL, "W5", 10), "AWAITING_PICKUP")
+        game.assertQuiet()
+    }
+
+    @Test
+    fun `T2 T3 compare resume invalid timeout actions and exact receipts`(capture: CapturedOutput) {
+        val game = TimeoutGame("T2/T3", capture)
+        val f = game.fixture
+        val start = game.timeout(TIMEOUT_START, 4, 0)
+        val end = game.timeout(TIMEOUT_END, 8, 1)
+        game.conflict(end)
+        f.confirm()
+        game.accept(f.one(PULL, "N11", 1), "AWAITING_PICKUP")
+        game.conflict(start)
+        game.accept(f.one(BRICK, "N11", 2), "AWAITING_PICKUP")
+        game.conflict(start)
+        game.accept(f.one(PICKUP, "W22", 3), "IN_POSSESSION")
+        game.outsider(TIMEOUT_START, 4)
+        game.accept(start, "TIMEOUT", "IN_POSSESSION")
+        val before = f.log()
+        assertTrue(assertIs<EventCommandResult.Success>(f.create(start)).replayed)
+        assertEquals(before, f.log())
+        game.outsider(TIMEOUT_END, 7)
+        game.conflict(game.timeout(TIMEOUT_START, 5, 1))
+        game.conflict(f.two(PASS, "W22", "W10", 5))
+        game.conflict(f.two(GOAL, "W22", "W7", 5))
+        game.conflict(f.one(PULL, "W5", 5))
+
+        val continued = f.two(PASS, "W22", "W10", 10)
+        val resume = CreateEventBatchRequest(before.lastSequenceNumber, before.logRevision, listOf(end, continued))
+        val success = assertIs<EventBatchResult.Success>(events.appendBatch(f.match, resume, SUBSTITUTIONS))
+        assertEquals(success.copy(replayed = true), events.appendBatch(f.match, resume, SUBSTITUTIONS))
+        game.row("TIMEOUT_END", phase = "IN_POSSESSION", origin = "COMMITTED")
+        game.row("PASS", phase = "IN_POSSESSION", origin = "VALIDATED_BATCH")
+        val postResume = f.two(PASS, "W10", "W7", 11)
+        f.accept(postResume)
+        game.row("PASS", phase = "IN_POSSESSION", origin = "COMMITTED", timeoutHistory = true)
+        val statistics = f.stats()
+        assertEquals(4L, statistics.teamStatistics.single { it.teamId == f.teamIds[0] }.time.totalTimeSpentOnTimeouts.seconds)
+        assertEquals(0L, statistics.teamStatistics.single { it.teamId == f.teamIds[1] }.time.totalTimeSpentOnTimeouts.seconds)
+        assertEquals(3L, statistics.playerStatistics.single { it.participantId == f.actors.getValue("W22") }
+            .time.totalPossessionTime.seconds)
+        game.undo(postResume, "IN_POSSESSION")
+        game.undo(continued, "IN_POSSESSION")
+        game.undo(end, "TIMEOUT", "IN_POSSESSION")
+        game.undo(start, "IN_POSSESSION")
+        game.conflict(f.two(PASS, "W10", "W7", 8), "EVENT_HOLDER_MISMATCH", "HOLDER_MISMATCH")
+        game.accept(f.two(PASS, "W22", "W10", 9), "IN_POSSESSION")
+        assertEquals(listOf(0, 0), f.score())
+        f.accept(f.one(INCOMPLETE_PASS, "W10", 10))
+        game.row("INCOMPLETE_PASS", "GAP", "UNSUPPORTED_EVENT")
+        f.accept(f.one(PICKUP, "N10", 11))
+        game.row("PICKUP", "GAP", "UNSUPPORTED_PREFIX")
+        game.assertQuiet()
+    }
+
+    @Test
+    fun `T4 compares staged roster substitution and keeps announcement intervals independent`(capture: CapturedOutput) {
+        val game = TimeoutGame("T4", capture)
+        val f = game.fixture
+        f.confirm()
+        val beforePull = game.timeout(TIMEOUT_START, 0, 0)
+        game.accept(beforePull, "TIMEOUT", "AWAITING_PULL", unknownSide = true)
+        val prePull = f.log()
+        val premature = f.two(PLAYER_SUBSTITUTION, "W22", "W5", 1)
+        assertEquals("POINT_SUBSTITUTION_CONFLICT", assertFailsWith<PointLineupRejectedException> {
+            events.appendBatch(f.match, CreateEventBatchRequest(prePull.lastSequenceNumber, prePull.logRevision,
+                listOf(premature)), SUBSTITUTIONS)
+        }.code.name)
+        assertEquals(prePull, f.log())
+        game.row("PLAYER_SUBSTITUTION", "MATCH", "ACTION_NOT_ALLOWED", "LINEUP_REJECTED", "TIMEOUT")
+        game.undo(beforePull, "AWAITING_PULL", unknownSide = true)
+        game.accept(f.one(PULL, "N11", 1), "AWAITING_PICKUP")
+        game.accept(f.one(PICKUP, "W22", 3), "IN_POSSESSION")
+
+        val announcementId = UUID.randomUUID()
+        assertIs<MatchCommandResult.Success<*>>(
+            announcements.start(f.match, announcementId, null, SHADOW_START.plusSeconds(3)),
+        )
+        val standalone = announcements.list(f.match)
+        val start = game.timeout(TIMEOUT_START, 4, 0)
+        val substitution = f.two(PLAYER_SUBSTITUTION, "W22", "W5", 5)
+        val end = game.timeout(TIMEOUT_END, 8, 0)
+        val pass = f.two(PASS, "W5", "W10", 10)
+        val base = f.log()
+        val batch = CreateEventBatchRequest(base.lastSequenceNumber, base.logRevision, listOf(start, substitution, end, pass))
+        val success = assertIs<EventBatchResult.Success>(events.appendBatch(f.match, batch, SUBSTITUTIONS))
+        game.row("TIMEOUT_START", phase = "TIMEOUT", resume = "IN_POSSESSION", origin = "COMMITTED")
+        game.row("PLAYER_SUBSTITUTION", phase = "TIMEOUT", resume = "IN_POSSESSION", origin = "VALIDATED_BATCH")
+        game.row("TIMEOUT_END", phase = "IN_POSSESSION", origin = "VALIDATED_BATCH")
+        game.row("PASS", phase = "IN_POSSESSION", origin = "VALIDATED_BATCH")
+        assertEquals(standalone, announcements.list(f.match))
+        assertEquals(success.copy(replayed = true), events.appendBatch(f.match, batch, SUBSTITUTIONS))
+        assertEquals(listOf(0, 0), f.score())
+
+        game.undo(pass, "IN_POSSESSION")
+        game.undo(end, "TIMEOUT", "IN_POSSESSION")
+        game.undo(substitution, "TIMEOUT", "IN_POSSESSION")
+        assertEquals(standalone, announcements.list(f.match))
+        game.accept(game.timeout(TIMEOUT_END, 11, 0), "IN_POSSESSION")
+        game.accept(f.two(PASS, "W22", "W10", 12), "IN_POSSESSION")
+        game.assertQuiet()
+    }
+
+    private inner class TimeoutGame(private val scenario: String, private val capture: CapturedOutput) {
+        val fixture = fixtures.create()
+        private val rows = mutableListOf<JsonNode>()
+
+        fun timeout(type: EventType, sec: Long, side: Int) =
+            TeamEventRequest(type, SHADOW_START.plusSeconds(sec), fixture.teamIds[side], UUID.randomUUID())
+
+        fun accept(request: CreateEventRequest, phase: String, resume: String? = null, unknownSide: Boolean = false) =
+            fixture.accept(request).also { row(request.type.name, phase = phase, resume = resume, unknownSide = unknownSide) }
+
+        fun conflict(request: CreateEventRequest, backend: String = "EVENT_SEQUENCE_VIOLATION",
+                     engine: String = "ACTION_NOT_ALLOWED") {
+            val before = fixture.log()
+            val conflict = assertIs<EventCommandResult.Conflict>(fixture.create(request))
+            assertEquals(backend, conflict.problem.code.name)
+            assertEquals(before, fixture.log())
+            row(request.type.name, reason = engine, current = "WRITE_REJECTED")
+        }
+
+        fun outsider(type: EventType, sec: Long) {
+            val before = fixture.log()
+            val request = timeout(type, sec, 0).copy(teamId = UUID.randomUUID())
+            val rejected = assertIs<EventCommandResult.BadRequest>(fixture.create(request))
+            assertEquals("INVALID_REQUEST", rejected.problem.code.name)
+            assertEquals(before, fixture.log())
+            row(type.name, reason = "INVALID_TIMEOUT_TEAM", current = "FACTORY_REJECTED")
+        }
+
+        fun undo(request: CreateEventRequest, phase: String, resume: String? = null, unknownSide: Boolean = false) {
+            fun log() = requireNotNull(events.snapshot(fixture.match, SUBSTITUTIONS))
+            val before = log()
+            val command = UndoEventRequest(UUID.randomUUID(), request.eventId, before.logRevision)
+            val actual = assertIs<UndoCommandResult.Recorded>(events.undo(fixture.match, command, SUBSTITUTIONS))
+            assertEquals(UndoCommandOutcome.APPLIED, actual.response.outcome)
+            assertEquals(before.events.dropLast(1), log().events)
+            val after = log()
+            assertEquals(actual, events.undo(fixture.match, command, SUBSTITUTIONS))
+            assertEquals(after, log())
+            row("UNDO", phase = phase, resume = resume, unknownSide = unknownSide)
+        }
+
+        fun row(action: String, outcome: String = "MATCH", reason: String? = null, current: String = "ACCEPTED",
+                phase: String? = null, resume: String? = null, unknownSide: Boolean = false, origin: String? = null,
+                timeoutHistory: Boolean = false) {
+            if (!enabled) return
+            val result = awaitRow(capture, rows.size)
+            rows.add(result)
+            assertEquals(action, result.path("action").asText())
+            assertEquals(current, result.path("current").asText())
+            assertEquals(outcome, result.path("outcome").asText(), result.toString())
+            reason?.let { assertEquals(it, result.path("reason").asText()) }
+            phase?.let { assertEquals(it, result.path("enginePhase").asText()) }
+            resume?.let { assertEquals(it, result.path("engineTimeoutResume").asText()) }
+            origin?.let { assertEquals(it, result.path("prefixOrigin").asText()) }
+            if (unknownSide) {
+                assertFalse(result.hasNonNull("enginePullingTeam"))
+                assertFalse(result.hasNonNull("enginePossession"))
+                assertEquals("UNKNOWN", result.path("openingPullDirection").asText())
+            }
+            if (action in setOf("TIMEOUT_START", "TIMEOUT_END") && current == "ACCEPTED") {
+                assertTrue(result.path("compared").any { it.asText() == "timeout_event_team" })
+                assertTrue(result.path("scoreEqual").asBoolean())
+            }
+            if (timeoutHistory) assertTrue(result.path("compared").any { it.asText() == "timeout_journal_teams" })
+            if (phase == "TIMEOUT") {
+                assertTrue(result.path("compared").any { it.asText() == "timeout_start_team" })
+                assertTrue(result.path("compared").any { it.asText() == "active_lineup" })
+            }
+        }
+
+        fun assertQuiet() {
+            assertEquals(rows.size, diagnostics(capture).size)
+            assertFalse(diagnostics(capture).any { fixture.match.toString() in it })
+            assertFalse(diagnostics(capture).any { diagnostic -> fixture.teamIds.any { it.toString() in diagnostic } })
+            if (enabled) println("match-engine-timeout-matrix " +
+                json.writer().without(SerializationFeature.INDENT_OUTPUT)
+                    .writeValueAsString(mapOf("scenario" to scenario, "steps" to rows)))
+            evidence.reports.clear()
+        }
     }
 
     private fun diagnostics(capture: CapturedOutput) =
