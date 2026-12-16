@@ -42,6 +42,7 @@ import com.github.mihanizzm.ultistats.service.result.EventCommandResult
 import com.github.mihanizzm.ultistats.service.result.MatchCommandResult
 import com.github.mihanizzm.ultistats.validation.match.MatchLifecycleDecision
 import com.github.mihanizzm.ultistats.validation.match.MatchLifecyclePolicy
+import com.github.mihanizzm.ultistats.validation.event.EventHolderPolicy
 import com.github.mihanizzm.ultistats.validation.event.EventSequenceDecision
 import com.github.mihanizzm.ultistats.validation.event.EventSequencePolicy
 import com.github.mihanizzm.ultistats.validation.event.EventSequenceViolation
@@ -366,6 +367,7 @@ class EventServiceImpl(
         val last = lastSequence(match.id)
         require(last.toLong() + pending.size <= Int.MAX_VALUE) { "Event sequence capacity exceeded" }
         val incomingSlots = mutableListOf<IntroducedPointSlot>()
+        var holder: UUID? = policyMatch.events.fold(null, EventHolderPolicy::holderAfter)
         pending.forEachIndexed { index, command ->
             fun observeRejected(decision: CurrentDecision) {
                 shadow.appendRejected(match, actors, lineup, prefix, command.id, command.event, decision, stagedPrefix = index > 0)
@@ -401,6 +403,10 @@ class EventServiceImpl(
                 observeRejected(CurrentDecision.LINEUP_REJECTED)
                 return AppendResult.LineupRejected(problem, index)
             }
+            if (EventHolderPolicy.mismatch(holder, command.event) != null) {
+                return writeRejected(holderMismatch(command.id, command.event.type))
+            }
+            holder = EventHolderPolicy.holderAfter(holder, command.event)
             policyMatch.events.add(command.event)
             prefix.add(StoredEvent(command.id, last + index + 1, command.event))
         }
@@ -488,6 +494,7 @@ class EventServiceImpl(
         lineup?.validateSubstitutionEdit(match, active, proposed)
         lineup?.validateRemainingSlots(match, proposed)
         validateSequence(proposed.map { it.event }, requirePointEnded = match.status == MatchStatus.FINISHED)?.let { return it }
+        EventHolderPolicy.firstNewMismatch(active, proposed)?.let { return holderMismatch(it.id, it.event.type) }
 
         val updated = EventEntity.fromDomain(
             existing.id,
@@ -605,6 +612,7 @@ class EventServiceImpl(
         lineup?.validateSubstitutionEdit(match, active, proposed)
         lineup?.validateRemainingSlots(match, proposed)
         validateSequence(proposed.map { it.event }, requirePointEnded = match.status == MatchStatus.FINISHED)?.let { return it }
+        EventHolderPolicy.firstNewMismatch(active, proposed)?.let { return holderMismatch(it.id, it.event.type) }
 
         eventRepository.save(existing.copy(deletedAt = Instant.now()))
         match.eventLogRevision++
@@ -669,6 +677,13 @@ class EventServiceImpl(
         currentState = currentState,
         attemptedEventType = attemptedType,
     )
+
+    private fun holderMismatch(eventId: UUID, type: EventType) = EventCommandResult.Conflict(MatchProblem(
+        code = MatchProblemCode.EVENT_HOLDER_MISMATCH,
+        title = "Disc holder conflict",
+        detail = "The throwing participant must match the disc holder for $type (event $eventId).",
+        attemptedEventType = type,
+    ))
 
     private fun idempotencyConflict(eventId: UUID) = MatchProblem(
         code = MatchProblemCode.EVENT_IDEMPOTENCY_CONFLICT,

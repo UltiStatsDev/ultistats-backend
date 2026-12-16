@@ -85,7 +85,7 @@ class EventBatchController(
         ApiResponse(responseCode = "200", description = "Exact retry, no writes or repeated notifications", content = [Content(schema = Schema(implementation = EventLogResponse::class))]),
         ApiResponse(responseCode = "400", description = "Invalid body, bases, batch size, missing/repeated UUID or invalid event participants", content = [Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = Schema(implementation = EventBatchProblem::class))]),
         ApiResponse(responseCode = "404", description = "Match not found"),
-        ApiResponse(responseCode = "409", description = "EVENT_LOG_STALE, EVENT_BATCH_CONFLICT, EVENT_IDEMPOTENCY_CONFLICT, EVENT_SEQUENCE_VIOLATION, POSSESSION_CHANGE_WRITE_DISABLED, POINT_SUBSTITUTION_WRITE_DISABLED, POINT_SUBSTITUTION_CONFLICT or existing lifecycle/timestamp code. No writes. Includes current position and offending eventId/eventIndex when applicable (zero-based index).", content = [Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = Schema(implementation = EventBatchProblem::class))]),
+        ApiResponse(responseCode = "409", description = "EVENT_LOG_STALE, EVENT_BATCH_CONFLICT, EVENT_IDEMPOTENCY_CONFLICT, EVENT_SEQUENCE_VIOLATION, EVENT_HOLDER_MISMATCH, POSSESSION_CHANGE_WRITE_DISABLED, POINT_SUBSTITUTION_WRITE_DISABLED, POINT_SUBSTITUTION_CONFLICT or existing lifecycle/timestamp code. No writes. Includes current position and offending eventId/eventIndex when applicable (zero-based index).", content = [Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = Schema(implementation = EventBatchProblem::class))]),
     )
     @PointResultCommand(batch = true)
     fun append(
@@ -127,6 +127,8 @@ class EventBatchProblem : ProblemDetail() {
     var code: String? = null
     var lastSequenceNumber: Int? = null
     var logRevision: Long? = null
+    @Schema(description = "Event type whose sequence or known holder check failed, when applicable")
+    var attemptedEventType: String? = null
     var eventId: UUID? = null
     @Schema(description = "Zero-based offending event index")
     var eventIndex: Int? = null

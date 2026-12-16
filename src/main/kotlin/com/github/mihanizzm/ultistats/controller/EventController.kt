@@ -68,6 +68,7 @@ class EventController(
             "Без eventId сервер сохраняет прежнее поведение и генерирует UUID самостоятельно. " +
             "occurredAt передаётся в ISO-8601 UTC, не раньше начала матча и последнего активного события; " +
             "одинаковое время допустимо. Недопустимая последовательность событий возвращает 409. " +
+            "Если владелец известен, другой бросающий даёт 409 EVENT_HOLDER_MISMATCH. " +
             "PLAYER_SUBSTITUTION записывается только защищённым v2 batch." +
             "\n\n" + EventOpenApiDocumentation.CREATE_PAYLOAD_TABLE,
     )
@@ -258,7 +259,8 @@ class EventController(
             "Границы HALFTIME_START, HALFTIME_END, ANNOUNCEMENT_START и ANNOUNCEMENT_END не редактируются: " +
             "PATCH с их сохранённым type возвращает 405 Method Not Allowed. " +
             "Исправление допускается после начала матча, в том числе после завершения; " +
-            "нарушение последовательности событий или правил состояния возвращает 409.",
+            "нарушение последовательности событий или правил состояния возвращает 409. " +
+            "Новое несовпадение бросающего с известным владельцем даёт 409 EVENT_HOLDER_MISMATCH.",
     )
     @ApiResponses(
         value = [
@@ -392,6 +394,9 @@ class EventController(
 
     @DeleteMapping("/{eventId}")
     @Operation(summary = "Удалить событие по ID")
+    @ApiResponse(responseCode = "409",
+        description = "Конфликт состояния, последовательности или новое несовпадение EVENT_HOLDER_MISMATCH.",
+        content = [Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = Schema(implementation = ProblemDetail::class))])
     fun delete(
         @PathVariable matchId: UUID,
         @PathVariable eventId: UUID,

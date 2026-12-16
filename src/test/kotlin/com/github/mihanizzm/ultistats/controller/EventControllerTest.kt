@@ -13,6 +13,7 @@ import com.github.mihanizzm.ultistats.model.events.Event
 import com.github.mihanizzm.ultistats.model.events.EventType
 import com.github.mihanizzm.ultistats.model.events.OnePlayerEvent
 import com.github.mihanizzm.ultistats.model.events.SystemEvent
+import com.github.mihanizzm.ultistats.model.events.TwoPlayerEvent
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
 import com.github.mihanizzm.ultistats.service.EventService
 import com.github.mihanizzm.ultistats.service.MatchService
@@ -439,26 +440,20 @@ class EventControllerTest {
     @Test
     fun `patch and delete in finished match remain successful`() {
         createAndGetId(validPull(EVENT_OCCURRED_AT))
-        createAndGetId(validPickup(EVENT_OCCURRED_AT.plusSeconds(1)))
-        val eventId = createAndGetId(mapOf(
-            "type" to "PASS",
-            "occurredAt" to EVENT_OCCURRED_AT.plusSeconds(2),
-            "fromParticipantId" to player1.id,
-            "toParticipantId" to player2.id,
-        ))
+        val eventId = createAndGetId(validPull(EVENT_OCCURRED_AT.plusSeconds(1)) + ("type" to "BRICK"))
+        createAndGetId(validPickup(EVENT_OCCURRED_AT.plusSeconds(2)))
         createAndGetId(mapOf(
             "type" to "GOAL",
             "occurredAt" to EVENT_OCCURRED_AT.plusSeconds(3),
-            "fromParticipantId" to player2.id,
-            "toParticipantId" to player1.id,
+            "fromParticipantId" to player1.id,
+            "toParticipantId" to player2.id,
         ))
         matchService.endMatch(match.id, MATCH_ENDED_AT)
-        val replacement = matchService.getOrThrow(match.id).participantsByTeam.getValue(team1.id)
-            .first { it.kind == MatchParticipantKind.UNKNOWN }
+        val replacement = unknownParticipants(team2).first()
 
-        mockMvc.perform(patchTwoPlayerEvent(UUID.fromString(eventId), toParticipantId = replacement.participantId))
+        patchParticipantEvent(eventId, mapOf("type" to "BRICK", "participantId" to replacement))
             .andExpect(status().isOk)
-            .andExpect(jsonPath("$.toParticipantId").value(replacement.participantId.toString()))
+            .andExpect(jsonPath("$.participantId").value(replacement.toString()))
         mockMvc.perform(delete("/api/v1/matches/${match.id}/events/$eventId"))
             .andExpect(status().isNoContent)
     }
@@ -469,12 +464,10 @@ class EventControllerTest {
             .filter { it.kind == MatchParticipantKind.UNKNOWN }
         createAndGetId(validPull(EVENT_OCCURRED_AT.minusSeconds(2)))
         createAndGetId(validPickup(EVENT_OCCURRED_AT.minusSeconds(1)))
-        val eventId = UUID.fromString(createAndGetId(mapOf(
-            "type" to "PASS",
-            "occurredAt" to EVENT_OCCURRED_AT,
-            "fromParticipantId" to unknowns[0].participantId,
-            "toParticipantId" to unknowns[1].participantId,
-        )))
+        val eventId = persistLegacyEvent(match.id,
+            TwoPlayerEvent(unknowns[0].participantId, unknowns[1].participantId, EVENT_OCCURRED_AT, EventType.PASS),
+            sequence = 3,
+        )
         val staleReads = CountDownLatch(2)
         Mockito.doAnswer { invocation ->
             val stored = invocation.callRealMethod()
@@ -836,17 +829,10 @@ class EventControllerTest {
             .filter { it.kind == MatchParticipantKind.UNKNOWN }
         createAndGetId(validPull(EVENT_OCCURRED_AT.minusSeconds(2)))
         createAndGetId(validPickup(EVENT_OCCURRED_AT.minusSeconds(1)))
-        val created = mockMvc.perform(postEvent(mapOf(
-            "type" to "PASS",
-            "occurredAt" to "2026-07-14T10:00:00Z",
-            "fromParticipantId" to unknowns[0].participantId,
-            "toParticipantId" to unknowns[1].participantId,
-        )))
-            .andExpect(status().isCreated)
-            .andExpect(jsonPath("$.fromParticipantId").value(unknowns[0].participantId.toString()))
-            .andExpect(jsonPath("$.toParticipantId").value(unknowns[1].participantId.toString()))
-            .andReturn().response.contentAsString
-        val eventId = objectMapper.readTree(created).get("id").asText()
+        val eventId = persistLegacyEvent(match.id,
+            TwoPlayerEvent(unknowns[0].participantId, unknowns[1].participantId, EVENT_OCCURRED_AT, EventType.PASS),
+            sequence = 3,
+        )
 
         val unresolved = statisticsService.recalculateMatchStatistics(matchService.getOrThrow(match.id))
         assertEquals(1, unresolved.playerStatistics.single { it.participantId == unknowns[0].participantId }.attack.passes)
@@ -956,16 +942,15 @@ class EventControllerTest {
     @ParameterizedTest
     @ValueSource(strings = ["PASS", "GOAL", "BLOCK", "BLOCK_MARKER", "BLOCK_FIELD", "INTERCEPTION", "CALLAHAN"])
     fun `double slot corrections preserve each original team for player and unknown`(type: String) {
-        createAndGetId(validPull(EVENT_OCCURRED_AT.minusSeconds(2)))
-        createAndGetId(validPickup(EVENT_OCCURRED_AT.minusSeconds(1)))
+        val fromUnknown = unknownParticipants(team1)[0]
         val sameTeam = type in listOf("PASS", "GOAL")
         val originalTo = if (sameTeam) player2.id else opponent.id
-        val eventId = createAndGetId(mapOf(
-            "type" to type, "occurredAt" to EVENT_OCCURRED_AT,
-            "fromParticipantId" to player1.id, "toParticipantId" to originalTo,
-        ))
-        val fromUnknown = unknownParticipants(team1)[0]
         val toUnknown = unknownParticipants(if (sameTeam) team1 else team2)[1]
+        createAndGetId(validPull(EVENT_OCCURRED_AT.minusSeconds(2)))
+        createAndGetId(validPickup(EVENT_OCCURRED_AT.minusSeconds(1)) + ("participantId" to fromUnknown))
+        val eventId = persistLegacyEvent(match.id,
+            TwoPlayerEvent(player1.id, originalTo, EVENT_OCCURRED_AT, EventType.valueOf(type)), sequence = 3,
+        ).toString()
         val beforeRevision = matchService.getOrThrow(match.id).eventLogRevision
         patchParticipantEvent(eventId, mapOf("type" to type, "fromParticipantId" to fromUnknown))
             .andExpect(status().isOk)
@@ -973,7 +958,7 @@ class EventControllerTest {
         patchParticipantEvent(eventId, mapOf("type" to type, "fromParticipantId" to null, "toParticipantId" to toUnknown))
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.fromParticipantId").value(fromUnknown.toString()))
-        patchParticipantEvent(eventId, mapOf("type" to type, "fromParticipantId" to player1.id, "toParticipantId" to originalTo))
+        patchParticipantEvent(eventId, mapOf("type" to type, "toParticipantId" to originalTo))
             .andExpect(status().isOk)
         assertEquals(beforeRevision + 3, matchService.getOrThrow(match.id).eventLogRevision)
     }
@@ -1032,10 +1017,11 @@ class EventControllerTest {
     private fun persistLegacyEvent(
         matchId: UUID,
         event: Event = OnePlayerEvent(player1.id, EVENT_OCCURRED_AT, EventType.PICKUP),
+        sequence: Int = 1,
     ): UUID {
         val eventId = UUID.randomUUID()
         eventFixture.persist(
-            EventEntity.fromDomain(eventId, matchId, 1, event),
+            EventEntity.fromDomain(eventId, matchId, sequence, event),
         )
         return eventId
     }

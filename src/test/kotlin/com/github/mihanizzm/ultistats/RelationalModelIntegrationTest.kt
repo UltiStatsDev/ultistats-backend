@@ -120,7 +120,7 @@ class RelationalModelIntegrationTest {
         )
 
         eventService.create(OnePlayerEvent(firstPlayer.id, goalAt.minusSeconds(2), EventType.PULL), match.id)
-        eventService.create(OnePlayerEvent(secondPlayer.id, goalAt.minusSeconds(1), EventType.PICKUP), match.id)
+        eventService.create(OnePlayerEvent(firstPlayer.id, goalAt.minusSeconds(1), EventType.PICKUP), match.id)
         eventService.create(goal, match.id)
         assertEquals(1, matchService.getOrThrow(match.id).teamScores.single { it.teamId == firstTeam.id }.score)
 

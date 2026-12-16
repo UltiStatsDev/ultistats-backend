@@ -40,6 +40,7 @@ import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataMatchParticipantRepository
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataMatchRepository
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataMatchTeamRepository
+import com.github.mihanizzm.ultistats.validation.event.EventHolderPolicy
 import com.github.mihanizzm.ultistats.validation.event.EventSequenceDecision
 import com.github.mihanizzm.ultistats.validation.event.EventSequencePolicy
 import java.util.UUID
@@ -224,6 +225,9 @@ class PointLineupService(
         val correction = PointStarterCorrection.propose(context.point, context.pointRows, context.lineup,
             request.fromParticipantId, request.toParticipantId, context.rosterTeams)
         val proposedPoint = replayCorrection(match, context, correction.lineup, correction.changedRows)
+        EventHolderPolicy.firstNewMismatch(context.pointRows.map { it.toStored() }, proposedPoint)?.let {
+            conflict("The correction would create a disc holder mismatch for event ${it.id}")
+        }
         return PreparedCorrection(context.point, correction, proposedPoint, context.introduced.map { it.slot })
     }
 

@@ -24,7 +24,7 @@ class MatchEventTestFixture(
             eventService.create(OnePlayerEvent(first, goalAt.minusSeconds(2), EventType.PULL), matchId),
         )
         assertIs<EventCommandResult.Success>(
-            eventService.create(OnePlayerEvent(second, goalAt.minusSeconds(1), EventType.PICKUP), matchId),
+            eventService.create(OnePlayerEvent(first, goalAt.minusSeconds(1), EventType.PICKUP), matchId),
         )
         assertIs<EventCommandResult.Success>(
             eventService.create(TwoPlayerEvent(first, second, goalAt, EventType.GOAL), matchId),
