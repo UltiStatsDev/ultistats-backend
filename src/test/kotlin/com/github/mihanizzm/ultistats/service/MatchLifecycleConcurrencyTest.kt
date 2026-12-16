@@ -137,7 +137,7 @@ class MatchLifecycleConcurrencyTest {
             eventService.create(OnePlayerEvent(first, POINT_ENDED_AT.minusSeconds(2), EventType.PULL), matchId),
         )
         assertIs<EventCommandResult.Success>(
-            eventService.create(OnePlayerEvent(second, POINT_ENDED_AT.minusSeconds(1), EventType.PICKUP), matchId),
+            eventService.create(OnePlayerEvent(first, POINT_ENDED_AT.minusSeconds(1), EventType.PICKUP), matchId),
         )
         val executor = Executors.newFixedThreadPool(2)
         val gate = CountDownLatch(1)

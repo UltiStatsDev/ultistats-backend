@@ -840,7 +840,9 @@ class PointLineupHttpTest {
         val pickup = eventBody(UUID.randomUUID(), "PICKUP", unknown).at(1)
         val pass = eventBody(UUID.randomUUID(), "PASS", unknown, otherUnknown).at(2)
         val goal = eventBody(UUID.randomUUID(), "GOAL", teammate, unknown).at(3)
-        response(send("POST", "$journal/batch", batch(0, 0, pull, pickup, pass, goal), login, capability = "1"), 201)
+        response(send("POST", "$journal/batch", batch(0, 0, pull, pickup, pass,
+            goal + ("fromParticipantId" to otherUnknown)), login, capability = "1"), 201)
+        seedLegacyThrower(goal, teammate)
         val before = get(fixture.path)
         val oldJournal = response(send("GET", journal, capability = "1"), 200)
         val score = get(fixture.matchPath)["teams"]
@@ -897,7 +899,9 @@ class PointLineupHttpTest {
         val later = eventBody(UUID.randomUUID(), "PASS", teammate, unknown).at(4)
         val goal = eventBody(UUID.randomUUID(), "GOAL", unknown, teammate).at(5)
         val append = batch(0, 0, pull, pickup, pass, outgoing, later, goal)
-        response(send("POST", "$v2/batch", append, login, capability = "2"), 201)
+        response(send("POST", "$v2/batch", batch(0, 0, pull, pickup, pass + ("fromParticipantId" to wrong),
+            outgoing, later, goal), login, capability = "2"), 201)
+        seedLegacyThrower(pass, unknown)
         val before = get(fixture.path)
         val match = get(fixture.matchPath)
         val oldStats = response(send("GET", "${fixture.matchPath}/statistics", session = login), 200)
@@ -1087,6 +1091,11 @@ class PointLineupHttpTest {
         assertEquals(target.toString(), journal["events"].last()["toParticipantId"].asText())
     }
 
+    private fun seedLegacyThrower(event: Map<String, Any>, thrower: UUID) {
+        assertEquals(1, jdbc.update("UPDATE events SET from_participant_id = ?, creation_fingerprint = NULL WHERE id = ?",
+            thrower, event.getValue("eventId")))
+    }
+
     private fun unknown(fixture: Fixture, teamIndex: Int, slot: Int = 1) =
         matches.getOrThrow(fixture.id).participantsByTeam.getValue(fixture.teamIds[teamIndex])
             .single { it.unknownSlot == slot }.participantId
@@ -1121,10 +1130,10 @@ class PointLineupHttpTest {
         val introduction = reserveEvent(fixture.rightPlayers[0], reserve, 5)
         val laterEntry = eventBody(UUID.randomUUID(), "PLAYER_SUBSTITUTION", replacement, candidate).at(6)
         val laterPasses = (7L..14L).map { second ->
-            val (from, to) = if (second % 2 == 1L) teammate to candidate else candidate to teammate
+            val (from, to) = if (second % 2 == 1L) candidate to teammate else teammate to candidate
             eventBody(UUID.randomUUID(), "PASS", from, to).at(second)
         }
-        val goal = eventBody(UUID.randomUUID(), "GOAL", teammate, candidate).at(15)
+        val goal = eventBody(UUID.randomUUID(), "GOAL", candidate, teammate).at(15)
         val recorded = listOf(pull, pickup, pass, back, boundary, introduction, laterEntry) + laterPasses + goal
         val originalBatch = batch(0, 0, *recorded.toTypedArray())
         response(send("POST", "$journal/batch", originalBatch, login, capability = "3"), 201)
@@ -1206,6 +1215,31 @@ class PointLineupHttpTest {
         assertEquals(copiedCandidate, copied["events"][2]["fromParticipantId"].asText())
         assertEquals(copiedCandidate, copied["pointLineups"][0]["teams"][0]["entries"][0]["participantId"].asText())
         assertEquals(1, copied["pointLineups"][0]["substitutionSlots"].size())
+    }
+
+    @Test
+    fun `starter correction rejects a changed holder behind a legacy thrower mismatch`() {
+        val fixture = fixture(rosterSize = 3)
+        val (starter, teammate, candidate) = fixture.leftPlayers
+        val puller = fixture.rightPlayers[0]
+        val point = confirm(fixture, listOf(player(starter), player(teammate)), listOf(player(puller)))
+        val v2 = fixture.matchPath.replace("/v1/", "/v2/") + "/events"
+        val pull = eventBody(UUID.randomUUID(), "PULL", puller)
+        val pickup = eventBody(UUID.randomUUID(), "PICKUP", starter).at(1)
+        val goal = eventBody(UUID.randomUUID(), "GOAL", starter, teammate).at(2)
+        response(send("POST", "$v2/batch", batch(0, 0, pull, pickup, goal), login, capability = "1"), 201)
+        seedLegacyThrower(goal, unknown(fixture, 0))
+        val before = journalRows(fixture)
+        val lineupsBefore = get(fixture.path)
+        val path = starterCorrectionPath(fixture, point)
+        val body = starterCorrectionBody(1, 1, goal.getValue("eventId"), starter, candidate)
+        for ((method, route) in listOf("POST" to "$path/preview", "PUT" to path)) {
+            val rejected = response(send(method, route, body, login, capability = "1"), 409)
+            assertEquals("POINT_LINEUP_CONFLICT", rejected["code"].asText())
+            assertTrue(rejected["detail"].asText().contains("disc holder"))
+        }
+        assertEquals(before, journalRows(fixture))
+        assertEquals(lineupsBefore, get(fixture.path))
     }
 
     @Test
@@ -2461,6 +2495,10 @@ class PointLineupHttpTest {
         assertEquals(initial, point["lineup"]["teams"])
         assertEquals(incoming.toString(), point["effectiveTeams"][0]["entries"][0]["participantId"].asText())
         val pass = eventBody(UUID.randomUUID(), "PASS", incoming, fixture.leftPlayers[0]).at(9)
+        val wrongHolder = eventBody(UUID.randomUUID(), "PASS", fixture.leftPlayers[0], incoming).at(9)
+        val rejectedPass = response(send("POST", "$v2/batch", batch(3, 2, wrongHolder), login, capability = "2"), 409)
+        assertEquals("EVENT_HOLDER_MISMATCH", rejectedPass["code"].asText())
+        assertEquals(2L, rejectedPass["logRevision"].asLong())
         for ((label, version) in listOf("legacy" to null, "v1-header" to "1")) {
             for ((name, path) in listOf("v1-list" to journal, "v1-detail" to "$journal/${pull["eventId"]}", "v2-log" to v2)) {
                 assertEquals("POINT_LINEUP_CLIENT_REQUIRED",

@@ -187,12 +187,16 @@ class MatchEngineShadowIntegrationTest {
         row("S4 unavailable", "PULL W5 with a temporary lineup entry", "ACCEPTED", "GAP", "LINEUP_UNAVAILABLE")
 
         val s6 = fixture().also { it.reachPickup { step -> row("S6 setup", step, "ACCEPTED", "MATCH") } }
-        s6.accept(s6.two(GOAL, "W10", "W7", 4))
-        assertEquals(listOf(1, 0), s6.score())
-        row("S6", "GOAL W10 to W7 before pass", "ACCEPTED", "DIFFERENCE", "HOLDER_MISMATCH",
+        val beforeWrongGoal = s6.log()
+        val rejectedGoal = assertIs<EventCommandResult.Conflict>(s6.create(s6.two(GOAL, "W10", "W7", 4)))
+        assertEquals("EVENT_HOLDER_MISMATCH", rejectedGoal.problem.code.name)
+        assertEquals(beforeWrongGoal, s6.log())
+        assertEquals(listOf(0, 0), s6.score())
+        row("S6", "GOAL W10 to W7 before pass", "WRITE_REJECTED", "MATCH", "HOLDER_MISMATCH",
             phase = "IN_POSSESSION", holder = "LAST_PICKUP", score = listOf(0, 0))
-        assertFailsWith<PointLineupRejectedException> { s6.create(s6.one(PULL, "W5", 5)) }
-        row("S6 downstream", "PULL after divergent GOAL", "LINEUP_REJECTED", "GAP", "PREFIX_REJECTED")
+        s6.accept(s6.two(PASS, "W22", "W10", 5))
+        row("S6 downstream", "PASS from the unchanged holder", "ACCEPTED", "MATCH",
+            phase = "IN_POSSESSION", holder = "LAST_RECEIVER", score = listOf(0, 0))
 
         val s7 = fixture().also { it.reachPickup { step -> row("S7 setup", step, "ACCEPTED", "MATCH") } }
         s7.accept(AnnouncementStartRequest(ANNOUNCEMENT_START, START.plusSeconds(4), null, UUID.randomUUID()))
