@@ -370,7 +370,9 @@ class EventServiceImpl(
         var holder: UUID? = policyMatch.events.fold(null, EventHolderPolicy::holderAfter)
         pending.forEachIndexed { index, command ->
             fun observeRejected(decision: CurrentDecision) {
-                shadow.appendRejected(match, actors, lineup, prefix, command.id, command.event, decision, stagedCount = index)
+                shadow.appendRejected(
+                    match, actors, lineup, prefix, active, incomingSlots, command.id, command.event, decision, command.createsReserve,
+                )
             }
             fun writeRejected(result: EventCommandResult): AppendResult.Rejected {
                 observeRejected(CurrentDecision.WRITE_REJECTED)
@@ -447,7 +449,7 @@ class EventServiceImpl(
         }
         realtimePublisher.eventLogChanged(match.id, MatchRealtimeOperation.CREATED, entities.last().id)
         val stored = entities.map { it.toStored() }
-        shadow.append(match, actors, lineup, prefix.subList(0, active.size), stored)
+        shadow.append(match, actors, lineup, prefix.subList(0, active.size), active, stored, entities, incomingSlots)
         return AppendResult.Applied(stored)
     }
 
@@ -603,7 +605,8 @@ class EventServiceImpl(
         if (existing.eventType == EventType.POINT_RESULT) return EventCommandResult.Conflict(pointResultReadOnly)
         val matchId = match.id
         lifecyclePolicy.validateEventDeletion(match).toCommandRejection()?.let { return it }
-        val active = activeEvents(matchId).map { it.toStored() }
+        val activeEntities = activeEvents(matchId)
+        val active = activeEntities.map { it.toStored() }
         completionHistory.mutationConflict(match, active, existing.toStored(), replacement = null)?.let {
             return EventCommandResult.Conflict(it)
         }
@@ -619,7 +622,7 @@ class EventServiceImpl(
         match.lastEventLogInvalidationRevision = match.eventLogRevision
         matchService.recalculateScore(matchId)
         realtimePublisher.eventLogChanged(matchId, MatchRealtimeOperation.DELETED, existing.id)
-        if (undo) shadow.undo(match, lineup, active, existing.id)
+        if (undo) shadow.undo(match, lineup, active, activeEntities, existing.id)
         return EventCommandResult.Deleted
     }
 

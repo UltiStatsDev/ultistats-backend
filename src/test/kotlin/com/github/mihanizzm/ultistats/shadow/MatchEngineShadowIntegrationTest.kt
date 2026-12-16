@@ -3,14 +3,22 @@ package com.github.mihanizzm.ultistats.shadow
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.SerializationFeature
+import com.fasterxml.jackson.databind.node.BooleanNode
+import com.github.mihanizzm.ultistats.dto.request.ConfirmPointLineupPlayer
+import com.github.mihanizzm.ultistats.dto.request.ConfirmPointLineupRequest
+import com.github.mihanizzm.ultistats.dto.request.ConfirmPointLineupTeam
+import com.github.mihanizzm.ultistats.dto.request.ConfirmPointLineupTemporary
 import com.github.mihanizzm.ultistats.dto.request.AnnouncementStartRequest
-import com.github.mihanizzm.ultistats.dto.request.CreateEventRequest
 import com.github.mihanizzm.ultistats.dto.request.CreateEventBatchRequest
+import com.github.mihanizzm.ultistats.dto.request.CreateEventRequest
+import com.github.mihanizzm.ultistats.dto.request.IdentifyPointLineupSlotRequest
 import com.github.mihanizzm.ultistats.dto.request.SystemEventRequest
 import com.github.mihanizzm.ultistats.dto.request.TeamEventRequest
 import com.github.mihanizzm.ultistats.dto.request.UndoEventRequest
 import com.github.mihanizzm.ultistats.dto.response.UndoCommandOutcome
 import com.github.mihanizzm.ultistats.model.EventEntity
+import com.github.mihanizzm.ultistats.model.MatchParticipantKind
+import com.github.mihanizzm.ultistats.model.PointLineupTemporary
 import com.github.mihanizzm.ultistats.model.events.actorId
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
 import com.github.mihanizzm.ultistats.service.MatchAnnouncementService
@@ -20,6 +28,8 @@ import com.github.mihanizzm.ultistats.model.events.TeamEvent
 import com.github.mihanizzm.ultistats.model.events.TwoPlayerEvent
 import com.github.mihanizzm.ultistats.service.EventService
 import com.github.mihanizzm.ultistats.service.MatchService
+import com.github.mihanizzm.ultistats.service.PointLineupClient
+import com.github.mihanizzm.ultistats.service.PointLineupClient.INCOMING_RESERVES
 import com.github.mihanizzm.ultistats.service.PointLineupClient.LINEUPS
 import com.github.mihanizzm.ultistats.service.PointLineupClient.SUBSTITUTIONS
 import com.github.mihanizzm.ultistats.service.PointLineupService
@@ -51,16 +61,19 @@ import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @SpringBootTest(properties = [
     "ultistats.point-lineups.write-enabled=true",
     "ultistats.point-substitutions.write-enabled=true",
+    "ultistats.point-incoming-reserves.write-enabled=true",
     "ultistats.announcements.write-enabled=true",
     "ultistats.possession-change.write-enabled=true",
     "spring.datasource.url=jdbc:h2:mem:match-engine-shadow;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
@@ -222,7 +235,7 @@ class MatchEngineShadowIntegrationTest {
         unavailable.confirm(next = true, temporary = true)
         unavailable.accept(unavailable.one(PULL, "W5", 6))
         assertEquals(6, unavailable.log().events.size)
-        row("S4 unavailable", "PULL W5 with a temporary lineup entry", "ACCEPTED", "GAP", "LINEUP_UNAVAILABLE")
+        row("P1", "PULL W5 with a temporary lineup entry", "ACCEPTED", "MATCH")
 
         val s6 = fixtures.create().also { it.reachPickup { step -> row("S6 setup", step, "ACCEPTED", "MATCH") } }
         val beforeWrongGoal = s6.log()
@@ -405,7 +418,7 @@ class MatchEngineShadowIntegrationTest {
 
     @Test
     fun `T1 compares pre-pull timeouts without disclosing either hypothetical side`(capture: CapturedOutput) {
-        val game = TimeoutGame("T1", capture)
+        val game = ObservedGame("T1", capture)
         val f = game.fixture
         val initial = lineups.read(f.match)!!.points.single()
         game.accept(game.timeout(TIMEOUT_START, 1, 0), "TIMEOUT", "AWAITING_PULL", unknownSide = true)
@@ -437,7 +450,7 @@ class MatchEngineShadowIntegrationTest {
 
     @Test
     fun `T2 T3 compare resume invalid timeout actions and exact receipts`(capture: CapturedOutput) {
-        val game = TimeoutGame("T2/T3", capture)
+        val game = ObservedGame("T2/T3", capture)
         val f = game.fixture
         val start = game.timeout(TIMEOUT_START, 4, 0)
         val end = game.timeout(TIMEOUT_END, 8, 1)
@@ -489,7 +502,7 @@ class MatchEngineShadowIntegrationTest {
 
     @Test
     fun `T4 compares staged roster substitution and keeps announcement intervals independent`(capture: CapturedOutput) {
-        val game = TimeoutGame("T4", capture)
+        val game = ObservedGame("T4", capture)
         val f = game.fixture
         f.confirm()
         val beforePull = game.timeout(TIMEOUT_START, 0, 0)
@@ -535,7 +548,153 @@ class MatchEngineShadowIntegrationTest {
         game.assertQuiet()
     }
 
-    private inner class TimeoutGame(private val scenario: String, private val capture: CapturedOutput) {
+    @Test
+    fun `P1 P2 P4 preserve raw starters through score identification and Undo`(capture: CapturedOutput) {
+        val game = ObservedGame("P1 P2 P4", capture)
+        val f = game.fixture
+        fun points() = requireNotNull(lineups.read(f.match)).points
+        val wx = UUID.randomUUID()
+        val nx = UUID.randomUUID()
+        val unknown = matches.getOrThrow(f.match).participantsByTeam.getValue(f.teamIds[0])
+            .first { it.kind == MatchParticipantKind.UNKNOWN }.participantId
+        val point = points().single().pointId
+        fun confirm(west: UUID, north: UUID) = lineups.confirm(f.match, point, ConfirmPointLineupRequest(
+            f.log().logRevision,
+            listOf(
+                ConfirmPointLineupTeam(f.teamIds[0], listOf(
+                    ConfirmPointLineupPlayer(f.actors.getValue("W22")), ConfirmPointLineupTemporary(west, 1),
+                    ConfirmPointLineupPlayer(f.actors.getValue("W7")),
+                )),
+                ConfirmPointLineupTeam(f.teamIds[1], listOf(
+                    ConfirmPointLineupTemporary(north, 1), ConfirmPointLineupPlayer(f.actors.getValue("N10")),
+                )),
+            ),
+        ), LINEUPS)
+        assertFailsWith<PointLineupRejectedException> { confirm(wx, wx) }
+        val original = requireNotNull(confirm(wx, nx)).lineup!!
+        val pull = f.one(PULL, "N11", 1).copy(participantId = nx)
+        val brick = f.one(BRICK, "N11", 2).copy(participantId = nx)
+        val pickup = f.one(PICKUP, "W22", 3)
+        val pass = f.two(PASS, "W22", "W10", 4).copy(toParticipantId = wx)
+        val goal = f.two(GOAL, "W10", "W7", 5).copy(fromParticipantId = wx)
+        val batch = CreateEventBatchRequest(0, f.log().logRevision, listOf(pull, brick, pickup, pass, goal))
+        val success = assertIs<EventBatchResult.Success>(events.appendBatch(f.match, batch, INCOMING_RESERVES))
+        game.row("PULL", phase = "AWAITING_PICKUP", temporary = true, origin = "COMMITTED")
+        game.row("BRICK", phase = "AWAITING_PICKUP", temporary = true, origin = "VALIDATED_BATCH")
+        game.row("PICKUP", temporary = true, origin = "VALIDATED_BATCH")
+        game.row("PASS", temporary = true, origin = "VALIDATED_BATCH")
+        game.row("GOAL", phase = "AWAITING_PULL", origin = "VALIDATED_BATCH", temporary = true)
+        assertEquals(success.copy(replayed = true), events.appendBatch(f.match, batch, INCOMING_RESERVES))
+        val journal = f.log()
+        assertEquals(listOf(1, 0), f.score())
+        assertEquals(nx, eventRepository.findById(pull.eventId!!).orElseThrow().fromSlotId)
+        assertEquals(nx, eventRepository.findById(brick.eventId!!).orElseThrow().fromSlotId)
+        assertEquals(wx, eventRepository.findById(pass.eventId!!).orElseThrow().toSlotId)
+        assertEquals(wx, eventRepository.findById(goal.eventId!!).orElseThrow().fromSlotId)
+        assertNull(points().last().lineup)
+        assertTrue(listOf(wx, nx).none(matches.getOrThrow(f.match).participantsByTeam.values.flatten()
+            .map { it.participantId }::contains))
+
+        assertEquals("POINT_LINEUP_CONFLICT", assertFailsWith<PointLineupRejectedException> {
+            f.create(pull.copy(eventId = UUID.randomUUID(), participantId = wx, occurredAt = SHADOW_START.plusSeconds(6)))
+        }.code.name)
+        game.row("PULL", current = "LINEUP_REJECTED", reason = "INELIGIBLE_PLAYER")
+        fun identify(actor: UUID, close: UUID = goal.eventId!!) = lineups.identify(f.match, point, wx,
+            IdentifyPointLineupSlotRequest(actor, original.revision, close), LINEUPS)
+        for (invalid in listOf(f.actors.getValue("W22"), f.actors.getValue("N11"), UUID.randomUUID(), unknown)) {
+            assertFailsWith<PointLineupRejectedException> { identify(invalid) }
+        }
+        assertFailsWith<PointLineupRejectedException> { identify(f.actors.getValue("W10"), UUID.randomUUID()) }
+        val identified = requireNotNull(identify(f.actors.getValue("W10"))).lineup!!
+        assertEquals(original.revision + 1, identified.revision)
+        assertEquals(f.actors.getValue("W10"), identified.teams.flatMap { it.entries }
+            .filterIsInstance<PointLineupTemporary>().single { it.slotId == wx }.resolvedParticipantId)
+        assertEquals(journal, f.log())
+        game.undo(goal, "IN_POSSESSION", temporary = true)
+        assertEquals(listOf(0, 0), f.score())
+
+        val resolvedActor = f.two(PASS, "W10", "W7", 6)
+        assertFailsWith<PointLineupRejectedException> { f.create(resolvedActor) }
+        game.row("PASS", current = "LINEUP_REJECTED", reason = "HOLDER_MISMATCH", temporary = true)
+        val crossTeam = f.two(PASS, "W22", "W10", 6).copy(fromParticipantId = wx, toParticipantId = nx)
+        assertIs<EventCommandResult.BadRequest>(f.create(crossTeam))
+        game.row("PASS", outcome = "GAP", current = "FACTORY_REJECTED", reason = "FACTORY_SLOT_CONTEXT_UNAVAILABLE")
+        val missing = crossTeam.copy(toParticipantId = UUID.randomUUID())
+        assertIs<EventCommandResult.BadRequest>(f.create(missing))
+        game.row("PASS", outcome = "GAP", current = "FACTORY_REJECTED", reason = "FACTORY_SLOT_CONTEXT_UNAVAILABLE")
+
+        // Remove a single observed starter from the adapter input after a real accepted write.
+        // The database and authoritative gameplay state stay intact.
+        if (enabled) evidence.modifyNext.set { frame ->
+            val saved = frame.lineups.getValue(point)
+            frame.copy(lineups = frame.lineups + (point to saved.copy(teams = saved.teams.map { team ->
+                team.copy(entries = team.entries.filter { it.actorId != wx })
+            })))
+        }
+        f.accept(f.two(PASS, "W22", "W7", 6).copy(fromParticipantId = wx))
+        game.row("PASS", outcome = "GAP", reason = "SLOT_METADATA_UNAVAILABLE")
+        game.accept(f.two(PASS, "W7", "W22", 7), "IN_POSSESSION")
+        f.accept(f.two(PASS, "W22", "W7", 8).copy(toParticipantId = unknown))
+        game.row("PASS", outcome = "GAP", reason = "UNKNOWN_ACTOR")
+        game.assertQuiet(mapOf("WX" to wx, "NX" to nx, "resolvedWX" to f.actors.getValue("W10")))
+    }
+
+    @Test
+    fun `P3 introduces reserve at its validated substitution in a timeout batch and excludes it after Undo`(capture: CapturedOutput) {
+        val game = ObservedGame("P3 T4", capture, INCOMING_RESERVES)
+        val f = game.fixture
+        val wy = UUID.randomUUID()
+        f.reachPickup { game.row(it.substringBefore(' ')) }
+        val initial = requireNotNull(lineups.read(f.match)).points.single()
+        val start = game.timeout(TIMEOUT_START, 4, 0)
+        val substitution = f.two(PLAYER_SUBSTITUTION, "W22", "W5", 5)
+            .copy(toParticipantId = wy, createIncomingReserve = BooleanNode.TRUE)
+        val end = game.timeout(TIMEOUT_END, 8, 0)
+        val pass = f.two(PASS, "W22", "W10", 10).copy(fromParticipantId = wy)
+        assertIs<EventCommandResult.BadRequest>(f.create(pass))
+        game.row("PASS", outcome = "GAP", current = "FACTORY_REJECTED", reason = "UNSUPPORTED_ACTOR")
+        val base = f.log()
+        // A declared reserve is parsed but only the locked lineup validation can provision it.
+        val outside = substitution.copy(fromParticipantId = f.actors.getValue("W5"))
+        val bad = CreateEventBatchRequest(base.lastSequenceNumber, base.logRevision, listOf(start, outside, end, pass))
+        assertFailsWith<PointLineupRejectedException> { events.appendBatch(f.match, bad, INCOMING_RESERVES) }
+        game.row("PLAYER_SUBSTITUTION", outcome = "GAP", current = "LINEUP_REJECTED",
+            reason = "RESERVE_INTRODUCTION_UNVALIDATED", origin = "VALIDATED_BATCH")
+        assertEquals(base, f.log())
+
+        val batch = bad.copy(events = listOf(start, substitution, end, pass))
+        val success = assertIs<EventBatchResult.Success>(events.appendBatch(f.match, batch, INCOMING_RESERVES))
+        game.row("TIMEOUT_START", phase = "TIMEOUT", origin = "COMMITTED", temporary = false)
+        game.row("PLAYER_SUBSTITUTION", phase = "TIMEOUT", origin = "VALIDATED_BATCH", temporary = true)
+        game.row("TIMEOUT_END", phase = "IN_POSSESSION", origin = "VALIDATED_BATCH", temporary = true)
+        game.row("PASS", phase = "IN_POSSESSION", origin = "VALIDATED_BATCH", temporary = true)
+        fun point() = requireNotNull(lineups.read(f.match)).points.single()
+        val slot = point().substitutionSlots.single()
+        assertEquals(wy, slot.slotId)
+        assertEquals(f.teamIds[0], slot.teamId)
+        assertEquals(1, slot.number)
+        assertNull(slot.resolvedParticipantId)
+        assertEquals(substitution.eventId, slot.introducedByEventId)
+        assertEquals(initial.lineup, point().lineup)
+        assertTrue(point().effectiveTeams!!.flatMap { it.entries }.any { it.actorId == wy })
+        assertEquals(success.copy(replayed = true), events.appendBatch(f.match, batch, INCOMING_RESERVES))
+        game.undo(pass, "IN_POSSESSION", temporary = true)
+        game.undo(end, "TIMEOUT", temporary = true)
+        game.undo(substitution, "TIMEOUT", temporary = true, removedReserve = true)
+        assertEquals(initial.lineup!!.teams, point().effectiveTeams)
+        assertTrue(point().substitutionSlots.isEmpty())
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM match_point_lineup_entries WHERE match_id = ? AND slot_id = ?",
+            Int::class.java, f.match, wy))
+        game.accept(end.copy(eventId = UUID.randomUUID()), "IN_POSSESSION")
+        assertIs<EventCommandResult.BadRequest>(events.create(f.match, pass.copy(eventId = UUID.randomUUID()), INCOMING_RESERVES))
+        game.row("PASS", current = "FACTORY_REJECTED", outcome = "GAP", reason = "FACTORY_PREFIX_UNAVAILABLE")
+        game.accept(f.two(PASS, "W22", "W10", 11), "IN_POSSESSION")
+        game.assertQuiet(mapOf("WY" to wy, "introducedBy" to substitution.eventId))
+    }
+
+    private inner class ObservedGame(
+        private val scenario: String, private val capture: CapturedOutput, private val client: PointLineupClient = SUBSTITUTIONS,
+    ) {
         val fixture = fixtures.create()
         private val rows = mutableListOf<JsonNode>()
 
@@ -543,7 +702,8 @@ class MatchEngineShadowIntegrationTest {
             TeamEventRequest(type, SHADOW_START.plusSeconds(sec), fixture.teamIds[side], UUID.randomUUID())
 
         fun accept(request: CreateEventRequest, phase: String, resume: String? = null, unknownSide: Boolean = false) =
-            fixture.accept(request).also { row(request.type.name, phase = phase, resume = resume, unknownSide = unknownSide) }
+            assertIs<EventCommandResult.Success>(events.create(fixture.match, request, client))
+                .also { row(request.type.name, phase = phase, resume = resume, unknownSide = unknownSide) }.event
 
         fun conflict(request: CreateEventRequest, backend: String = "EVENT_SEQUENCE_VIOLATION",
                      engine: String = "ACTION_NOT_ALLOWED") {
@@ -563,22 +723,28 @@ class MatchEngineShadowIntegrationTest {
             row(type.name, reason = "INVALID_TIMEOUT_TEAM", current = "FACTORY_REJECTED")
         }
 
-        fun undo(request: CreateEventRequest, phase: String, resume: String? = null, unknownSide: Boolean = false) {
-            fun log() = requireNotNull(events.snapshot(fixture.match, SUBSTITUTIONS))
+        fun undo(
+            request: CreateEventRequest, phase: String, resume: String? = null,
+            unknownSide: Boolean = false, temporary: Boolean? = null, removedReserve: Boolean = false,
+        ) {
+            fun log() = requireNotNull(events.snapshot(fixture.match, client))
             val before = log()
             val command = UndoEventRequest(UUID.randomUUID(), request.eventId, before.logRevision)
-            val actual = assertIs<UndoCommandResult.Recorded>(events.undo(fixture.match, command, SUBSTITUTIONS))
+            val actual = assertIs<UndoCommandResult.Recorded>(events.undo(fixture.match, command, client))
             assertEquals(UndoCommandOutcome.APPLIED, actual.response.outcome)
             assertEquals(before.events.dropLast(1), log().events)
             val after = log()
-            assertEquals(actual, events.undo(fixture.match, command, SUBSTITUTIONS))
+            assertEquals(actual, events.undo(fixture.match, command, client))
             assertEquals(after, log())
-            row("UNDO", phase = phase, resume = resume, unknownSide = unknownSide)
+            row("UNDO", phase = phase, resume = resume, unknownSide = unknownSide, temporary = temporary)
+            if (enabled && removedReserve) {
+                assertTrue(rows.last().path("compared").any { it.asText() == "undone_reserve_ineligible" })
+            }
         }
 
         fun row(action: String, outcome: String = "MATCH", reason: String? = null, current: String = "ACCEPTED",
                 phase: String? = null, resume: String? = null, unknownSide: Boolean = false, origin: String? = null,
-                timeoutHistory: Boolean = false) {
+                timeoutHistory: Boolean = false, temporary: Boolean? = null) {
             if (!enabled) return
             val result = awaitRow(capture, rows.size)
             rows.add(result)
@@ -598,6 +764,7 @@ class MatchEngineShadowIntegrationTest {
                 assertTrue(result.path("compared").any { it.asText() == "timeout_event_team" })
                 assertTrue(result.path("scoreEqual").asBoolean())
             }
+            temporary?.let { assertEquals(it, result.path("compared").any { field -> field.asText() == "temporary_slots" }) }
             if (timeoutHistory) assertTrue(result.path("compared").any { it.asText() == "timeout_journal_teams" })
             if (phase == "TIMEOUT") {
                 assertTrue(result.path("compared").any { it.asText() == "timeout_start_team" })
@@ -605,16 +772,22 @@ class MatchEngineShadowIntegrationTest {
             }
         }
 
-        fun assertQuiet() {
+        fun assertQuiet(synthetic: Map<String, UUID?> = emptyMap()) {
             assertEquals(rows.size, diagnostics(capture).size)
             assertFalse(diagnostics(capture).any { fixture.match.toString() in it })
             assertFalse(diagnostics(capture).any { diagnostic -> fixture.teamIds.any { it.toString() in diagnostic } })
-            if (enabled) println("match-engine-timeout-matrix " +
-                json.writer().without(SerializationFeature.INDENT_OUTPUT)
-                    .writeValueAsString(mapOf("scenario" to scenario, "steps" to rows)))
+            assertFalse(diagnostics(capture).any { row -> uuidPattern.containsMatchIn(row) || "Synthetic" in row ||
+                "currentScore" in row || "engineScore" in row })
+            if (enabled) {
+                val marker = if (synthetic.isEmpty()) "match-engine-timeout-matrix" else "match-engine-temporary-matrix"
+                println(marker + " " + json.writer().without(SerializationFeature.INDENT_OUTPUT)
+                    .writeValueAsString(mapOf("scenario" to scenario, "steps" to rows, "synthetic" to synthetic)))
+            }
             evidence.reports.clear()
         }
     }
+
+    private val uuidPattern = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", RegexOption.IGNORE_CASE)
 
     private fun diagnostics(capture: CapturedOutput) =
         capture.err.substringBeforeLast('\n', missingDelimiterValue = "").lineSequence().filter { it.startsWith("match-engine-shadow ") }.toList()
@@ -633,6 +806,7 @@ class MatchEngineShadowIntegrationTest {
 internal class ShadowTestEvidence {
     val reports = LinkedBlockingQueue<ShadowReport>()
     val failNext = AtomicBoolean()
+    val modifyNext = AtomicReference<((ShadowPrefix) -> ShadowPrefix)?>(null)
 
     @Bean
     @Primary
@@ -641,7 +815,8 @@ internal class ShadowTestEvidence {
         object : ShadowComparator {
             override fun compare(prefix: ShadowPrefix, attempt: ShadowAttempt): ShadowReport {
                 check(!failNext.getAndSet(false)) { "synthetic adapter exception" }
-                return actual.compare(prefix, attempt).also { reports.add(it) }
+                val frame = modifyNext.getAndSet(null)?.invoke(prefix) ?: prefix
+                return actual.compare(frame, attempt).also { reports.add(it) }
             }
         }
 }
