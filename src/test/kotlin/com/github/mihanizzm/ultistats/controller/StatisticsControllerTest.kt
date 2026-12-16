@@ -4,6 +4,7 @@ import org.springframework.context.annotation.Import
 import com.github.mihanizzm.ultistats.fixture.LegacyDomainHttpSecurity
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ObjectNode
 import com.github.mihanizzm.ultistats.model.Match
 import com.github.mihanizzm.ultistats.model.MatchParticipantKind
 import com.github.mihanizzm.ultistats.model.Player
@@ -20,6 +21,7 @@ import com.github.mihanizzm.ultistats.service.PlayerService
 import com.github.mihanizzm.ultistats.service.TeamPlayerService
 import com.github.mihanizzm.ultistats.service.TeamService
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.SoftAssertions.assertSoftly
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
@@ -27,6 +29,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.http.HttpHeaders
 import org.springframework.http.MediaType
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.content
@@ -35,6 +38,7 @@ import org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPat
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
 import java.io.ByteArrayInputStream
 import java.time.Instant
+import java.time.ZoneOffset
 import java.util.UUID
 import java.util.zip.ZipInputStream
 
@@ -63,6 +67,9 @@ class StatisticsControllerTest {
 
     @Autowired
     lateinit var teamPlayerService: TeamPlayerService
+
+    @Autowired
+    lateinit var jdbc: JdbcTemplate
 
     private lateinit var team1: Team
     private lateinit var team2: Team
@@ -177,6 +184,53 @@ class StatisticsControllerTest {
         eventService.undoLast(match.id)
         eventService.undoLast(match.id)
         assertTotals(0, 0, 1000)
+    }
+
+    @Test
+    fun `Reversed legacy announcement keeps its team and does not rewind possession`() {
+        fun at(seconds: Long) = MATCH_STARTED_AT.plusSeconds(seconds)
+        val endId = UUID.randomUUID()
+        eventService.create(OnePlayerEvent(players2[0].id, at(1), EventType.PULL), match.id)
+        eventService.create(OnePlayerEvent(players1[0].id, at(2), EventType.PICKUP), match.id)
+        eventService.create(AnnouncementStartEvent(team2.id, at(8)), match.id)
+        eventService.create(SystemEvent(at(9), EventType.ANNOUNCEMENT_END), match.id, endId)
+        eventService.create(TwoPlayerEvent(players1[0].id, players1[1].id, at(11), EventType.PASS), match.id)
+        eventService.create(TwoPlayerEvent(players1[1].id, players1[0].id, at(14), EventType.GOAL), match.id)
+
+        val path = "/api/v1/matches/${match.id}"
+        val journalPath = "/api/v2/matches/${match.id}/events"
+        fun read(path: String) = objectMapper.readTree(mockMvc.perform(get(path))
+            .andExpect(status().isOk).andReturn().response.contentAsByteArray)
+        val before = read(journalPath)
+        // Emulate an already accepted legacy row with a clock reversal.
+        assertThat(jdbc.update("UPDATE events SET occurred_at = ?, original_occurred_at = ? WHERE id = ?",
+            at(5).atOffset(ZoneOffset.UTC), at(5).toString(), endId)).isEqualTo(1)
+        val expected = before.deepCopy<ObjectNode>()
+        (expected["events"][3] as ObjectNode).put("occurredAt", at(5).toString())
+        assertThat(read(journalPath)).isEqualTo(expected)
+
+        val stats = read("$path/statistics")
+        val announcements = stats["announcements"]
+        val offense = stats["teams"][0]
+        val holderId = before["events"][1]["participantId"].asText()
+        val receiverId = before["events"][4]["toParticipantId"].asText()
+        val holder = offense["participants"].single { it["participantId"].asText() == holderId }
+        val receiver = offense["participants"].single { it["participantId"].asText() == receiverId }
+        assertSoftly { softly ->
+            softly.assertThat(announcements["count"].asInt()).describedAs("announcement count").isEqualTo(1)
+            softly.assertThat(announcements["durationMs"].asLong()).describedAs("announcement duration").isZero()
+            softly.assertThat(announcements["byTeam"][1]["teamId"].asText()).isEqualTo(team2.id.toString())
+            softly.assertThat(announcements["byTeam"][1]["count"].asInt()).isEqualTo(1)
+            softly.assertThat(announcements["byTeam"][1]["durationMs"].asLong()).isZero()
+            softly.assertThat(holder["time"]["possessionTimeMs"].asLong()).describedAs("original holder time").isEqualTo(9000L)
+            softly.assertThat(holder["time"]["averagePossessionTimeMs"].asLong()).isEqualTo(9000L)
+            softly.assertThat(receiver["time"]["possessionTimeMs"].asLong()).describedAs("receiving holder time").isEqualTo(3000L)
+            softly.assertThat(offense["time"]["possessionTimeMs"].asLong()).isEqualTo(12000L)
+            softly.assertThat(stats["time"]["totalTimeMs"].asLong()).isEqualTo(13000L)
+            softly.assertThat(stats["time"]["pureGameTimeMs"].asLong()).isEqualTo(13000L)
+            softly.assertThat(offense["attack"]["score"].asInt()).isEqualTo(1)
+        }
+        assertThat(read(journalPath)).isEqualTo(expected)
     }
 
     @Test
