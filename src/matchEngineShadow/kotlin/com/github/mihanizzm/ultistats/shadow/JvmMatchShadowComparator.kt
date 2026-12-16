@@ -104,7 +104,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         replay: (MatchState, EngineEvent) -> ReplayObservation,
     ): ShadowReport {
         val candidate = attempt.candidate.event
-        val discrepancies = mutableListOf<Pair<EventId, ShadowHistoryDiscrepancy>>()
+        val discrepancies = mutableListOf<Pair<EventId, ShadowReplayNotice>>()
         var discrepantJournal = emptyList<EngineEvent>()
         fun uncovered(reason: String) = gap(action, attempt.current, reason).copy(
             replayDiscrepancies = discrepancies.map { it.second },
@@ -144,7 +144,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
                 state = staged.state
             } else {
                 val event = record.engineEvent(state)
-                val (replayed, discrepancy, unmatchedReason) = replay(state, event)
+                val (replayed, discrepancy, announcementOrder, unmatchedReason) = replay(state, event)
                 val rejected = replayed as? Transition.Rejected
                 if (rejected != null) {
                     val reason = when (record.event.type) {
@@ -157,6 +157,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
                 }
                 unmatchedReason?.let { return uncovered(it) }
                 discrepancy?.let { discrepancies.add(event.id to it) }
+                announcementOrder?.let { discrepancies.add(event.id to it) }
                 state = replayed.state
                 if (discrepancies.isNotEmpty()) discrepantJournal = state.journal
             }
@@ -180,13 +181,13 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             attempt.undo -> prefix.events.dropLast(1)
             else -> trial
         }
-        val compareStartChronology = !attempt.undo && candidate.type == ANNOUNCEMENT_START
-        val compareChronology = compareStartChronology || attempt.undo
+        val compareMarkerChronology = !attempt.undo && candidate.type in ANNOUNCEMENT_TYPES
+        val compareChronology = compareMarkerChronology || attempt.undo
         // Every record in the complete Backend capture has its effective timestamp.
-        val timesIncomplete = compareStartChronology && !state.eventTimesComplete ||
+        val timesIncomplete = compareMarkerChronology && !state.eventTimesComplete ||
             compareChronology && !engineAfter.eventTimesComplete
         if (timesIncomplete) return uncovered("EVENT_TIMES_INCOMPLETE")
-        val chronologyMismatch = compareStartChronology && prefix.events.latestTime() != state.latestOccurredAt ||
+        val chronologyMismatch = compareMarkerChronology && prefix.events.latestTime() != state.latestOccurredAt ||
             compareChronology && currentEvents.latestTime() != engineAfter.latestOccurredAt
         val currentState = (sequence.validate(currentEvents.map { it.event }) as? EventSequenceDecision.Allowed)
             ?.state ?: return uncovered("PHASE_UNAVAILABLE")
@@ -237,11 +238,25 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             effective.single { it.teamId.toString() == engineAfter.possession?.value }.entries
                 .map { it.actorId.participant() }.toSet() == engineEligible
         } else null
-        val currentHistory = mutableListOf<ShadowHistoryDiscrepancy>()
+        val currentHistory = mutableListOf<ShadowReplayNotice>()
+        var openAnnouncement: StoredEvent? = null
         val currentHolder = currentEvents.foldIndexed(null as UUID?) { index, holder, record ->
-            if (index < committedCount && record.event.type in HISTORY_THROW_TYPES) {
-                EventHolderPolicy.mismatch(holder, record.event)?.let {
-                    currentHistory.add(ShadowHistoryDiscrepancy(record.id, "HOLDER_MISMATCH", it.holder, it.thrower))
+            if (index < committedCount) {
+                when (record.event.type) {
+                    ANNOUNCEMENT_START -> openAnnouncement = record
+                    ANNOUNCEMENT_END -> {
+                        val endedAt = record.event.occurredAt
+                        val start = openAnnouncement
+                        if (start != null && endedAt < start.event.occurredAt) {
+                            currentHistory.add(ShadowLegacyAnnouncementOrder(record.id, start.id,
+                                "ANNOUNCEMENT_END_BEFORE_START", start.event.occurredAt, endedAt))
+                        }
+                        openAnnouncement = null
+                    }
+                    in HISTORY_THROW_TYPES -> EventHolderPolicy.mismatch(holder, record.event)?.let {
+                        currentHistory.add(ShadowHistoryDiscrepancy(record.id, "HOLDER_MISMATCH", it.holder, it.thrower))
+                    }
+                    else -> Unit
                 }
             }
             EventHolderPolicy.holderAfter(holder, record.event)
@@ -410,6 +425,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
 internal data class ReplayObservation(
     val transition: Transition,
     val discrepancy: ShadowHistoryDiscrepancy?,
+    val announcementOrder: ShadowLegacyAnnouncementOrder?,
     val unmatchedReason: String?,
 )
 
@@ -419,12 +435,12 @@ internal fun replayStoredEvent(state: MatchState, event: EngineEvent): ReplayObs
         ShadowHistoryDiscrepancy(UUID.fromString(it.eventId.value), it.reason.name,
             UUID.fromString(it.holder.value), UUID.fromString(it.thrower.value))
     }
-    val unmatchedReason = when (val warning = result.warning) {
-        is ReplayWarning.LegacyAnnouncementOrder -> "PREFIX_LEGACY_${warning.reason.name}"
-        is ReplayWarning.FirstPickupTeam -> "PREFIX_${warning.reason.name}"
-        null -> null
+    val announcementOrder = (result.warning as? ReplayWarning.LegacyAnnouncementOrder)?.let {
+        ShadowLegacyAnnouncementOrder(UUID.fromString(it.eventId.value), UUID.fromString(it.startEventId.value),
+            it.reason.name, it.startedAt.toInstant(), it.endedAt.toInstant())
     }
-    return ReplayObservation(result.transition, discrepancy, unmatchedReason)
+    val unmatchedReason = (result.warning as? ReplayWarning.FirstPickupTeam)?.let { "PREFIX_${it.reason.name}" }
+    return ReplayObservation(result.transition, discrepancy, announcementOrder, unmatchedReason)
 }
 
 private data class JournalThrow(val id: String, val type: EventType, val from: String, val to: String)
@@ -456,16 +472,18 @@ private fun StoredEvent.announcementMarker(): ShadowAnnouncementMarker? = when (
 private fun EngineEvent.announcementMarker(): ShadowAnnouncementMarker? = when (val marker = play) {
     is Play.AnnouncementStart -> ShadowAnnouncementMarker(
         UUID.fromString(id.value), ANNOUNCEMENT_START, marker.teamId?.let { UUID.fromString(it.value) },
-        Instant.ofEpochSecond(marker.startedAt.epochSecond, marker.startedAt.nano.toLong()),
+        marker.startedAt.toInstant(),
     )
     is Play.AnnouncementEnd -> ShadowAnnouncementMarker(
         UUID.fromString(id.value), ANNOUNCEMENT_END, null,
-        Instant.ofEpochSecond(marker.endedAt.epochSecond, marker.endedAt.nano.toLong()),
+        marker.endedAt.toInstant(),
     )
     else -> null
 }
 
 internal fun Instant.engineTime() = MatchTime(epochSecond, nano)
+
+private fun MatchTime.toInstant() = Instant.ofEpochSecond(epochSecond, nano.toLong())
 
 private fun List<StoredEvent>.latestTime(): MatchTime? = maxOfOrNull { it.event.occurredAt }?.engineTime()
 
