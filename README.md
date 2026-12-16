@@ -724,6 +724,8 @@ node --test src/test/js/*.test.mjs
 
 Точность исходного времени событий, legacy fallback и совместимость V10 описаны в [event precision](docs/events-v2-precision.md).
 
+Локальное сравнение журнала с Match Engine JVM описано в [инструкции теневого режима](docs/match-engine-shadow.md).
+
 ### Auth ingress и переход существующей установки
 
 Опциональная топология LAN guest HTTP/staff HTTPS и Internet одного TLS origin:

@@ -1,3 +1,6 @@
+import java.security.MessageDigest
+import java.util.HexFormat
+
 plugins {
 	kotlin("jvm") version "1.9.25"
 	kotlin("plugin.spring") version "1.9.25"
@@ -25,11 +28,34 @@ configurations {
 	}
 }
 
+val matchEngineMavenRepo = providers.gradleProperty("matchEngineMavenRepo").orNull?.let { file(it) }
+val matchEngineVersion = "0.1.0"
+if (matchEngineMavenRepo != null) {
+	val jar = matchEngineMavenRepo.resolve(
+		"org/ultistats/ultistats-match-engine-jvm/$matchEngineVersion/ultistats-match-engine-jvm-$matchEngineVersion.jar"
+	)
+	val sha256 = jar.takeIf { it.isFile }?.readBytes()?.let {
+		HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(it))
+	}
+	require(sha256 == "72c0cc19a3fc3c9b257540bea3826137faf45769411bc3a553db762c99b3e0c0") {
+		"matchEngineMavenRepo must point to the local Maven repository for the pinned Match Engine JVM package"
+	}
+}
+
 repositories {
+	if (matchEngineMavenRepo != null) {
+		exclusiveContent {
+			forRepository { maven { url = uri(matchEngineMavenRepo) } }
+			filter { includeModule("org.ultistats", "ultistats-match-engine-jvm") }
+		}
+	}
 	mavenCentral()
 }
 
 dependencies {
+	if (matchEngineMavenRepo != null) {
+		implementation("org.ultistats:ultistats-match-engine-jvm:$matchEngineVersion")
+	}
 	implementation("org.apache.commons:commons-csv:1.14.1")
 	implementation("org.springframework.boot:spring-boot-starter-web")
 	implementation("org.springframework.boot:spring-boot-starter-validation")
@@ -56,12 +82,16 @@ dependencies {
 }
 
 kotlin {
+	if (matchEngineMavenRepo != null) {
+		sourceSets.named("main") { kotlin.srcDir("src/matchEngineShadow/kotlin") }
+	}
 	compilerOptions {
 		freeCompilerArgs.addAll("-Xjsr305=strict")
 	}
 }
 
 tasks.withType<Test> {
+	systemProperty("matchEngine.onClasspath", matchEngineMavenRepo != null)
 	useJUnitPlatform()
 	testLogging {
 		exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

@@ -114,6 +114,9 @@ class ConfirmedJournal(
     private val writesEnabled: Boolean,
     introducedSlots: List<IntroducedPointSlot> = emptyList(),
 ) {
+    internal val shadowLineups: Map<UUID, PointLineup> get() = lineups
+    internal val shadowRoster: Map<UUID, UUID> get() = rosterTeams
+
     private val introduced = introducedSlots.associateByTo(mutableMapOf()) { it.slot.slotId }
     private val rosterIds = rosterTeams.keys + unknownIds
     private val entriesByPoint = lineups.mapValues { (_, lineup) -> lineup.teams.flatMap { it.entries } }
