@@ -468,6 +468,14 @@
       "line": 39
     },
     {
+      "method": "PUT",
+      "path": "/api/v1/matches/{matchId}/point-lineups/{pointId}/completion-draft/approval",
+      "policy": "SPORTS_WRITE",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/PointCompletionDraftController.kt",
+      "line": 48
+    },
+    {
       "method": "PATCH",
       "path": "/api/v1/matches/{matchId}/point-lineups/{pointId}/slots/{slotId}",
       "policy": "SPORTS_WRITE",
