@@ -17,6 +17,7 @@ import com.github.mihanizzm.ultistats.dto.request.OnePlayerEventRequest
 import com.github.mihanizzm.ultistats.dto.request.PointStarterCorrectionRequest
 import com.github.mihanizzm.ultistats.dto.request.SystemEventRequest
 import com.github.mihanizzm.ultistats.dto.request.TeamEventRequest
+import com.github.mihanizzm.ultistats.dto.request.TwoPlayerEventRequest
 import com.github.mihanizzm.ultistats.dto.request.UndoEventRequest
 import com.github.mihanizzm.ultistats.dto.response.OnePlayerEventResponse
 import com.github.mihanizzm.ultistats.dto.response.AnnouncementStartResponse
@@ -794,6 +795,112 @@ class MatchEngineShadowIntegrationTest {
         game.row("ANNOUNCEMENT_END", phase = "IN_POSSESSION")
         game.assertQuiet(legacy = mapOf("historicalPair" to pair, "backendWarning" to warning?.currentReplayDiscrepancies,
             "engineWarning" to warning?.replayDiscrepancies, "undoReceipt" to receipt, "staleUndoReceipt" to rejected))
+    }
+
+    @Test
+    fun `HTTP PASS uses the active maximum and keeps a stored earlier PASS playable`(capture: CapturedOutput) {
+        val game = ObservedGame("PASS chronology after retained reverse END", capture)
+        val f = game.fixture
+        f.reachPickup { game.row(it.substringBefore(' ')) }
+        val maximum = SHADOW_START.plusSeconds(5).plusNanos(123_456_789)
+        val start = AnnouncementStartRequest(ANNOUNCEMENT_START, maximum, null, UUID.randomUUID())
+        val end = SystemEventRequest(ANNOUNCEMENT_END, maximum.minusSeconds(2), UUID.randomUUID())
+        val v1 = "/api/v1/matches/${f.match}/events"
+        val v2 = "/api/v2/matches/${f.match}/events"
+        writeEventHttp(v1, start, 201)
+        game.row("ANNOUNCEMENT_START", phase = "ANNOUNCEMENT")
+        writeEventHttp(v1, end.copy(occurredAt = maximum), 201)
+        game.row("ANNOUNCEMENT_END", phase = "IN_POSSESSION")
+        seedAcceptedEndTime(end)
+
+        val before = readEventHttp(v2)
+        val sequence = before.path("lastSequenceNumber").asInt()
+        val revision = before.path("logRevision").asLong()
+        val pair = before.path("events").toList().takeLast(2)
+        assertEquals(listOf(start.eventId, end.eventId).map { it.toString() }, pair.map { it.path("id").asText() })
+        assertEquals(listOf(start.occurredAt, end.occurredAt).map(Instant::toString), pair.map { it.path("occurredAt").asText() })
+        val warning = ShadowLegacyAnnouncementOrder(requireNotNull(end.eventId), requireNotNull(start.eventId),
+            "ANNOUNCEMENT_END_BEFORE_START", maximum, end.occurredAt)
+        val rejectedRows = mutableListOf<JsonNode>()
+
+        fun checkWarning(holder: String) {
+            if (!enabled) return
+            val comparison = evidence.reports.last()
+            assertEquals(listOf(warning), comparison.currentReplayDiscrepancies)
+            assertEquals(listOf(warning), comparison.replayDiscrepancies)
+            assertEquals(f.actors.getValue(holder), comparison.currentHolderId)
+        }
+
+        fun reject(pass: TwoPlayerEventRequest, staged: TwoPlayerEventRequest? = null) {
+            val index = diagnostics(capture).size
+            val problem = if (staged == null) writeEventHttp(v1, pass, 409) else
+                writeEventHttp("$v2/batch", CreateEventBatchRequest(sequence, revision, listOf(staged, pass)), 409)
+            assertEquals("EVENT_OUT_OF_ORDER", problem.path("code").asText())
+            if (staged != null) {
+                assertEquals(1, problem.path("eventIndex").asInt(-1))
+                assertEquals(pass.eventId.toString(), problem.path("eventId").asText())
+                assertEquals(sequence, problem.path("lastSequenceNumber").asInt())
+                assertEquals(revision, problem.path("logRevision").asLong())
+                assertFalse(eventRepository.existsById(requireNotNull(staged.eventId)))
+            }
+            assertEquals(before, readEventHttp(v2))
+            assertEquals(listOf(0, 0), f.score())
+            assertFalse(eventRepository.existsById(requireNotNull(pass.eventId)))
+            assertNull(batchReceipts.findByMatchIdAndBaseSequenceNumberAndBaseLogRevision(f.match, sequence, revision))
+            if (enabled) {
+                val row = awaitRow(capture, index)
+                game.row("PASS", outcome = row.path("outcome").asText(), current = "WRITE_REJECTED",
+                    origin = if (staged == null) "COMMITTED" else "VALIDATED_BATCH")
+                checkWarning(if (staged == null) "W22" else "W10")
+                rejectedRows.add(row)
+            }
+        }
+
+        val literal = f.two(PASS, "W22", "W10", 4)
+        assertTrue(end.occurredAt < literal.occurredAt && literal.occurredAt < maximum)
+        reject(literal)
+        val early = f.two(PASS, "W22", "W10", 5).copy(occurredAt = maximum.minusNanos(1))
+        reject(early)
+        val staged = f.two(PASS, "W22", "W10", 5).copy(occurredAt = maximum.plusNanos(1))
+        reject(f.two(PASS, "W10", "W7", 5).copy(occurredAt = maximum), staged)
+
+        val equal = f.two(PASS, "W22", "W10", 5).copy(occurredAt = maximum)
+        val later = f.two(PASS, "W10", "W22", 5).copy(occurredAt = maximum.plusNanos(1))
+        for ((request, holder) in listOf(equal to "W10", later to "W22")) {
+            val used = writeEventHttp(v1, request, 201)
+            assertEquals(request.eventId.toString(), used.path("id").asText())
+            assertEquals(request.occurredAt.toString(), used.path("occurredAt").asText())
+            game.row("PASS", phase = "IN_POSSESSION")
+            checkWarning(holder)
+        }
+        game.undo(later, "IN_POSSESSION")
+        checkWarning("W10")
+
+        // Model a PASS that was accepted before the chronology check was introduced.
+        transactions.executeWithoutResult {
+            assertEquals(1, jdbc.update("UPDATE events SET occurred_at = ?, original_occurred_at = ? WHERE id = ?",
+                literal.occurredAt.atOffset(java.time.ZoneOffset.UTC), literal.occurredAt.toString(), equal.eventId))
+        }
+        val retained = readEventHttp(v2).path("events").last()
+        assertEquals(equal.eventId.toString(), retained.path("id").asText())
+        assertEquals(literal.occurredAt.toString(), retained.path("occurredAt").asText())
+        assertEquals(equal.fromParticipantId.toString(), retained.path("fromParticipantId").asText())
+        assertEquals(equal.toParticipantId.toString(), retained.path("toParticipantId").asText())
+        val continuation = f.two(PASS, "W10", "W7", 5).copy(occurredAt = maximum)
+        writeEventHttp(v1, continuation, 201)
+        game.row("PASS", phase = "IN_POSSESSION")
+        checkWarning("W7")
+        assertEquals(retained, readEventHttp(v2).path("events").toList().dropLast(1).last())
+        assertEquals(listOf(0, 0), f.score())
+
+        game.assertQuiet(legacy = mapOf("historicalPair" to pair, "retainedPass" to retained,
+            "earlyPass" to literal.occurredAt, "maximum" to maximum, "rejectedPasses" to rejectedRows))
+        if (enabled) {
+            val expected = Triple("MATCH", "EVENT_OUT_OF_ORDER", "REJECTED")
+            assertEquals(List(3) { expected }, rejectedRows.map {
+                Triple(it.path("outcome").asText(), it.path("reason").asText(), it.path("engine").asText())
+            })
+        }
     }
 
     @Test
