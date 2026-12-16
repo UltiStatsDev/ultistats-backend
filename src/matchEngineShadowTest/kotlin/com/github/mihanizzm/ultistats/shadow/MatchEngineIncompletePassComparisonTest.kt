@@ -11,6 +11,7 @@ import com.github.mihanizzm.ultistats.model.events.PointTimeline
 import com.github.mihanizzm.ultistats.model.events.StoredEvent
 import org.junit.jupiter.api.Test
 import org.ultistats.engine.Play
+import org.ultistats.engine.Transition
 import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -67,6 +68,22 @@ class MatchEngineIncompletePassComparisonTest {
         val actual = comparator.compare(noReceiver, ShadowAttempt(loss, CurrentDecision.ACCEPTED))
         assertEquals("MATCH", actual.outcome)
         assertEquals(listOf(ShadowIncompletePass(loss.id, w22)), actual.engineIncompletePasses)
+    }
+
+    @Test
+    fun `a historical first pickup from the pulling team remains outside Engine replay`() {
+        val historicalPickup = one(3, PICKUP, n10)
+        val candidate = one(4, INCOMPLETE_PASS, n10)
+        val decision = comparator.compare(prefix(opening + historicalPickup), ShadowAttempt(candidate, CurrentDecision.ACCEPTED)) { state, event ->
+            val replayed = replayStoredEvent(state, event)
+            if (event.id.value == historicalPickup.id.toString()) {
+                assertEquals("INELIGIBLE_PLAYER", assertIs<Transition.Rejected>(replayed.first).reason.name)
+                assertNull(replayed.second)
+            }
+            replayed
+        }
+        assertEquals("GAP", decision.outcome)
+        assertEquals("PREFIX_REJECTED", decision.reason)
     }
 
     @Test

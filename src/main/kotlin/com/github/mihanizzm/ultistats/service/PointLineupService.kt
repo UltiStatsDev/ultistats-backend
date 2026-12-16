@@ -43,6 +43,7 @@ import com.github.mihanizzm.ultistats.repository.jpa.SpringDataMatchTeamReposito
 import com.github.mihanizzm.ultistats.validation.event.EventHolderPolicy
 import com.github.mihanizzm.ultistats.validation.event.EventSequenceDecision
 import com.github.mihanizzm.ultistats.validation.event.EventSequencePolicy
+import com.github.mihanizzm.ultistats.validation.event.FirstPickupPolicy
 import java.util.UUID
 import java.time.Clock
 import org.springframework.beans.factory.annotation.Value
@@ -228,6 +229,7 @@ class PointLineupService(
         EventHolderPolicy.firstNewMismatch(context.pointRows.map { it.toStored() }, proposedPoint)?.let {
             conflict("The correction would create a disc holder mismatch for event ${it.id}")
         }
+        validateFirstPickupCorrection(context, proposedPoint, correction.lineup)
         return PreparedCorrection(context.point, correction, proposedPoint, context.introduced.map { it.slot })
     }
 
@@ -260,7 +262,21 @@ class PointLineupService(
                 conflict("The correction would separate a BRICK from its PULL")
             }
         }
+        validateFirstPickupCorrection(context, proposedPoint, correction.preview.lineup)
         return PreparedCorrection(context.point, correction, proposedPoint, context.introduced.map { it.slot })
+    }
+
+    private fun validateFirstPickupCorrection(
+        context: CorrectionContext, proposedPoint: List<StoredEvent>, lineup: PointLineup,
+    ) {
+        // Both correction paths retain each participant and slot's match team.
+        val slotTeams = lineup.teams.flatMap { team ->
+            team.entries.filterIsInstance<PointLineupTemporary>().map { it.slotId to team.teamId }
+        }.toMap() + context.introduced.associate { it.slot.slotId to it.slot.teamId }
+        val actorTeams = context.rosterTeams + context.unknownTeams + slotTeams
+        FirstPickupPolicy.firstNewViolation(context.pointRows.map { it.toStored() }, proposedPoint, actorTeams)?.let {
+            conflict("The correction would create a first-pickup conflict for event ${it.eventId}. ${FirstPickupPolicy.DETAIL}")
+        }
     }
 
     private fun requireCorrectionRevisions(match: Match, logRevision: Long, lineupRevision: Long) {

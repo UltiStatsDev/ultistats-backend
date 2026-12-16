@@ -46,6 +46,7 @@ import com.github.mihanizzm.ultistats.validation.event.EventHolderPolicy
 import com.github.mihanizzm.ultistats.validation.event.EventSequenceDecision
 import com.github.mihanizzm.ultistats.validation.event.EventSequencePolicy
 import com.github.mihanizzm.ultistats.validation.event.EventSequenceViolation
+import com.github.mihanizzm.ultistats.validation.event.FirstPickupPolicy
 import com.github.mihanizzm.ultistats.validation.match.MatchProblem
 import com.github.mihanizzm.ultistats.validation.match.MatchProblemCode
 import jakarta.transaction.Transactional
@@ -367,6 +368,8 @@ class EventServiceImpl(
         val last = lastSequence(match.id)
         require(last.toLong() + pending.size <= Int.MAX_VALUE) { "Event sequence capacity exceeded" }
         val incomingSlots = mutableListOf<IntroducedPointSlot>()
+        val actorTeams by lazy { actors?.teams ?: eventFactory.actorTeams(match.id) }
+        var pendingPull: FirstPickupPolicy.PendingPull? = prefix.fold(null, FirstPickupPolicy::after)
         var holder: UUID? = policyMatch.events.fold(null, EventHolderPolicy::holderAfter)
         pending.forEachIndexed { index, command ->
             fun observeRejected(decision: CurrentDecision) {
@@ -408,9 +411,14 @@ class EventServiceImpl(
             if (EventHolderPolicy.mismatch(holder, command.event) != null) {
                 return writeRejected(holderMismatch(command.id, command.event.type))
             }
+            val staged = StoredEvent(command.id, last + index + 1, command.event)
+            FirstPickupPolicy.violation(pendingPull, staged) { actor ->
+                actorTeams[actor] ?: incomingSlots.firstOrNull { it.slot.slotId == actor }?.slot?.teamId
+            }?.let { return writeRejected(firstPickupConflict(it)) }
+            pendingPull = FirstPickupPolicy.after(pendingPull, staged)
             holder = EventHolderPolicy.holderAfter(holder, command.event)
             policyMatch.events.add(command.event)
-            prefix.add(StoredEvent(command.id, last + index + 1, command.event))
+            prefix.add(staged)
         }
         val entities = pending.mapIndexed { index, command ->
             EventEntity.fromDomain(
@@ -497,6 +505,10 @@ class EventServiceImpl(
         lineup?.validateRemainingSlots(match, proposed)
         validateSequence(proposed.map { it.event }, requirePointEnded = match.status == MatchStatus.FINISHED)?.let { return it }
         EventHolderPolicy.firstNewMismatch(active, proposed)?.let { return holderMismatch(it.id, it.event.type) }
+        if (proposed.any { it.event.type == EventType.PICKUP }) {
+            FirstPickupPolicy.firstNewViolation(active, proposed, eventFactory.actorTeams(matchId))
+                ?.let { return firstPickupConflict(it) }
+        }
 
         val updated = EventEntity.fromDomain(
             existing.id,
@@ -616,6 +628,10 @@ class EventServiceImpl(
         lineup?.validateRemainingSlots(match, proposed)
         validateSequence(proposed.map { it.event }, requirePointEnded = match.status == MatchStatus.FINISHED)?.let { return it }
         EventHolderPolicy.firstNewMismatch(active, proposed)?.let { return holderMismatch(it.id, it.event.type) }
+        if (proposed.any { it.event.type == EventType.PICKUP }) {
+            FirstPickupPolicy.firstNewViolation(active, proposed, eventFactory.actorTeams(matchId))
+                ?.let { return firstPickupConflict(it) }
+        }
 
         eventRepository.save(existing.copy(deletedAt = Instant.now()))
         match.eventLogRevision++
@@ -680,6 +696,14 @@ class EventServiceImpl(
         currentState = currentState,
         attemptedEventType = attemptedType,
     )
+
+    private fun firstPickupConflict(violation: FirstPickupPolicy.Violation) = EventCommandResult.Conflict(MatchProblem(
+        code = MatchProblemCode.EVENT_SEQUENCE_VIOLATION,
+        title = "Event sequence conflict",
+        detail = FirstPickupPolicy.DETAIL,
+        currentState = violation.state.code,
+        attemptedEventType = EventType.PICKUP,
+    ))
 
     private fun holderMismatch(eventId: UUID, type: EventType) = EventCommandResult.Conflict(MatchProblem(
         code = MatchProblemCode.EVENT_HOLDER_MISMATCH,

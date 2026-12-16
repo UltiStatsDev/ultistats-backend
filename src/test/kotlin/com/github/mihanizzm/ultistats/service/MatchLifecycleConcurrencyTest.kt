@@ -130,11 +130,12 @@ class MatchLifecycleConcurrencyTest {
     fun `из двух одновременно отправленных голов сохраняется только один`() {
         val matchId = createPlannedMatch()
         assertIs<MatchCommandResult.Success<Match>>(matchService.startMatch(matchId, MATCH_STARTED_AT))
-        val participants = matchService.getOrThrow(matchId).participantsByTeam.values.flatten()
-        val first = participants[0].participantId
-        val second = participants[1].participantId
+        val (receiving, pulling) = matchService.getOrThrow(matchId).participantsByTeam.values.toList()
+        val puller = pulling.first().participantId
+        val first = receiving[0].participantId
+        val second = receiving[1].participantId
         assertIs<EventCommandResult.Success>(
-            eventService.create(OnePlayerEvent(first, POINT_ENDED_AT.minusSeconds(2), EventType.PULL), matchId),
+            eventService.create(OnePlayerEvent(puller, POINT_ENDED_AT.minusSeconds(2), EventType.PULL), matchId),
         )
         assertIs<EventCommandResult.Success>(
             eventService.create(OnePlayerEvent(first, POINT_ENDED_AT.minusSeconds(1), EventType.PICKUP), matchId),

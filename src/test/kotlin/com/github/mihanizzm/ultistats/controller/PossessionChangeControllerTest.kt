@@ -95,18 +95,19 @@ class PossessionChangeControllerTest : PossessionChangeHttpFixture() {
             set(member, 1) - "participantId" + ("teamId" to match.teamIds[0]), set(member, 1) - "occurredAt")) {
             assertEquals("INVALID_REQUEST", command(batchRoute, batch(loose, invalid), 400)["code"].asText())
         }
+        val receiver = side(1)[0]
         val blocked = listOf("ANNOUNCEMENT_START" to "ANNOUNCEMENT_END", "TIMEOUT_START" to "TIMEOUT_END")
         event("BRICK", at, mapOf("participantId" to member))
         for ((start, end) in blocked) {
-            if (start == "TIMEOUT_START") event("PICKUP", at, mapOf("participantId" to member))
+            if (start == "TIMEOUT_START") event("PICKUP", at, mapOf("participantId" to receiver))
             val fields = if (start == "TIMEOUT_START") mapOf("teamId" to match.teamIds[0]) else emptyMap()
             event(start, at, fields)
             assertEquals("EVENT_SEQUENCE_VIOLATION", command(batchRoute, batch(journal(), set(member, 1)), 409)["code"].asText())
             event(end, at, fields)
         }
-        event("INCOMPLETE_PASS", at, mapOf("participantId" to member))
+        event("INCOMPLETE_PASS", at, mapOf("participantId" to receiver))
         val baseline = stats()
-        val apply = command(batchRoute, batch(journal(), set(side(1)[0], 1)), 201)
+        val apply = command(batchRoute, batch(journal(), set(receiver, 1)), 201)
         assertCounters(baseline, stats())
         val undone = undo(apply)
         assertEquals("APPLIED", undone["outcome"].asText())

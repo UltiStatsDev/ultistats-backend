@@ -88,7 +88,7 @@ class StatisticsControllerTest {
 
     @Test
     fun `Статистика события возвращает сгруппированный контракт со снимками и миллисекундами`() {
-        eventService.create(OnePlayerEvent(players1[0].id, MATCH_STARTED_AT.plusSeconds(1), EventType.PULL), match.id)
+        eventService.create(OnePlayerEvent(players2[0].id, MATCH_STARTED_AT.plusSeconds(1), EventType.PULL), match.id)
         eventService.create(OnePlayerEvent(players1[0].id, MATCH_STARTED_AT.plusSeconds(2), EventType.PICKUP), match.id)
         eventService.create(TwoPlayerEvent(players1[0].id, players1[1].id, MATCH_STARTED_AT.plusSeconds(3), EventType.PASS), match.id)
 
@@ -184,8 +184,10 @@ class StatisticsControllerTest {
         val unknowns = matchService.getOrThrow(match.id).participantsByTeam.getValue(team1.id)
             .filter { it.kind == MatchParticipantKind.UNKNOWN }
         eventService.create(OnePlayerEvent(unknowns[0].participantId, MATCH_STARTED_AT.plusSeconds(1), EventType.PULL), match.id)
-        eventService.create(OnePlayerEvent(unknowns[0].participantId, MATCH_STARTED_AT.plusSeconds(2), EventType.PICKUP), match.id)
-        val goal = TwoPlayerEvent(unknowns[0].participantId, unknowns[1].participantId, MATCH_STARTED_AT.plusSeconds(3), EventType.GOAL)
+        eventService.create(OnePlayerEvent(players2[0].id, MATCH_STARTED_AT.plusSeconds(2), EventType.PICKUP), match.id)
+        eventService.create(OnePlayerEvent(players2[0].id, MATCH_STARTED_AT.plusSeconds(3), EventType.INCOMPLETE_PASS), match.id)
+        eventService.create(OnePlayerEvent(unknowns[0].participantId, MATCH_STARTED_AT.plusSeconds(4), EventType.PICKUP), match.id)
+        val goal = TwoPlayerEvent(unknowns[0].participantId, unknowns[1].participantId, MATCH_STARTED_AT.plusSeconds(5), EventType.GOAL)
         eventService.create(goal, match.id)
 
         fun assertBreaks(expected: Int) {
