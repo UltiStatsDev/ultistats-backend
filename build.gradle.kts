@@ -29,7 +29,7 @@ configurations {
 }
 
 val matchEngineMavenRepo = providers.gradleProperty("matchEngineMavenRepo").orNull?.let { file(it) }
-val matchEngineVersion = "0.2.0"
+val matchEngineVersion = "0.3.0"
 if (matchEngineMavenRepo != null) {
 	val jar = matchEngineMavenRepo.resolve(
 		"org/ultistats/ultistats-match-engine-jvm/$matchEngineVersion/ultistats-match-engine-jvm-$matchEngineVersion.jar"
@@ -37,7 +37,7 @@ if (matchEngineMavenRepo != null) {
 	val sha256 = jar.takeIf { it.isFile }?.readBytes()?.let {
 		HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(it))
 	}
-	require(sha256 == "3e27ff28068e67737b7b87cc565d44927fb240ad6c21343a6f2a4fda57eee075") {
+	require(sha256 == "07bff2db241b3e4f2d9b7a9e66170270192da3407daa14b0bb9c868138eb4d41") {
 		"matchEngineMavenRepo must point to the local Maven repository for the pinned Match Engine JVM package"
 	}
 }

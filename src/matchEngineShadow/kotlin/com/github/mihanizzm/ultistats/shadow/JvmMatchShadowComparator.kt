@@ -9,6 +9,7 @@ import com.github.mihanizzm.ultistats.model.events.EventType.*
 import com.github.mihanizzm.ultistats.model.events.OnePlayerEvent
 import com.github.mihanizzm.ultistats.model.events.PointTimeline
 import com.github.mihanizzm.ultistats.model.events.StoredEvent
+import com.github.mihanizzm.ultistats.model.events.TeamEvent
 import com.github.mihanizzm.ultistats.model.events.TwoPlayerEvent
 import com.github.mihanizzm.ultistats.model.events.actorId
 import com.github.mihanizzm.ultistats.model.events.afterSubstitution
@@ -48,24 +49,48 @@ internal class JvmMatchShadowComparator : ShadowComparator {
     override fun compare(prefix: ShadowPrefix, attempt: ShadowAttempt): ShadowReport {
         val candidate = attempt.candidate.event
         val action = if (attempt.undo) "UNDO" else candidate.type.name
+        if (prefix.events.any { it.event.type !in SUPPORTED }) return gap(action, attempt.current, "UNSUPPORTED_PREFIX")
+        if (candidate.type !in SUPPORTED) return gap(action, attempt.current, "UNSUPPORTED_EVENT")
+        if (prefix.events.any { it.event.type in TIMEOUT_TYPES && it.event !is TeamEvent }) {
+            return gap(action, attempt.current, "HISTORICAL_TIMEOUT_TEAM_UNAVAILABLE")
+        }
+        if (prefix.events.any { !it.event.hasRosterActors(prefix.roster) }) {
+            return gap(action, attempt.current, "UNSUPPORTED_PREFIX_ACTOR")
+        }
+        if (!candidate.hasRosterActors(prefix.roster)) return gap(action, attempt.current, "UNSUPPORTED_ACTOR")
+
+        val teams = prefix.roster.values.distinct().sorted()
+        if (teams.size != 2) return gap(action, attempt.current, "ROSTER_TEAMS_UNAVAILABLE")
+        val prefixPull = prefix.events.firstOrNull { it.event.type == PULL }
+        val acceptedPull = prefixPull ?: attempt.candidate.takeIf {
+            candidate.type == PULL && attempt.current == CurrentDecision.ACCEPTED
+        }
+        val pulling = acceptedPull?.let { prefix.roster.getValue((it.event as OnePlayerEvent).participant) }
+        val knownAfter = pulling != null && !(attempt.undo && acceptedPull.id == attempt.candidate.id)
+        fun hypothesis(team: UUID) =
+            compareFromOpeningSide(prefix, attempt, action, teams.single { it != team }, team, knownAfter)
+
+        if (pulling != null) return hypothesis(pulling)
+        val first = hypothesis(teams[0])
+        val second = hypothesis(teams[1])
+        return if (first == second) first else gap(action, attempt.current, "OPENING_PULL_DIRECTION_INCONCLUSIVE")
+    }
+
+    private fun compareFromOpeningSide(
+        prefix: ShadowPrefix,
+        attempt: ShadowAttempt,
+        action: String,
+        receiving: UUID,
+        pulling: UUID,
+        directionKnownAfter: Boolean,
+    ): ShadowReport {
+        val candidate = attempt.candidate.event
         val discrepancies = mutableMapOf<UUID, String>()
         var discrepantJournal = emptyList<EngineEvent>()
         fun retainedIds() = discrepantJournal.map { UUID.fromString(it.id.value) }
         fun uncovered(reason: String) = gap(action, attempt.current, reason).copy(
             replayDiscrepancies = discrepancies.toMap(), retainedHistoryIds = retainedIds(),
         )
-        val unsupported = prefix.events.any { it.event.type !in SUPPORTED }
-        if (unsupported) return uncovered("UNSUPPORTED_PREFIX")
-        if (candidate.type !in SUPPORTED) return uncovered("UNSUPPORTED_EVENT")
-        if (prefix.events.any { !it.event.hasRosterActors(prefix.roster) }) return uncovered("UNSUPPORTED_PREFIX_ACTOR")
-        if (!candidate.hasRosterActors(prefix.roster)) return uncovered("UNSUPPORTED_ACTOR")
-
-        val firstPull = (prefix.events.firstOrNull()?.event ?: candidate) as? OnePlayerEvent
-        val pulling = firstPull?.takeIf { it.type == PULL }?.let { prefix.roster[it.participant] }
-            ?: return uncovered("OPENING_PULL_UNAVAILABLE")
-        val receiving = prefix.roster.values.toSet().let { teams ->
-            teams.singleOrNull { it != pulling }
-        } ?: return uncovered("ROSTER_TEAMS_UNAVAILABLE")
         val receivingTeam = TeamId(receiving.toString())
         val pullingTeam = TeamId(pulling.toString())
         val roster = prefix.roster.map { (id, team) -> id.participant() to TeamId(team.toString()) }.toMap()
@@ -101,7 +126,13 @@ internal class JvmMatchShadowComparator : ShadowComparator {
                 state = staged.state
             } else {
                 val replayed = replayEvent(state, record.engineEvent(state))
-                if (replayed.transition is Transition.Rejected) return uncovered("PREFIX_REJECTED")
+                val rejected = replayed.transition as? Transition.Rejected
+                if (rejected != null) {
+                    val reason = if (record.event.type in TIMEOUT_TYPES) {
+                        "PREFIX_TIMEOUT_${rejected.reason.name}"
+                    } else "PREFIX_REJECTED"
+                    return uncovered(reason)
+                }
                 replayed.discrepancy?.let { discrepancies[UUID.fromString(it.eventId.value)] = it.reason.name }
                 state = replayed.transition.state
                 if (discrepancies.isNotEmpty()) discrepantJournal = state.journal
@@ -120,33 +151,63 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             attempt.undo -> prefix.events.dropLast(1)
             else -> trial
         }
-        val currentPhase = (sequence.validate(currentEvents.map { it.event }) as? EventSequenceDecision.Allowed)
-            ?.state?.phase() ?: return uncovered("PHASE_UNAVAILABLE")
-        val sideOrder = listOf(receiving, pulling)
+        val currentState = (sequence.validate(currentEvents.map { it.event }) as? EventSequenceDecision.Allowed)
+            ?.state ?: return uncovered("PHASE_UNAVAILABLE")
+        val currentPhase = currentState.phase() ?: return uncovered("PHASE_UNAVAILABLE")
+        val resume = (currentState as? EventSequenceState.Timeout)?.resume?.phase()
+        val startingTeam = if (resume != null) {
+            (currentEvents.last { it.event.type == TIMEOUT_START }.event as TeamEvent).team
+        } else null
+        val sideOrder = listOf(receiving, pulling).let { if (directionKnownAfter) it else it.sorted() }
         val goals = currentEvents.mapNotNull { it.event.scoringTeam(prefix.roster::get) }
         val currentScore = sideOrder.map { team -> goals.count { it == team } }
-        val engineScore = listOf(receivingTeam, pullingTeam).map(engineAfter.score::getValue)
+        val engineScore = sideOrder.map { engineAfter.score.getValue(TeamId(it.toString())) }
         val currentPoint = PointTimeline.from(prefix.matchId, MatchStatus.IN_PROGRESS, currentEvents).last()
         val confirmed = prefix.lineups[currentPoint.pointId]
         val currentLineup = confirmed?.revision
         val engineLineup = engineAfter.lineupVersion?.snapshot
-        val restoredReceivers = if (attempt.undo && candidate.type == GOAL && engineAccepted &&
-            confirmed != null && engineAfter.holder != null
-        ) {
+        if (confirmed?.teams?.any { team -> team.entries.any { it !is PointLineupPlayer } } == true) {
+            return uncovered("RESULT_LINEUP_UNAVAILABLE")
+        }
+        val effective = confirmed?.let {
             val pointEvents = currentEvents.takeLastWhile { it.id != currentPoint.openingEventId }
-            val effective = pointEvents.substitutions().fold(confirmed.teams) { teams, replacement ->
-                teams.afterSubstitution(replacement)
-            }
+            pointEvents.substitutions().fold(it.teams) { teams, replacement -> teams.afterSubstitution(replacement) }
+        }
+        val currentActive = effective?.flatMap { team ->
+            team.entries.map { it.actorId.participant() to TeamId(team.teamId.toString()) }
+        }?.toMap()
+        val restoredReceivers = if (attempt.undo && candidate.type == GOAL && engineAccepted &&
+            effective != null && engineAfter.holder != null
+        ) {
             val engineEligible = eligible(engineAfter).eligibleReceivers + requireNotNull(engineAfter.holder)
             effective.single { it.teamId.toString() == engineAfter.possession?.value }.entries
                 .map { it.actorId.participant() }.toSet() == engineEligible
         } else null
         val currentHolder = currentEvents.fold(null as UUID?) { holder, event -> EventHolderPolicy.holderAfter(holder, event.event) }
-        val comparable = mutableListOf("decision", "phase", "score", "lineup", "holder", "possession", "active_journal")
+        val currentTimeouts = currentEvents.filter { it.event.type in TIMEOUT_TYPES }.map {
+            val event = it.event as TeamEvent
+            Triple(it.id.toString(), event.type, event.team.toString())
+        }
+        val engineTimeouts = engineAfter.journal.mapNotNull { event ->
+            when (val play = event.play) {
+                is Play.TimeoutStart -> Triple(event.id.value, TIMEOUT_START, play.teamId.value)
+                is Play.TimeoutEnd -> Triple(event.id.value, TIMEOUT_END, play.teamId.value)
+                else -> null
+            }
+        }
+        val currentBoundary = currentPoint.openingEventId?.let { RallyBoundary.AfterGoal(EventId(it.toString())) }
+            ?: RallyBoundary.MatchStart
+        val comparable = mutableListOf(
+            "decision", "phase", "score", "boundary", "lineup", "active_lineup", "holder", "possession", "active_journal",
+        )
+        if (currentPhase == Phase.TIMEOUT || engineAfter.phase == Phase.TIMEOUT || candidate.type in TIMEOUT_TYPES) {
+            comparable.addAll(listOf("timeout_start_team", "timeout_resume"))
+        }
+        if (currentTimeouts.isNotEmpty() || engineTimeouts.isNotEmpty()) comparable.add("timeout_journal_teams")
         if (restoredReceivers != null) comparable.add("restored_receiving_lineup")
-        val actorMismatch = if (engineAccepted && currentAccepted && !attempt.undo) {
+        val eventMismatch = if (engineAccepted && currentAccepted && !attempt.undo) {
             comparable.add("event")
-            comparable.add("actors")
+            comparable.add(if (candidate.type in TIMEOUT_TYPES) "timeout_event_team" else "actors")
             if (candidate.type == GOAL) comparable.add("assist_and_scorer")
             val actual = engineAfter.journal.lastOrNull()
             actual?.id != EventId(attempt.candidate.id.toString()) || actual.play != candidate.play()
@@ -155,11 +216,16 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             currentAccepted != engineAccepted -> (transition as? Transition.Rejected)?.reason?.name ?: "DECISION"
             currentPhase != engineAfter.phase -> "PHASE"
             currentScore != engineScore -> "SCORE"
-            currentLineup != engineLineup || restoredReceivers == false -> "LINEUP"
+            currentBoundary != engineAfter.boundary -> "BOUNDARY"
+            resume != engineAfter.timeout?.resumePhase -> "TIMEOUT_RESUME"
+            startingTeam?.toString() != engineAfter.timeout?.teamId?.value -> "TIMEOUT_START_TEAM"
+            currentLineup != engineLineup || currentActive != engineAfter.activeLineup ||
+                restoredReceivers == false -> "LINEUP"
             currentHolder?.toString() != engineAfter.holder?.value -> "HOLDER"
             currentHolder?.let(prefix.roster::get)?.toString() != engineAfter.possession?.value -> "POSSESSION"
             currentEvents.map { it.id.toString() } != engineAfter.journal.map { it.id.value } -> "ACTIVE_JOURNAL"
-            actorMismatch -> "EVENT_ATTRIBUTION"
+            currentTimeouts != engineTimeouts -> "TIMEOUT_EVENT_ATTRIBUTION"
+            eventMismatch -> "EVENT_ATTRIBUTION"
             discrepancies.isNotEmpty() -> "HISTORICAL_DISCREPANCY"
             else -> null
         }
@@ -177,10 +243,14 @@ internal class JvmMatchShadowComparator : ShadowComparator {
             difference ?: (transition as? Transition.Rejected)?.reason?.name,
             if (engineAccepted) "ACCEPTED" else "REJECTED",
             comparable, currentPhase.name, engineAfter.phase.name, currentScore, engineScore, holder,
-            engineAfter.possession?.side(),
-            if (engineAfter.receivingTeam == receivingTeam) pullingTeam.side() else receivingTeam.side(),
+            engineAfter.possession?.takeIf { directionKnownAfter }?.side(),
+            if (directionKnownAfter) {
+                if (engineAfter.receivingTeam == receivingTeam) pullingTeam.side() else receivingTeam.side()
+            } else null,
             if (engineLineup == null) "ABSENT" else "CONFIRMED",
             if (state.lineupVersion == null) "ABSENT" else "CONFIRMED",
+            engineTimeoutResume = engineAfter.timeout?.resumePhase?.name,
+            openingPullDirection = if (directionKnownAfter) "KNOWN" else "UNKNOWN",
             replayDiscrepancies = discrepancies.toMap(),
             retainedHistoryIds = retainedIds(),
         )
@@ -191,6 +261,7 @@ internal class JvmMatchShadowComparator : ShadowComparator {
         EventSequenceState.PullInFlight, EventSequenceState.PickupRequired -> Phase.AWAITING_PICKUP
         EventSequenceState.PossessionActive -> Phase.IN_POSSESSION
         is EventSequenceState.Announcement -> Phase.ANNOUNCEMENT
+        is EventSequenceState.Timeout -> Phase.TIMEOUT
         else -> null
     }
 
@@ -201,12 +272,14 @@ internal class JvmMatchShadowComparator : ShadowComparator {
     private fun Event.hasRosterActors(roster: Map<UUID, UUID>) = when (this) {
         is OnePlayerEvent -> participant in roster
         is TwoPlayerEvent -> fromParticipant in roster && toParticipant in roster
+        is TeamEvent -> type in TIMEOUT_TYPES
         is AnnouncementStartEvent -> true
         else -> type == ANNOUNCEMENT_END
     }
 
     private companion object {
-        val SUPPORTED: Set<EventType> =
+        val TIMEOUT_TYPES = setOf(TIMEOUT_START, TIMEOUT_END)
+        val SUPPORTED: Set<EventType> = TIMEOUT_TYPES +
             setOf(PULL, BRICK, PICKUP, PASS, GOAL, PLAYER_SUBSTITUTION, POSSESSION_SET, ANNOUNCEMENT_START, ANNOUNCEMENT_END)
     }
 }
@@ -227,6 +300,8 @@ private fun Event.play(): Play = when (type) {
         Play.AnnouncementStart(it.team?.let { team -> TeamId(team.toString()) }, occurredAt.engineTime())
     }
     ANNOUNCEMENT_END -> Play.AnnouncementEnd(occurredAt.engineTime())
+    TIMEOUT_START -> Play.TimeoutStart(TeamId((this as TeamEvent).team.toString()))
+    TIMEOUT_END -> Play.TimeoutEnd(TeamId((this as TeamEvent).team.toString()))
     PASS -> (this as TwoPlayerEvent).let { Play.Pass(it.fromParticipant.participant(), it.toParticipant.participant()) }
     GOAL -> (this as TwoPlayerEvent).let { Play.Goal(it.fromParticipant.participant(), it.toParticipant.participant()) }
     PLAYER_SUBSTITUTION -> (this as TwoPlayerEvent).let {

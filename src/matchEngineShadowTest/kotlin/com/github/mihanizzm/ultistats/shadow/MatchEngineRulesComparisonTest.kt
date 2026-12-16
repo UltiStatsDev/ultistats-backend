@@ -3,6 +3,7 @@ package com.github.mihanizzm.ultistats.shadow
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.SerializationFeature
 import com.github.mihanizzm.ultistats.dto.request.CreateEventRequest
+import com.github.mihanizzm.ultistats.dto.request.TeamEventRequest
 import com.github.mihanizzm.ultistats.dto.request.UndoEventRequest
 import com.github.mihanizzm.ultistats.dto.response.UndoCommandOutcome
 import com.github.mihanizzm.ultistats.exception.AnnouncementConflictException
@@ -28,6 +29,7 @@ import org.springframework.context.annotation.Import
 import org.springframework.context.annotation.Primary
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.ActiveProfiles
+import org.ultistats.engine.Action
 import org.ultistats.engine.AnnouncementId
 import org.ultistats.engine.Command
 import org.ultistats.engine.EventId
@@ -44,6 +46,7 @@ import org.ultistats.engine.TeamId
 import org.ultistats.engine.Transition
 import org.ultistats.engine.apply
 import org.ultistats.engine.eligible
+import org.ultistats.engine.replayEvent
 import org.ultistats.engine.startMatch
 import java.time.Clock
 import java.time.Instant
@@ -128,10 +131,34 @@ class MatchEngineRulesComparisonTest {
         val unavailable = assertIs<Transition.Applied>(apply(before, Command.ObserveLineup(
             before.boundary, LineupRead.Unavailable(confirmed.lineupVersion?.snapshot, null),
         ))).state
-        assertTrue(eligible(unavailable).actions.isEmpty())
+        assertEquals(setOf(Action.TIMEOUT_START), eligible(unavailable).actions)
+        assertTrue(eligible(unavailable).pullers.isEmpty())
         rejected(unavailable, command.copy(lineupVersion = null), LINEUP_RECONCILIATION_REQUIRED)
         l1.record(l1.fixture.one(PULL, "N8", 10))
         l1.emit()
+    }
+
+    @Test
+    fun `T2 exact timeout retry keeps the original event while duplicate history is rejected`() {
+        val session = Session("T2 retry")
+        session.pickup()
+        val fixture = session.fixture
+        for ((request, second, team) in listOf(
+            Triple(TIMEOUT_START, 4L, fixture.teamIds[0]),
+            Triple(TIMEOUT_END, 8L, fixture.teamIds[1]),
+        )) {
+            val timeout = TeamEventRequest(request, SHADOW_START.plusSeconds(second), team, UUID.randomUUID())
+            session.record(timeout)
+            val before = fixture.log()
+            assertTrue(assertIs<EventCommandResult.Success>(fixture.create(timeout)).replayed)
+            assertEquals(before, fixture.log())
+            val stored = session.state.journal.last()
+            val command = Command.Record(stored.id, stored.boundary, stored.lineupVersion, stored.play)
+            assertEquals(session.state, assertIs<Transition.Applied>(apply(session.state, command)).state)
+            val duplicated = assertIs<Transition.Rejected>(replayEvent(session.state, stored).transition)
+            assertEquals(EVENT_ID_USED, duplicated.reason)
+            assertEquals(session.state, duplicated.state)
+        }
     }
 
     @Test
