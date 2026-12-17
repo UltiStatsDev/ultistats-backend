@@ -96,7 +96,8 @@ class MatchEnginePilot internal constructor(
 
     internal fun scopeProblem() = MatchProblem(
         MatchProblemCode.MATCH_ENGINE_PILOT_SCOPE, "Match Engine pilot scope",
-        "Use v2 batch append for PULL, PICKUP, PASS and GOAL in the first point, in that order",
+        "Use v2 batch append for PULL, PICKUP, PASS and GOAL in the first point, in that order. " +
+            "Use guarded v2 Undo to remove an observed tail.",
     )
 
     internal fun unavailableProblem() = MatchProblem(

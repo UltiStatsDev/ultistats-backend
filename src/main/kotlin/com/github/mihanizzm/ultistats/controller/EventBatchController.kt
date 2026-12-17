@@ -77,6 +77,7 @@ class EventBatchController(
             "Write gates do not affect canonical reads, exact retries or Undo. " +
             "Equal timestamps are allowed; backwards timestamps are rejected. Score is recalculated once. " +
             "On the explicitly configured Match Engine pilot, unavailable context, unsupported scope and Engine denial are 409. " +
+            "On exact retries the pilot returns the original receipt position. The canonical GET returns the current position. " +
             "201 confirms a new batch; 200 replays the exact original batch (same bases, UUIDs, payloads and order), even after later appends. " +
             "PATCH/DELETE/undo through either API invalidate earlier batch retries. Partial, reordered and subset retries are 409. " +
             "On 409 stop sending the dependent queue, GET this v2 log and reconcile with the operator; the server never merges or repairs events. " +

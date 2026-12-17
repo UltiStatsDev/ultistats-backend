@@ -62,12 +62,13 @@ Start that match and confirm its first-point roster lineup before sending its
 first v2 batch. The only supported opening is PULL, PICKUP, PASS, GOAL. A batch
 may send a contiguous part of that opening. The Backend applies Engine under
 the match lock before insertion and stores the accepted Engine score. Normal
-auth, CSRF, revision checks and exact receipt retries apply. The shadow flag is
+auth, CSRF and revision checks apply. Exact pilot retries return their original
+position even after later batches. The canonical GET returns the current position. The shadow flag is
 independent and can stay off.
 
 The v2 conflict response includes the event ID and index. Engine rejections use
 `MATCH_ENGINE_PILOT_REJECTED` with the Engine reason in `detail`.
 `MATCH_ENGINE_PILOT_UNAVAILABLE` covers an absent JVM adapter, missing lineup, or
 an unavailable decision. `MATCH_ENGINE_PILOT_SCOPE` covers other append paths,
-edits and attempts outside the opening. The chosen match has no legacy append
-fallback. The existing guarded Undo remains available.
+direct event edits, deletions, point journal corrections and attempts outside the opening. The chosen match has no legacy append
+fallback. Guarded v2 Undo remains available.

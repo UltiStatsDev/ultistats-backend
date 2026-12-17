@@ -322,7 +322,14 @@ class EventServiceImpl(
             if (existing.all { it != null } && receipt?.fingerprint == fingerprint &&
                 match.lastEventLogInvalidationRevision <= request.expectedLogRevision + 1 &&
                 existing.withIndex().all { (index, stored) -> stored!!.sequenceNumber.toLong() == request.expectedLastSequenceNumber.toLong() + index + 1 }
-            ) return EventBatchResult.Success(logResponse(match, existing.map { it!!.toStored() }), replayed = true)
+            ) {
+                val stored = existing.map { it!!.toStored() }
+                val replay = if (enginePilot.selects(matchId)) {
+                    // The original append has these exact sequence numbers and increments the base revision once.
+                    EventLogResponse(stored.map(EventResponse::from), stored.last().sequenceNumber, request.expectedLogRevision + 1)
+                } else logResponse(match, stored)
+                return EventBatchResult.Success(replay, replayed = true)
+            }
             return conflict(MatchProblemCode.EVENT_BATCH_CONFLICT, "The batch is partially applied, differs from its original request, or was invalidated by an edit; reload the canonical event log")
         }
         if (request.expectedLastSequenceNumber != lastSequence || request.expectedLogRevision != match.eventLogRevision) {
@@ -557,6 +564,7 @@ class EventServiceImpl(
         pointLineups.requireWriteClient(matchId, client)
         val existing = eventRepository.findByIdAndMatchIdAndDeletedAtIsNull(eventId, matchId)
             ?: return EventCommandResult.NotFound
+        if (enginePilot.selects(matchId)) return EventCommandResult.Conflict(enginePilot.scopeProblem())
         return removeLocked(match, existing)
     }
 
@@ -566,6 +574,7 @@ class EventServiceImpl(
         pointLineups.requireWriteClient(matchId, client)
         val existing = eventRepository.findFirstByMatchIdAndDeletedAtIsNullOrderBySequenceNumberDesc(matchId)
             ?: return EventCommandResult.NotFound
+        if (enginePilot.selects(matchId)) return EventCommandResult.Conflict(enginePilot.scopeProblem())
         return when (val result = removeLocked(match, existing, undo = true)) {
             EventCommandResult.Deleted -> EventCommandResult.Success(existing.toStored())
             else -> result

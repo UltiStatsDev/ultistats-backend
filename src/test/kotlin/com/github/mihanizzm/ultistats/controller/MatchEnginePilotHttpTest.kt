@@ -68,6 +68,7 @@ class MatchEnginePilotHttpTest {
     private val puller = UUID.randomUUID()
     private val receiver = UUID.randomUUID()
     private val scorer = UUID.randomUUID()
+    private val reserve = UUID.randomUUID()
 
     private val login by lazy {
         auth.ownerBootstrap("pilot-owner", "Pilot owner", "initial-fixture-password")
@@ -79,7 +80,7 @@ class MatchEnginePilotHttpTest {
     fun fixture() {
         teams.create(Team(pulling, "Pulling"))
         teams.create(Team(receiving, "Receiving"))
-        for ((actor, team) in listOf(puller to pulling, receiver to receiving, scorer to receiving)) {
+        for ((actor, team) in listOf(puller to pulling, receiver to receiving, scorer to receiving, reserve to receiving)) {
             players.create(Player(actor, "Pilot", "Player"))
             memberships.add(team, actor, null)
         }
@@ -170,7 +171,7 @@ class MatchEnginePilotHttpTest {
         assertEquals(0, count("event_batch_receipts"))
         assertEquals(listOf(0, 0), scores())
 
-        response(send("POST", "$journal/batch", pullRequest, login), 201)
+        val originalPullReceipt = response(send("POST", "$journal/batch", pullRequest, login), 201)
         val afterPull = response(send("GET", journal), 200)
         val pickup = event("PICKUP", receiver)
         val pass = event("PASS", receiver, scorer)
@@ -186,6 +187,7 @@ class MatchEnginePilotHttpTest {
         val remaining = batch(afterPull, pickup, pass, goal)
         val accepted = response(send("POST", "$journal/batch", remaining, login), 201)
         assertEquals(accepted, response(send("POST", "$journal/batch", remaining, login), 200))
+        assertEquals(originalPullReceipt, response(send("POST", "$journal/batch", pullRequest, login), 200))
         val after = response(send("GET", journal), 200)
         assertEquals(listOf(pull, pickup, pass, goal).map { it["eventId"].toString() },
             after["events"].map { it["id"].asText() })
@@ -197,6 +199,36 @@ class MatchEnginePilotHttpTest {
         assertEquals(after, response(send("GET", journal), 200))
         assertEquals(4, count("events"))
         assertEquals(2, count("event_batch_receipts"))
+    }
+
+    @Test
+    fun `selected match blocks legacy rewrites of accepted Engine events`() {
+        assumeTrue(java.lang.Boolean.getBoolean("matchEngine.onClasspath"))
+        confirmLineup()
+        val before = response(send("GET", journal), 200)
+        val goal = event("GOAL", scorer, receiver)
+        response(send("POST", "$journal/batch", batch(before,
+            event("PULL", puller), event("PICKUP", receiver), event("PASS", receiver, scorer), goal,
+        ), login), 201)
+        val after = response(send("GET", journal), 200)
+        val points = response(send("GET", "$v1/point-lineups"), 200)
+        val first = points["points"].first()
+        val correction = "$v1/point-lineups/${first["pointId"].asText()}/starter-correction"
+        val body = mapOf("expectedLogRevision" to after["logRevision"].asLong(),
+            "expectedLineupRevision" to first["lineup"]["revision"].asLong(),
+            "expectedClosingEventId" to goal.getValue("eventId"),
+            "fromParticipantId" to receiver, "toParticipantId" to reserve)
+        assertEquals("MATCH_ENGINE_PILOT_SCOPE", response(send("PUT", correction, body, login), 409)["code"].asText())
+        assertEquals("MATCH_ENGINE_PILOT_SCOPE", response(send("DELETE", "$v1/events/${goal["eventId"]}", session = login), 409)["code"].asText())
+        assertEquals("MATCH_ENGINE_PILOT_SCOPE", response(send("POST", "$v1/events/undo", session = login), 409)["code"].asText())
+        assertEquals(after, response(send("GET", journal), 200))
+        val undo = mapOf("commandId" to UUID.randomUUID(), "expectedLastEventId" to goal.getValue("eventId"),
+            "expectedLogRevision" to after["logRevision"].asLong())
+        val outcome = response(send("POST", "$journal/undo", undo, login), 200)
+        assertEquals(outcome, response(send("POST", "$journal/undo", undo, login), 200))
+        assertEquals(3, response(send("GET", journal), 200)["events"].size())
+        assertEquals(listOf(0, 0), scores())
+        assertEquals(1, count("undo_command_receipts"))
     }
 
     private fun confirmLineup() {
