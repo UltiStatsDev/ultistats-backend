@@ -29,6 +29,11 @@ spring:
     baseline-on-migrate: true
 
 ultistats:
+  match:
+    engine:
+      pilot:
+        match-id: ${ULTISTATS_MATCH_ENGINE_PILOT_MATCH_ID:}
+        pulling-team-id: ${ULTISTATS_MATCH_ENGINE_PILOT_PULLING_TEAM_ID:}
   csv-import:
     enabled: ${ULTISTATS_CSV_IMPORT_ENABLED:false}
   point-results:

@@ -45,3 +45,29 @@ Each `match-engine-shadow` line on stderr is a JSON object with the action, Back
 Accepted observations are queued after commit. Earlier commands from the same batch still use strict `apply` for `VALIDATED_BATCH` comparisons. If a staged command is rejected by Engine, the downstream comparison produces `STAGED_PREFIX_REJECTED`. A factory rejection can use a cached, same-revision snapshot for an active point with a confirmed roster-only lineup. An unavailable or stale snapshot, including a factory rejection at a NEXT point, produces a gap. Supported tail undo uses `UndoLast` with the Engine revision from its reconstructed journal. Backend checks its own revision and returns its own receipt. For an absent lineup, Undo can reuse the roster from a cached frame with the exact preceding revision and identical journal. Without that frame it reports a gap. Exact Backend receipt retries return before the observer runs.
 
 The observer uses a local worker and a 16-item queue. It compares prefixes of at most 128 events and snapshots of at most 256 roster players. It keeps at most eight committed snapshots for factory rejects and absent-lineup Undo. A saturated queue drops observations and prints a `match-engine-shadow-dropped` count when it next drains. The shadow path performs no additional database calls and uses stderr directly, outside the application logging pipeline.
+
+## Closed first-point pilot
+
+The optional JVM build also provides a synchronous decision for one explicitly
+configured synthetic match. Leave both settings absent for ordinary operation.
+Set both UUIDs together on the isolated Backend only:
+
+```sh
+export ULTISTATS_MATCH_ENGINE_PILOT_MATCH_ID='<synthetic match UUID>'
+export ULTISTATS_MATCH_ENGINE_PILOT_PULLING_TEAM_ID='<first pulling team UUID>'
+export ULTISTATS_POINT_LINEUPS_WRITE_ENABLED=true
+```
+
+Start that match and confirm its first-point roster lineup before sending its
+first v2 batch. The only supported opening is PULL, PICKUP, PASS, GOAL. A batch
+may send a contiguous part of that opening. The Backend applies Engine under
+the match lock before insertion and stores the accepted Engine score. Normal
+auth, CSRF, revision checks and exact receipt retries apply. The shadow flag is
+independent and can stay off.
+
+The v2 conflict response includes the event ID and index. Engine rejections use
+`MATCH_ENGINE_PILOT_REJECTED` with the Engine reason in `detail`.
+`MATCH_ENGINE_PILOT_UNAVAILABLE` covers an absent JVM adapter, missing lineup, or
+an unavailable decision. `MATCH_ENGINE_PILOT_SCOPE` covers other append paths,
+edits and attempts outside the opening. The chosen match has no legacy append
+fallback. The existing guarded Undo remains available.
