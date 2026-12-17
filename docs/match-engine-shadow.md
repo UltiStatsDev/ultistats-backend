@@ -1,10 +1,10 @@
 # Match Engine shadow comparison
 
-The Backend's existing rules decide what gets recorded and what gets rejected. The opt-in observer compares event append decisions and supported tail undo with Match Engine JVM 0.4.2. It uses the same event prefix and confirmed lineup read that the write path used. Run it locally on synthetic matches.
+The Backend's existing rules decide what gets recorded and what gets rejected. The opt-in observer compares event append decisions and supported tail undo with Match Engine JVM 0.5.0. It uses the same event prefix and confirmed lineup read that the write path used. Run it locally on synthetic matches.
 
 ## Run locally
 
-Use Java 21 and point Gradle at the Maven directory of the local Match Engine distribution. Gradle verifies the expected JAR SHA-256. The Maven coordinate is `org.ultistats:ultistats-match-engine-jvm:0.4.2`.
+Use Java 21 and point Gradle at the Maven directory of the local Match Engine distribution. Gradle verifies the expected JAR SHA-256. The Maven coordinate is `org.ultistats:ultistats-match-engine-jvm:0.5.0`.
 
 ```sh
 export MATCH_ENGINE_MAVEN_REPO=/path/to/distribution/maven
@@ -77,10 +77,15 @@ fallback. Guarded v2 Undo remains available.
 
 The closed profile can set `ULTISTATS_MATCH_ENGINE_PILOT_MODE=full-match`.
 The match and first pulling team UUIDs are still required. This mode applies
-Engine 0.4.2 to multiple points and guarded v2 Undo. It covers PULL, BRICK,
-PICKUP, PASS, INCOMPLETE_PASS, POSSESSION_SET, known substitutions, GOAL,
-timeouts and legacy announcement markers. Other event kinds fail closed until
-a matching Engine package and adapter support them.
+Engine 0.5.0 to multiple points and guarded v2 Undo. It covers the event journal,
+including BLOCK, INTERCEPTION, CALLAHAN and halftime. Historical BLOCK_MARKER
+and BLOCK_FIELD are replayed. New block input uses BLOCK. A halftime ends with
+an open choice of pulling team. The first accepted PULL binds that choice.
+The match can finish only at a completed point.
+
+The capability-4 point result follows the existing point-lineup result route.
+Engine counts that team-only score before it is written. Ordinary v2 append
+and guarded Undo keep POINT_RESULT read-only.
 
 The active journal is reconstructed with its committed point lineups. A point
 opened by an earlier candidate in the same batch uses Engine local-lineup

@@ -36,6 +36,7 @@ internal fun interface PilotRules {
 internal fun interface PilotBatch {
     fun append(candidate: StoredEvent, introduction: IntroducedPointSlot?): PilotVerdict?
     fun undo(tail: StoredEvent): PilotVerdict? = null
+    fun pointEnded(): Boolean? = null
 }
 
 internal sealed interface PilotVerdict {
@@ -65,8 +66,12 @@ class MatchEnginePilot internal constructor(
 
     internal fun selectsFullMatch(id: UUID): Boolean = selects(id) && fullMatch
 
+    internal fun decidesTeamRelation(id: UUID, type: EventType): Boolean =
+        selects(id) && (type == EventType.PASS || type == EventType.GOAL ||
+            fullMatch && type in defensivePlays)
+
     internal fun allows(prefix: List<StoredEvent>, candidate: EventType): Boolean =
-        if (fullMatch) candidate in supportedPlays else
+        if (fullMatch) candidate in supportedPlays && candidate !in historicalBlocks else
             prefix.size < opening.size && opening[prefix.size] == candidate &&
                 prefix.indices.all { prefix[it].event.type == opening[it] }
 
@@ -126,7 +131,7 @@ class MatchEnginePilot internal constructor(
 
     internal fun scopeProblem() = MatchProblem(
         MatchProblemCode.MATCH_ENGINE_PILOT_SCOPE, "Match Engine pilot scope",
-        if (fullMatch) "Use the supported v2 pilot event commands, or guarded v2 Undo for an observed tail."
+        if (fullMatch) "Use v2 events and guarded Undo for play, or the dedicated point-result command."
         else "Use v2 batch append for PULL, PICKUP, PASS and GOAL in the first point, in that order. " +
             "Use guarded v2 Undo to remove an observed tail.",
     )
@@ -142,9 +147,12 @@ class MatchEnginePilot internal constructor(
 
     private companion object {
         val opening = listOf(EventType.PULL, EventType.PICKUP, EventType.PASS, EventType.GOAL)
-        val supportedPlays = opening.toSet() + setOf(
+        val defensivePlays = setOf(EventType.BLOCK, EventType.INTERCEPTION, EventType.CALLAHAN)
+        val historicalBlocks = setOf(EventType.BLOCK_MARKER, EventType.BLOCK_FIELD)
+        val supportedPlays = opening.toSet() + defensivePlays + historicalBlocks + setOf(
             EventType.BRICK, EventType.INCOMPLETE_PASS, EventType.POSSESSION_SET, EventType.PLAYER_SUBSTITUTION,
             EventType.TIMEOUT_START, EventType.TIMEOUT_END, EventType.ANNOUNCEMENT_START, EventType.ANNOUNCEMENT_END,
+            EventType.HALFTIME_START, EventType.HALFTIME_END, EventType.POINT_RESULT,
         )
     }
 }

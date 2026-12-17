@@ -165,7 +165,8 @@ class EventServiceImpl(
         }
         val event = TeamEvent(teamId, clock.instant(), EventType.POINT_RESULT)
         val pending = PendingEvent(id, event, requestFingerprint = fingerprint)
-        return when (val appended = appendLocked(match, listOf(pending), active)) {
+        val actors = if (enginePilot.selectsFullMatch(matchId)) eventFactory.actorSnapshot(matchId) else null
+        return when (val appended = appendLocked(match, listOf(pending), active, actors, AppendRoute.POINT_RESULT)) {
             is AppendResult.Applied -> {
                 val marker = appended.events.single()
                 MatchCommandResult.Success(requireNotNull(pointResultResponse(match, pointId, marker, journal + marker, replayed = false)))
@@ -295,7 +296,7 @@ class EventServiceImpl(
                 // locked append validates the outgoing actor, point, and UUID before persisting.
                 actorTeams[requestEvent.fromParticipantId]?.let { actorTeams.putIfAbsent(requestEvent.toParticipantId, it) }
             }
-            val engineChecksTeam = enginePilot.selects(matchId) && requestEvent.type in setOf(EventType.PASS, EventType.GOAL)
+            val engineChecksTeam = enginePilot.decidesTeamRelation(matchId, requestEvent.type)
             when (val created = eventFactory.createValidatedFromRequest(
                 requestEvent, matchId, actorTeams, validateTeamRelation = !engineChecksTeam,
             )) {
@@ -335,7 +336,7 @@ class EventServiceImpl(
         if (request.expectedLastSequenceNumber != lastSequence || request.expectedLogRevision != match.eventLogRevision) {
             return conflict(MatchProblemCode.EVENT_LOG_STALE, "The expected event log position is stale; reload the canonical event log")
         }
-        return when (val appended = appendLocked(match, pending, actors = actors, pilotRoute = true)) {
+        return when (val appended = appendLocked(match, pending, actors = actors, route = AppendRoute.BATCH)) {
             is AppendResult.LineupRejected -> throw appended.problem.forBatch(
                 lastSequence, match.eventLogRevision, pending[appended.index].id, appended.index,
             )
@@ -368,12 +369,15 @@ class EventServiceImpl(
         data class LineupRejected(val problem: PointLineupRejectedException, val index: Int) : AppendResult
     }
 
+    private enum class AppendRoute { SINGLE, BATCH, POINT_RESULT }
+
     /** Shared append pipeline. Validate every prefix before the first write. Caller holds the match lock. */
     private fun appendLocked(
         match: Match, pending: List<PendingEvent>, active: List<EventEntity> = activeEvents(match.id),
-        actors: EventActorSnapshot? = null, pilotRoute: Boolean = false,
+        actors: EventActorSnapshot? = null, route: AppendRoute = AppendRoute.SINGLE,
     ): AppendResult {
         val pilot = enginePilot.selects(match.id)
+        val pilotRoute = route == AppendRoute.BATCH || route == AppendRoute.POINT_RESULT && enginePilot.selectsFullMatch(match.id)
         if (pilot && !pilotRoute) return AppendResult.Rejected(EventCommandResult.Conflict(enginePilot.scopeProblem()), 0)
         val policyMatch = match.toPolicyMatch(active)
         val lineup = pointLineups.journal(match.id)

@@ -131,7 +131,7 @@ class MatchEngineRulesComparisonTest {
         val unavailable = assertIs<Transition.Applied>(apply(before, Command.ObserveLineup(
             before.boundary, LineupRead.Unavailable(confirmed.lineupVersion?.snapshot, null),
         ))).state
-        assertEquals(setOf(Action.TIMEOUT_START), eligible(unavailable).actions)
+        assertEquals(setOf(Action.TIMEOUT_START, Action.HALFTIME_START), eligible(unavailable).actions)
         assertTrue(eligible(unavailable).pullers.isEmpty())
         rejected(unavailable, command.copy(lineupVersion = null), LINEUP_RECONCILIATION_REQUIRED)
         l1.record(l1.fixture.one(PULL, "N8", 10))

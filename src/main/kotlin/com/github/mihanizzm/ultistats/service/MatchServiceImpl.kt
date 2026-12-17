@@ -1,5 +1,6 @@
 package com.github.mihanizzm.ultistats.service
 
+import com.github.mihanizzm.ultistats.factory.EventFactory
 import com.github.mihanizzm.ultistats.repository.ListPage
 import com.github.mihanizzm.ultistats.repository.ListPageRequest
 import com.github.mihanizzm.ultistats.repository.jpa.ListQueryRepository
@@ -10,6 +11,7 @@ import com.github.mihanizzm.ultistats.model.MatchParticipant
 import com.github.mihanizzm.ultistats.model.MatchParticipantKind
 import com.github.mihanizzm.ultistats.model.MatchTeam
 import com.github.mihanizzm.ultistats.model.TeamScore
+import com.github.mihanizzm.ultistats.model.events.StoredEvent
 import com.github.mihanizzm.ultistats.model.events.scoringTeam
 import com.github.mihanizzm.ultistats.realtime.MatchRealtimePublisher
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
@@ -55,6 +57,8 @@ class MatchServiceImpl(
     private val applicationEvents: ApplicationEventPublisher,
     private val pointLineups: PointLineupRepository,
     private val pointLineupEventPolicy: PointLineupEventPolicy,
+    private val eventFactory: EventFactory,
+    private val enginePilot: MatchEnginePilot,
 ) : MatchService {
     override fun get(matchId: UUID): Match? =
         matchRepository.findByIdAndDeletedAtIsNull(matchId)?.hydrate(includeEvents = true)
@@ -204,18 +208,25 @@ class MatchServiceImpl(
         pointLineupEventPolicy.requirePointResultClient(matchId, client)
         val match = locked.hydrate(includeEvents = true)
         lifecyclePolicy.validateFinish(match, timestamp).toCommandRejection()?.let { return it }
-        when (val sequence = sequencePolicy.validate(match.events, requirePointEnded = true)) {
-            is EventSequenceDecision.Allowed -> Unit
-            is EventSequenceDecision.Rejected -> return MatchCommandResult.Conflict(
-                MatchProblem(
-                    code = MatchProblemCode.MATCH_NOT_AT_POINT_END,
-                    title = "Match point is not completed",
-                    detail = "A match can be finished only after a completed point; current state is ${sequence.violation.currentState}",
-                    currentStatus = match.status,
-                    currentState = sequence.violation.currentState,
-                ),
-            )
+        val openState = if (enginePilot.selectsFullMatch(matchId)) {
+            val journal = eventRepository.findAllByMatchIdAndDeletedAtIsNullOrderBySequenceNumber(matchId)
+                .map { StoredEvent(it.id, it.sequenceNumber, it.toDomain()) }
+            val batch = enginePilot.open(match, pointLineupEventPolicy.journal(matchId), journal, eventFactory.actorSnapshot(matchId))
+            val pointEnded = batch?.pointEnded() ?: return MatchCommandResult.Conflict(enginePilot.unavailableProblem())
+            if (pointEnded) null else "ENGINE_POINT_NOT_ENDED"
+        } else {
+            when (val sequence = sequencePolicy.validate(match.events, requirePointEnded = true)) {
+                is EventSequenceDecision.Allowed -> null
+                is EventSequenceDecision.Rejected -> sequence.violation.currentState
+            }
         }
+        if (openState != null) return MatchCommandResult.Conflict(MatchProblem(
+            code = MatchProblemCode.MATCH_NOT_AT_POINT_END,
+            title = "Match point is not completed",
+            detail = "A match can be finished only after a completed point; current state is $openState",
+            currentStatus = match.status,
+            currentState = openState,
+        ))
 
         announcements.closeAtFinish(matchId, timestamp)
         // A synchronous finish subscriber selects the OBS source from the persisted lifecycle.
