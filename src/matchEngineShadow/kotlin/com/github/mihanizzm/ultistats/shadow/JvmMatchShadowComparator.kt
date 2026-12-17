@@ -21,6 +21,7 @@ import com.github.mihanizzm.ultistats.validation.event.EventSequenceState
 import com.github.mihanizzm.ultistats.validation.event.FirstPickupPolicy
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.stereotype.Component
+import org.ultistats.engine.BlockKind
 import org.ultistats.engine.Command
 import org.ultistats.engine.Event as EngineEvent
 import org.ultistats.engine.EventId
@@ -540,8 +541,19 @@ private fun Event.play(): Play = when (type) {
     TIMEOUT_END -> Play.TimeoutEnd(TeamId((this as TeamEvent).team.toString()))
     PASS -> (this as TwoPlayerEvent).let { Play.Pass(it.fromParticipant.participant(), it.toParticipant.participant()) }
     GOAL -> (this as TwoPlayerEvent).let { Play.Goal(it.fromParticipant.participant(), it.toParticipant.participant()) }
+    BLOCK, BLOCK_MARKER, BLOCK_FIELD -> (this as TwoPlayerEvent).let {
+        Play.Block(it.fromParticipant.participant(), it.toParticipant.participant(), BlockKind.valueOf(type.name))
+    }
+    INTERCEPTION -> (this as TwoPlayerEvent).let {
+        Play.Interception(it.fromParticipant.participant(), it.toParticipant.participant())
+    }
+    CALLAHAN -> (this as TwoPlayerEvent).let {
+        Play.Callahan(it.fromParticipant.participant(), it.toParticipant.participant())
+    }
+    POINT_RESULT -> Play.PointResult(TeamId((this as TeamEvent).team.toString()))
+    HALFTIME_START -> Play.HalftimeStart
+    HALFTIME_END -> Play.HalftimeEnd
     PLAYER_SUBSTITUTION -> (this as TwoPlayerEvent).let {
         Play.Substitute(it.fromParticipant.participant(), it.toParticipant.participant())
     }
-    else -> error("Event is outside the match engine subset")
 }

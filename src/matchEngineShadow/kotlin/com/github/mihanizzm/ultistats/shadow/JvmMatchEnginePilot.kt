@@ -21,6 +21,7 @@ import org.ultistats.engine.TemporarySlot
 import org.ultistats.engine.Transition
 import org.ultistats.engine.apply
 import org.ultistats.engine.applyLegacyAnnouncement
+import org.ultistats.engine.applyPointResult
 import org.ultistats.engine.startMatch
 import java.util.UUID
 
@@ -56,6 +57,8 @@ private class LockedRallies(private val input: PilotOpening) : PilotBatch {
             if (it is PilotVerdict.Accepted && candidate.event.type.closesPoint) stagedClosers += candidate.id
         }
     }
+
+    override fun pointEnded(): Boolean = state.pointEnded
 
     override fun undo(tail: StoredEvent): PilotVerdict =
         verdict(apply(state, Command.UndoLast(EventId(tail.id.toString()), state.journalRevision)))
@@ -93,8 +96,11 @@ private class LockedRallies(private val input: PilotOpening) : PilotBatch {
 
     private fun record(stored: StoredEvent): Transition {
         val event = stored.engineEvent(state)
-        return if (event.play is Play.LegacyAnnouncement) applyLegacyAnnouncement(state, event)
-        else apply(state, Command.Record(event.id, event.boundary, event.lineupVersion, event.play, occurredAt = event.occurredAt))
+        return when (event.play) {
+            is Play.LegacyAnnouncement -> applyLegacyAnnouncement(state, event)
+            is Play.PointResult -> applyPointResult(state, event)
+            else -> apply(state, Command.Record(event.id, event.boundary, event.lineupVersion, event.play, occurredAt = event.occurredAt))
+        }
     }
 
     private fun verdict(result: Transition): PilotVerdict = when (result) {
