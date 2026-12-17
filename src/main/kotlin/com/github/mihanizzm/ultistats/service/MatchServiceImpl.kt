@@ -217,7 +217,7 @@ class MatchServiceImpl(
             )
         }
 
-        announcements.closeAtFinish(matchId, timestamp)
+        announcements.closeAtFinish(match, timestamp)?.let { return it }
         // A synchronous finish subscriber selects the OBS source from the persisted lifecycle.
         matchRepository.saveAndFlush(match.copy(endedAt = timestamp, originalEndedAtSecond = timestamp.epochSecond, originalEndedAtNano = timestamp.nano))
         val finished = readHydratedForUpdate(matchId)

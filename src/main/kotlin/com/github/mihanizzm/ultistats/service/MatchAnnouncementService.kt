@@ -2,6 +2,7 @@ package com.github.mihanizzm.ultistats.service
 
 import com.github.mihanizzm.ultistats.exception.AnnouncementConflictCode
 import com.github.mihanizzm.ultistats.exception.AnnouncementConflictException
+import com.github.mihanizzm.ultistats.model.Match
 import com.github.mihanizzm.ultistats.model.MatchAnnouncement
 import com.github.mihanizzm.ultistats.model.MatchStatus
 import com.github.mihanizzm.ultistats.realtime.MatchRealtimePublisher
@@ -11,6 +12,8 @@ import com.github.mihanizzm.ultistats.repository.jpa.SpringDataMatchTeamReposito
 import com.github.mihanizzm.ultistats.service.result.MatchCommandResult
 import com.github.mihanizzm.ultistats.validation.match.MatchProblem
 import com.github.mihanizzm.ultistats.validation.match.MatchProblemCode
+import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Propagation
@@ -20,15 +23,19 @@ import java.time.Instant
 import java.util.UUID
 
 @Service
-class MatchAnnouncementService(
+class MatchAnnouncementService internal constructor(
     private val matches: SpringDataMatchRepository,
     private val teams: SpringDataMatchTeamRepository,
     private val announcements: MatchAnnouncementRepository,
     private val realtime: MatchRealtimePublisher,
     private val clock: Clock,
+    private val enginePilot: MatchEnginePilot,
+    private val pilotRules: ObjectProvider<AnnouncementPilotRules>,
     @Value("\${ultistats.announcements.write-enabled:false}") val startEnabled: Boolean,
 ) {
     data class StartResult(val interval: MatchAnnouncement, val created: Boolean)
+
+    private val log = LoggerFactory.getLogger(javaClass)
 
     @Transactional(readOnly = true)
     fun list(matchId: UUID): List<MatchAnnouncement>? =
@@ -52,19 +59,12 @@ class MatchAnnouncementService(
                     "Announcements can start only during an in-progress match", match.status),
             )
         }
-        if (teamId != null && teams.findAllByMatchIdOrderByPosition(matchId).none { it.teamId == teamId }) {
-            return invalid("Announcement team is not a team in this match")
-        }
-        if (startedAt.isBefore(requireNotNull(match.effectiveStartedAt))) {
-            return invalid("Announcement cannot start before the match")
-        }
-        if (intervals.any { it.endedAt == null }) {
-            throw AnnouncementConflictException(AnnouncementConflictCode.ANNOUNCEMENT_ALREADY_OPEN, "An announcement is already open")
-        }
-        if (intervals.any { it.endedAt?.isAfter(startedAt) == true }) {
-            return invalid("Announcement cannot start before the previous announcement ends")
-        }
         val interval = MatchAnnouncement(id, teamId, startedAt)
+        if (enginePilot.selectsFullMatch(matchId)) {
+            pilotRejection(match, AnnouncementPilotCommand.Start(interval), intervals)?.let { return it }
+        } else {
+            legacyStartRejection(match, interval, intervals)?.let { return it }
+        }
         announcements.insert(matchId, interval)
         realtime.matchChanged(matchId)
         return MatchCommandResult.Success(StartResult(interval, created = true))
@@ -79,10 +79,13 @@ class MatchAnnouncementService(
         if (existing.endedAt != null) {
             throw AnnouncementConflictException(AnnouncementConflictCode.ANNOUNCEMENT_CONFLICT, "Announcement already has a different end")
         }
-        if (endedAt.isBefore(existing.startedAt)) return invalid("Announcement cannot end before it starts")
+        if (!enginePilot.selectsFullMatch(matchId) && endedAt.isBefore(existing.startedAt)) {
+            return invalid("Announcement cannot end before it starts")
+        }
         if (match.effectiveEndedAt?.isBefore(endedAt) == true) {
             return invalid("Announcement cannot end after the match")
         }
+        pilotRejection(match, AnnouncementPilotCommand.End(id, endedAt))?.let { return it }
         announcements.end(matchId, id, endedAt)
         realtime.matchChanged(matchId)
         return MatchCommandResult.Success(existing.copy(endedAt = endedAt))
@@ -90,7 +93,7 @@ class MatchAnnouncementService(
 
     @Transactional
     fun cancel(matchId: UUID, id: UUID, actorAccountId: UUID? = null): MatchCommandResult<Instant> {
-        matches.findByIdForUpdate(matchId) ?: return MatchCommandResult.NotFound
+        val match = matches.findByIdForUpdate(matchId) ?: return MatchCommandResult.NotFound
         announcements.findCancelledAt(matchId, id)?.let { return MatchCommandResult.Success(it) }
         val existing = announcements.find(matchId, id) ?: return MatchCommandResult.NotFound
         if (existing.endedAt != null) {
@@ -104,6 +107,7 @@ class MatchAnnouncementService(
             )
         }
         val cancelledAt = clock.instant()
+        pilotRejection(match, AnnouncementPilotCommand.Cancel(id, cancelledAt))?.let { return it }
         announcements.moveToCancellationAudit(matchId, id, cancelledAt, actorAccountId)
         realtime.matchChanged(matchId)
         return MatchCommandResult.Success(cancelledAt)
@@ -150,12 +154,15 @@ class MatchAnnouncementService(
 
     /** Called only after gameplay finish validation, under the caller's match row lock. */
     @Transactional(propagation = Propagation.MANDATORY)
-    fun closeAtFinish(matchId: UUID, endedAt: Instant) {
-        val intervals = announcements.list(matchId)
+    fun closeAtFinish(match: Match, endedAt: Instant): MatchCommandResult<Nothing>? {
+        val intervals = announcements.list(match.id)
         if (intervals.any { (it.endedAt ?: it.startedAt).isAfter(endedAt) }) {
             throw AnnouncementConflictException(AnnouncementConflictCode.ANNOUNCEMENT_CONFLICT, "Match cannot finish before its announcement boundary")
         }
-        intervals.singleOrNull { it.endedAt == null }?.let { announcements.end(matchId, it.id, endedAt) }
+        val open = intervals.singleOrNull { it.endedAt == null } ?: return null
+        pilotRejection(match, AnnouncementPilotCommand.End(open.id, endedAt), intervals)?.let { return it }
+        announcements.end(match.id, open.id, endedAt)
+        return null
     }
 
     fun requireNewIntervalsEnabled() {
@@ -171,6 +178,58 @@ class MatchAnnouncementService(
             )
         }
     }
+
+    private fun legacyStartRejection(
+        match: Match, interval: MatchAnnouncement, intervals: List<MatchAnnouncement>,
+    ): MatchCommandResult<Nothing>? {
+        if (interval.teamId != null && teams.findAllByMatchIdOrderByPosition(match.id).none { it.teamId == interval.teamId }) {
+            return invalid("Announcement team is not a team in this match")
+        }
+        if (interval.startedAt.isBefore(requireNotNull(match.effectiveStartedAt))) {
+            return invalid("Announcement cannot start before the match")
+        }
+        if (intervals.any { it.endedAt == null }) throw alreadyOpen()
+        if (intervals.any { it.endedAt?.isAfter(interval.startedAt) == true }) {
+            return invalid("Announcement cannot start before the previous announcement ends")
+        }
+        return null
+    }
+
+    private fun pilotRejection(
+        match: Match, command: AnnouncementPilotCommand, intervals: List<MatchAnnouncement>? = null,
+    ): MatchCommandResult<Nothing>? {
+        if (!enginePilot.selectsFullMatch(match.id)) return null
+        val unavailable = MatchCommandResult.Conflict(enginePilot.unavailableProblem())
+        val matchStart = match.effectiveStartedAt ?: return unavailable
+        val teamIds = teams.findAllByMatchIdOrderByPosition(match.id).map { it.teamId }
+        val committed = intervals ?: announcements.list(match.id)
+        val verdict = try {
+            pilotRules.ifAvailable?.decide(teamIds, matchStart, committed, command)
+        } catch (_: Exception) {
+            log.warn("match-engine-pilot could not decide standalone announcement action={}", command.action)
+            null
+        } ?: return unavailable
+        val decision = when (verdict) {
+            AnnouncementPilotVerdict.Accepted -> "ACCEPTED"
+            is AnnouncementPilotVerdict.Rejected -> verdict.reason
+        }
+        log.info("match-engine-pilot action={} decision={} announcementId={}", command.action, decision, command.id)
+        if (verdict == AnnouncementPilotVerdict.Accepted) return null
+        return when (decision) {
+            "INVALID_ANNOUNCEMENT_TEAM" -> invalid("Announcement team is not a team in this match")
+            "ANNOUNCEMENT_BEFORE_MATCH_START" -> invalid("Announcement cannot start before the match")
+            "ANNOUNCEMENT_ALREADY_OPEN" -> throw alreadyOpen()
+            "ANNOUNCEMENT_OVERLAP" -> invalid("Announcement cannot start before the previous announcement ends")
+            "ANNOUNCEMENT_END_BEFORE_START" -> invalid("Announcement cannot end before it starts")
+            else -> MatchCommandResult.Conflict(MatchProblem(
+                MatchProblemCode.MATCH_ENGINE_PILOT_REJECTED, "Match Engine rejected the announcement", decision,
+            ))
+        }
+    }
+
+    private fun alreadyOpen() = AnnouncementConflictException(
+        AnnouncementConflictCode.ANNOUNCEMENT_ALREADY_OPEN, "An announcement is already open",
+    )
 
     private fun invalid(detail: String) =
         MatchCommandResult.InvalidRequest(MatchProblem(MatchProblemCode.INVALID_REQUEST, "Invalid announcement", detail))
