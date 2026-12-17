@@ -31,6 +31,8 @@ spring:
 ultistats:
   match:
     engine:
+      authoritative:
+        enabled: ${ULTISTATS_MATCH_ENGINE_AUTHORITATIVE_ENABLED:false}
       pilot:
         mode: ${ULTISTATS_MATCH_ENGINE_PILOT_MODE:first-point}
         match-id: ${ULTISTATS_MATCH_ENGINE_PILOT_MATCH_ID:}

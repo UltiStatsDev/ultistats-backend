@@ -117,7 +117,7 @@ class EventServiceImpl(
 
     @Transactional
     override fun putPointResult(
-        matchId: UUID, pointId: UUID, request: PutPointResultRequest, client: PointLineupClient,
+        matchId: UUID, pointId: UUID, request: PutPointResultRequest, client: PointLineupClient, engineVersion: String?,
     ): MatchCommandResult<PointResultResponse> {
         if (!client.supportsPointResults) throw PointResultClientRequiredException()
         val match = matchService.getForUpdate(matchId) ?: return MatchCommandResult.NotFound
@@ -142,6 +142,7 @@ class EventServiceImpl(
             }
             return MatchCommandResult.Conflict(idempotencyConflict(id))
         }
+        enginePilot.clientProblem(engineVersion)?.let { return MatchCommandResult.Conflict(it) }
         if (!pointResultWritesEnabled) {
             return conflict(MatchProblemCode.POINT_RESULT_WRITE_DISABLED, "Point result writes are disabled")
         }
@@ -247,7 +248,9 @@ class EventServiceImpl(
     }
 
     @Transactional
-    override fun appendBatch(matchId: UUID, request: CreateEventBatchRequest, client: PointLineupClient): EventBatchResult {
+    override fun appendBatch(
+        matchId: UUID, request: CreateEventBatchRequest, client: PointLineupClient, engineVersion: String?,
+    ): EventBatchResult {
         val match = matchService.getForUpdate(matchId) ?: return EventBatchResult.NotFound
         val lastSequence = lastSequence(matchId)
         try {
@@ -336,6 +339,7 @@ class EventServiceImpl(
         if (request.expectedLastSequenceNumber != lastSequence || request.expectedLogRevision != match.eventLogRevision) {
             return conflict(MatchProblemCode.EVENT_LOG_STALE, "The expected event log position is stale; reload the canonical event log")
         }
+        enginePilot.clientProblem(engineVersion)?.let { return reject(it) }
         return when (val appended = appendLocked(match, pending, actors = actors, route = AppendRoute.BATCH)) {
             is AppendResult.LineupRejected -> throw appended.problem.forBatch(
                 lastSequence, match.eventLogRevision, pending[appended.index].id, appended.index,
@@ -391,7 +395,9 @@ class EventServiceImpl(
         require(last.toLong() + pending.size <= Int.MAX_VALUE) { "Event sequence capacity exceeded" }
         val incomingSlots = mutableListOf<IntroducedPointSlot>()
         val actorTeams by lazy { actors?.teams ?: eventFactory.actorTeams(match.id) }
-        val pilotBatch by lazy { enginePilot.open(match, lineup, prefix.toList(), actors) }
+        val pilotBatch by lazy {
+            enginePilot.open(match, lineup, prefix.toList(), actors, pending.map { it.event })
+        }
         var pilotScore: Map<UUID, Int>? = null
         var pendingPull: FirstPickupPolicy.PendingPull? = if (pilot) null else prefix.fold(null, FirstPickupPolicy::after)
         var holder: UUID? = if (pilot) null else policyMatch.events.fold(null, EventHolderPolicy::holderAfter)
@@ -524,7 +530,7 @@ class EventServiceImpl(
         pointLineups.requireWriteClient(matchId, client)
         val existing = eventRepository.findByIdAndMatchIdAndDeletedAtIsNull(eventId, matchId)
             ?: return EventCommandResult.NotFound
-        if (enginePilot.selects(matchId)) return EventCommandResult.Conflict(enginePilot.scopeProblem())
+        if (enginePilot.locksDirectEdits(match)) return EventCommandResult.Conflict(enginePilot.scopeProblem())
         if (existing.eventType == EventType.POINT_RESULT) return EventCommandResult.BadRequest(pointResultReadOnly)
         if (existing.eventType == EventType.PLAYER_SUBSTITUTION) substitutionConflict("A recorded substitution cannot be edited")
         val event = update(existing.toStored())
@@ -573,7 +579,7 @@ class EventServiceImpl(
         pointLineups.requireWriteClient(matchId, client)
         val existing = eventRepository.findByIdAndMatchIdAndDeletedAtIsNull(eventId, matchId)
             ?: return EventCommandResult.NotFound
-        if (enginePilot.selects(matchId)) return EventCommandResult.Conflict(enginePilot.scopeProblem())
+        if (enginePilot.locksDirectEdits(match)) return EventCommandResult.Conflict(enginePilot.scopeProblem())
         return removeLocked(match, existing)
     }
 
@@ -583,7 +589,7 @@ class EventServiceImpl(
         pointLineups.requireWriteClient(matchId, client)
         val existing = eventRepository.findFirstByMatchIdAndDeletedAtIsNullOrderBySequenceNumberDesc(matchId)
             ?: return EventCommandResult.NotFound
-        if (enginePilot.selects(matchId)) return EventCommandResult.Conflict(enginePilot.scopeProblem())
+        if (enginePilot.locksDirectEdits(match)) return EventCommandResult.Conflict(enginePilot.scopeProblem())
         return when (val result = removeLocked(match, existing, undo = true)) {
             EventCommandResult.Deleted -> EventCommandResult.Success(existing.toStored())
             else -> result
@@ -600,7 +606,9 @@ class EventServiceImpl(
     // Jackson receipt encoding can throw checked JsonProcessingException after removeLocked.
     // Any failure must roll back the mutation and the durable outcome together.
     @Transactional(rollbackOn = [Exception::class])
-    override fun undo(matchId: UUID, request: UndoEventRequest, client: PointLineupClient): UndoCommandResult {
+    override fun undo(
+        matchId: UUID, request: UndoEventRequest, client: PointLineupClient, engineVersion: String?,
+    ): UndoCommandResult {
         val commandId = request.commandId
         val expectedTail = request.expectedLastEventId
         val expectedRevision = request.expectedLogRevision
@@ -621,6 +629,9 @@ class EventServiceImpl(
                     "This commandId is already bound to a different undo payload; recover the original command outcome",
                 ))
             }
+        }
+        if (match.status == MatchStatus.IN_PROGRESS) {
+            enginePilot.clientProblem(engineVersion)?.let { return UndoCommandResult.Conflict(it) }
         }
         fun record(removed: EventEntity? = null, problem: MatchProblem? = null): UndoCommandResult.Recorded {
             val response = UndoCommandResponse(
@@ -669,7 +680,7 @@ class EventServiceImpl(
         val lineup = pointLineups.journal(matchId)
         lineup?.validateSubstitutionEdit(match, active, proposed)
         lineup?.validateRemainingSlots(match, proposed)
-        val pilotScore = if (undo && enginePilot.selectsFullMatch(matchId)) {
+        val pilotScore = if (undo && enginePilot.selectsFullMatch(matchId) && enginePilot.locksDirectEdits(match)) {
             if (match.status == MatchStatus.FINISHED && proposed.lastOrNull()?.event?.type?.closesPoint != true) {
                 return EventCommandResult.Conflict(MatchProblem(MatchProblemCode.MATCH_NOT_AT_POINT_END,
                     "Match point is not completed", "A finished match must end at a completed point"))

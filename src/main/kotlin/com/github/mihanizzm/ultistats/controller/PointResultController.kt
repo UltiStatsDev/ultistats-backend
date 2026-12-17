@@ -64,7 +64,7 @@ class PointResultController(private val events: EventService) {
         fun reject(status: HttpStatus, problem: MatchProblem) =
             ResponseEntity.status(status).cacheControl(CacheControl.noStore())
                 .body(problem.toProblemDetail(status, URI.create(request.requestURI)))
-        return when (val result = events.putPointResult(matchId, pointId, body, request.pointLineupClient())) {
+        return when (val result = events.putPointResult(matchId, pointId, body, request.pointLineupClient(), request.matchEngineVersion())) {
             is MatchCommandResult.Success ->
                 ResponseEntity.ok().cacheControl(CacheControl.noStore()).varyBy(POINT_LINEUPS_HEADER).body(result.value)
             MatchCommandResult.NotFound -> ResponseEntity.notFound().build<Void>()

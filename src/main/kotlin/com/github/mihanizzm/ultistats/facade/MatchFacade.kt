@@ -96,12 +96,16 @@ class MatchFacade(
         return true
     }
 
-    fun startMatch(id: UUID, request: MatchTimestampRequest, client: PointLineupClient): MatchCommandResult<MatchResponse> {
-        return matchService.startMatch(id, request.timestamp, client).toResponse()
+    fun startMatch(
+        id: UUID, request: MatchTimestampRequest, client: PointLineupClient, engineVersion: String?,
+    ): MatchCommandResult<MatchResponse> {
+        return matchService.startMatch(id, request.timestamp, client, engineVersion).toResponse()
     }
 
-    fun endMatch(id: UUID, request: MatchTimestampRequest, client: PointLineupClient): MatchCommandResult<MatchResponse> {
-        return matchService.endMatch(id, request.timestamp, client).toResponse()
+    fun endMatch(
+        id: UUID, request: MatchTimestampRequest, client: PointLineupClient, engineVersion: String?,
+    ): MatchCommandResult<MatchResponse> {
+        return matchService.endMatch(id, request.timestamp, client, engineVersion).toResponse()
     }
 
     private fun validateTeamSelection(teamIds: List<UUID>): MatchCommandResult.InvalidRequest? = when {

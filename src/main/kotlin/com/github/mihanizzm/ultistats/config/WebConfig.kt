@@ -6,6 +6,8 @@ import com.github.mihanizzm.ultistats.controller.ANNOUNCEMENT_START_ENABLED_HEAD
 import com.github.mihanizzm.ultistats.controller.ANNOUNCEMENT_STATISTICS_HEADER
 import com.github.mihanizzm.ultistats.controller.POSSESSION_CHANGE_ENABLED_HEADER
 import com.github.mihanizzm.ultistats.controller.POINT_LINEUPS_HEADER
+import com.github.mihanizzm.ultistats.controller.MATCH_ENGINE_MODE_HEADER
+import com.github.mihanizzm.ultistats.controller.MATCH_ENGINE_VERSION_HEADER
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Bean
 import org.springframework.beans.factory.ObjectProvider
@@ -33,10 +35,10 @@ class WebConfig(
             .allowCredentials(true)
             .allowedMethods("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
             .allowedHeaders("Content-Type", "Accept", "X-CSRF-TOKEN",
-                "X-UltiStats-Installation-Id", "X-UltiStats-Account-Id", "X-UltiStats-Session-Id", POINT_LINEUPS_HEADER)
+                "X-UltiStats-Installation-Id", "X-UltiStats-Account-Id", "X-UltiStats-Session-Id", POINT_LINEUPS_HEADER, MATCH_ENGINE_VERSION_HEADER)
             .exposedHeaders(
                 ANNOUNCEMENT_START_ENABLED_HEADER, ANNOUNCEMENT_STATISTICS_HEADER, POSSESSION_CHANGE_ENABLED_HEADER,
-                ANNOUNCEMENT_CANCEL_ENABLED_HEADER,
+                ANNOUNCEMENT_CANCEL_ENABLED_HEADER, MATCH_ENGINE_MODE_HEADER, MATCH_ENGINE_VERSION_HEADER,
             )
             .maxAge(3600)
     }

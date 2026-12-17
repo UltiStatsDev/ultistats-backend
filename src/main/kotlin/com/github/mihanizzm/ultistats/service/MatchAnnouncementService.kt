@@ -42,7 +42,9 @@ class MatchAnnouncementService internal constructor(
         matches.findByIdAndDeletedAtIsNull(matchId)?.let { announcements.list(matchId) }
 
     @Transactional
-    fun start(matchId: UUID, id: UUID, teamId: UUID?, startedAt: Instant): MatchCommandResult<StartResult> {
+    fun start(
+        matchId: UUID, id: UUID, teamId: UUID?, startedAt: Instant, engineVersion: String? = null,
+    ): MatchCommandResult<StartResult> {
         val match = matches.findByIdForUpdate(matchId) ?: return MatchCommandResult.NotFound
         rejectCancelled(matchId, id)
         val intervals = announcements.list(matchId)
@@ -59,6 +61,7 @@ class MatchAnnouncementService internal constructor(
                     "Announcements can start only during an in-progress match", match.status),
             )
         }
+        enginePilot.clientProblem(engineVersion)?.let { return MatchCommandResult.Conflict(it) }
         val interval = MatchAnnouncement(id, teamId, startedAt)
         if (enginePilot.selectsFullMatch(matchId)) {
             pilotRejection(match, AnnouncementPilotCommand.Start(interval), intervals)?.let { return it }
@@ -71,7 +74,7 @@ class MatchAnnouncementService internal constructor(
     }
 
     @Transactional
-    fun end(matchId: UUID, id: UUID, endedAt: Instant): MatchCommandResult<MatchAnnouncement> {
+    fun end(matchId: UUID, id: UUID, endedAt: Instant, engineVersion: String? = null): MatchCommandResult<MatchAnnouncement> {
         val match = matches.findByIdForUpdate(matchId) ?: return MatchCommandResult.NotFound
         rejectCancelled(matchId, id)
         val existing = announcements.find(matchId, id) ?: return MatchCommandResult.NotFound
@@ -79,7 +82,10 @@ class MatchAnnouncementService internal constructor(
         if (existing.endedAt != null) {
             throw AnnouncementConflictException(AnnouncementConflictCode.ANNOUNCEMENT_CONFLICT, "Announcement already has a different end")
         }
-        if (!enginePilot.selectsFullMatch(matchId) && endedAt.isBefore(existing.startedAt)) {
+        if (match.status == MatchStatus.IN_PROGRESS) {
+            enginePilot.clientProblem(engineVersion)?.let { return MatchCommandResult.Conflict(it) }
+        }
+        if (!enginePilot.locksFullMatch(match) && endedAt.isBefore(existing.startedAt)) {
             return invalid("Announcement cannot end before it starts")
         }
         if (match.effectiveEndedAt?.isBefore(endedAt) == true) {
@@ -92,7 +98,9 @@ class MatchAnnouncementService internal constructor(
     }
 
     @Transactional
-    fun cancel(matchId: UUID, id: UUID, actorAccountId: UUID? = null): MatchCommandResult<Instant> {
+    fun cancel(
+        matchId: UUID, id: UUID, actorAccountId: UUID? = null, engineVersion: String? = null,
+    ): MatchCommandResult<Instant> {
         val match = matches.findByIdForUpdate(matchId) ?: return MatchCommandResult.NotFound
         announcements.findCancelledAt(matchId, id)?.let { return MatchCommandResult.Success(it) }
         val existing = announcements.find(matchId, id) ?: return MatchCommandResult.NotFound
@@ -105,6 +113,9 @@ class MatchAnnouncementService internal constructor(
             throw AnnouncementConflictException(
                 AnnouncementConflictCode.ANNOUNCEMENT_WRITE_DISABLED, "Cancelling announcements is disabled",
             )
+        }
+        if (match.status == MatchStatus.IN_PROGRESS) {
+            enginePilot.clientProblem(engineVersion)?.let { return MatchCommandResult.Conflict(it) }
         }
         val cancelledAt = clock.instant()
         pilotRejection(match, AnnouncementPilotCommand.Cancel(id, cancelledAt))?.let { return it }
@@ -198,7 +209,7 @@ class MatchAnnouncementService internal constructor(
     private fun pilotRejection(
         match: Match, command: AnnouncementPilotCommand, intervals: List<MatchAnnouncement>? = null,
     ): MatchCommandResult<Nothing>? {
-        if (!enginePilot.selectsFullMatch(match.id)) return null
+        if (!enginePilot.locksFullMatch(match)) return null
         val unavailable = MatchCommandResult.Conflict(enginePilot.unavailableProblem())
         val matchStart = match.effectiveStartedAt ?: return unavailable
         val teamIds = teams.findAllByMatchIdOrderByPosition(match.id).map { it.teamId }

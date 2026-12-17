@@ -1,0 +1,201 @@
+package com.github.mihanizzm.ultistats.controller
+
+import com.fasterxml.jackson.databind.JsonNode
+import com.github.mihanizzm.ultistats.model.EventEntity
+import com.github.mihanizzm.ultistats.model.events.EventType
+import com.github.mihanizzm.ultistats.model.events.OnePlayerEvent
+import com.github.mihanizzm.ultistats.model.events.TeamEvent
+import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.test.context.TestPropertySource
+import java.util.UUID
+import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
+
+@TestPropertySource(properties = [
+    "ultistats.match.engine.authoritative.enabled=true",
+    "ultistats.match.engine.pilot.match-id=",
+    "ultistats.match.engine.pilot.pulling-team-id=",
+    "ultistats.announcements.write-enabled=true",
+    "ultistats.point-results.write-enabled=true",
+])
+class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
+    @Autowired private lateinit var storedEvents: SpringDataEventRepository
+    @Autowired private lateinit var fixtureJdbc: JdbcTemplate
+
+    @Test
+    fun `two ordinary matches choose separate first pulling sides and enforce subsequent ones`() {
+        assumeTrue(java.lang.Boolean.getBoolean("matchEngine.onClasspath"))
+        val first = newMatch()
+        val second = newMatch()
+        assertNotEquals(first, second)
+        for (id in listOf(first, second)) {
+            val read = send("GET", "${journal(id)}?view=append")
+            assertEquals(200, read.statusCode())
+            assertEquals("authoritative", read.headers().firstValue("X-UltiStats-Match-Engine-Mode").orElse(null))
+            assertEquals("0.5.1", read.headers().firstValue("X-UltiStats-Match-Engine-Version").orElse(null))
+            problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "/api/v1/matches/$id/start", time(), null), 409)
+            response(call("POST", "/api/v1/matches/$id/start", time()), 200)
+        }
+        val firstPath = journal(first)
+        val firstBase = read(first)
+        val opening = arrayOf(team("TIMEOUT_START", receiving), team("TIMEOUT_END", receiving), event("PULL", receiver),
+            event("PICKUP", puller), event("GOAL", puller, pullingTeammate))
+        val wrongSide = event("PULL", receiver)
+        val wrong = problem("MATCH_ENGINE_PILOT_REJECTED", call("POST", "$firstPath/batch",
+            batch(firstBase, *opening, wrongSide)), 409)
+        assertEquals(5, wrong["eventIndex"].asInt())
+        assertEquals(wrongSide.getValue("eventId").toString(), wrong["eventId"].asText())
+        assertEquals(firstBase, read(first))
+        val request = batch(firstBase, *opening)
+        problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "$firstPath/batch", request, "0.5.0"), 409)
+        assertEquals(firstBase, read(first))
+        val original = response(call("POST", "$firstPath/batch", request), 201)
+        assertEquals(original, response(call("POST", "$firstPath/batch", request, null), 200))
+        response(call("POST", "/api/v1/matches/$first/end", time()), 200)
+
+        val secondPath = journal(second)
+        val secondBase = read(second)
+        val pull = event("PULL", puller)
+        val pickup = event("PICKUP", receiver)
+        problem("MATCH_ENGINE_PILOT_SCOPE", call("POST", "/api/v1/matches/$second/events", pull, null), 409)
+        assertEquals(secondBase, read(second))
+        val accepted = response(call("POST", "$secondPath/batch", batch(secondBase, pull, pickup)), 201)
+        val undo = mapOf("commandId" to UUID.randomUUID(), "expectedLastEventId" to pickup.getValue("eventId"),
+            "expectedLogRevision" to accepted["logRevision"].asLong())
+        problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "$secondPath/undo", undo, null), 409)
+        assertEquals(accepted["events"], read(second)["events"])
+        val applied = response(call("POST", "$secondPath/undo", undo), 200)
+        assertEquals(applied, response(call("POST", "$secondPath/undo", undo, null), 200))
+        assertEquals(listOf(pull.getValue("eventId").toString()), read(second)["events"].map { it["id"].asText() })
+    }
+
+    @Test
+    fun `announcements require a compatible new request and replay their exact receipts without it`() {
+        assumeTrue(java.lang.Boolean.getBoolean("matchEngine.onClasspath"))
+        val id = newMatch()
+        response(call("POST", "/api/v1/matches/$id/start", time()), 200)
+        val path = "/api/v1/matches/$id/announcements"
+        val announcement = UUID.randomUUID()
+        val start = mapOf("id" to announcement, "startedAt" to at.toString())
+        problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", path, start, null), 409)
+        val started = response(call("POST", path, start), 201)
+        assertEquals(started, response(call("POST", path, start, null), 200))
+        val cancellation = "$path/$announcement/cancel"
+        problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", cancellation, null, null), 409)
+        val saved = response(call("POST", cancellation), 200)
+        assertEquals(saved, response(call("POST", cancellation, null, null), 200))
+    }
+
+    @Test
+    fun `retained point result and pull keep their identity when engine resumes the live journal`() {
+        val id = newMatch()
+        response(call("POST", "/api/v1/matches/$id/start", time()), 200)
+        val marker = UUID.randomUUID()
+        val savedPull = UUID.randomUUID()
+        storedEvents.saveAllAndFlush(listOf(
+            EventEntity.fromDomain(marker, id, 1, TeamEvent(receiving, at, EventType.POINT_RESULT)),
+            EventEntity.fromDomain(savedPull, id, 2, OnePlayerEvent(puller, at, EventType.PULL)),
+        ))
+        fixtureJdbc.update("UPDATE matches SET event_log_revision = 2 WHERE id = ?", id)
+        fixtureJdbc.update("UPDATE match_teams SET score = 1 WHERE match_id = ? AND team_id = ?", id, receiving)
+        val before = read(id)
+        val played = batch(before, event("PICKUP", receiver), event("GOAL", receiver, scorer))
+        response(call("POST", "${journal(id)}/batch", played), 201)
+        val after = read(id)
+        assertEquals(before["events"].toList(), after["events"].take(2))
+        problem("MATCH_ENGINE_PILOT_REJECTED", call("POST", "${journal(id)}/batch",
+            batch(after, event("PULL", puller))), 409)
+        assertEquals(after, read(id))
+    }
+
+    @Test
+    fun `legacy brick assigned to a different player remains readable and blocks a fresh write`() {
+        val id = newMatch()
+        response(call("POST", "/api/v1/matches/$id/start", time()), 200)
+        val pullId = UUID.randomUUID()
+        val brickId = UUID.randomUUID()
+        storedEvents.saveAllAndFlush(listOf(
+            EventEntity.fromDomain(pullId, id, 1, OnePlayerEvent(puller, at, EventType.PULL)),
+            EventEntity.fromDomain(brickId, id, 2, OnePlayerEvent(pullingTeammate, at, EventType.BRICK)),
+        ))
+        fixtureJdbc.update("UPDATE matches SET event_log_revision = 2 WHERE id = ?", id)
+        val before = read(id)
+        assertEquals(listOf(pullId.toString(), brickId.toString()), before["events"].map { it["id"].asText() })
+        problem("MATCH_ENGINE_PILOT_UNAVAILABLE", call("POST", "${journal(id)}/batch",
+            batch(before, event("PICKUP", receiver))), 409)
+        assertEquals(before, read(id))
+    }
+
+    @Test
+    fun `approved completion preserves its history and append discovery without a write version`() {
+        val id = newMatch()
+        val matchPath = "/api/v1/matches/$id"
+        response(call("POST", "$matchPath/start", time()), 200)
+        val lineups = response(send("GET", "$matchPath/point-lineups"), 200)
+        assertEquals(false, lineups["starterCorrectionsWriteEnabled"].asBoolean())
+        assertEquals(false, lineups["unknownEventCorrectionsWriteEnabled"].asBoolean())
+        val pointPath = "$matchPath/point-lineups/${lineups["points"].last()["pointId"].asText()}"
+        fun teamSelection(team: UUID, vararg players: UUID) = mapOf("teamId" to team, "entries" to
+            players.map { mapOf("kind" to "PLAYER", "participantId" to it) })
+        val selection = mapOf("expectedLogRevision" to 0, "teams" to listOf(
+            teamSelection(receiving, receiver, scorer), teamSelection(pulling, puller, pullingTeammate),
+        ))
+        problem("MATCH_ENGINE_CLIENT_REQUIRED", call("PUT", pointPath, selection, null), 409)
+        val lineup = response(call("PUT", pointPath, selection), 200)
+        assertEquals(lineup, response(call("PUT", pointPath, selection, null), 200))
+        val pull = event("PULL", puller)
+        val pickup = event("PICKUP", receiver)
+        val played = response(call("POST", "${journal(id)}/batch", batch(read(id), pull, pickup)), 201)
+        val marker = UUID.randomUUID()
+        val result = mapOf("operationId" to marker, "scoringTeamId" to receiving,
+            "expectedLogRevision" to played["logRevision"], "expectedLastSequenceNumber" to played["lastSequenceNumber"])
+        problem("MATCH_ENGINE_CLIENT_REQUIRED", call("PUT", "$pointPath/result", result, null), 409)
+        response(call("PUT", "$pointPath/result", result), 200)
+        response(call("PUT", "$pointPath/result", result, null), 200)
+        val finish = mapOf("timestamp" to java.time.Instant.now().plusSeconds(5).toString())
+        problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "$matchPath/end", finish, null), 409)
+        response(call("POST", "$matchPath/end", finish), 200)
+        val finished = response(send("GET", "$matchPath/point-lineups"), 200)
+        assertEquals(true, finished["starterCorrectionsWriteEnabled"].asBoolean())
+        assertEquals(true, finished["unknownEventCorrectionsWriteEnabled"].asBoolean())
+
+        val draftPath = "$pointPath/completion-draft"
+        val draftBase = mapOf("expectedClosingEventId" to marker, "expectedLogRevision" to read(id)["logRevision"],
+            "expectedLineupRevision" to 1, "expectedDraftRevision" to 0)
+        val goal = UUID.randomUUID()
+        val draft = response(call("PUT", draftPath, draftBase + ("insertions" to listOf(
+            mapOf("id" to goal, "type" to "GOAL", "fromActorId" to receiver, "toActorId" to scorer,
+                "afterEventId" to pickup["eventId"], "elapsedOffsetMs" to 1000),
+        )), null), 200)
+        assertEquals(0, draft["diagnostics"].size(), draft.toString())
+        response(call("PUT", "$draftPath/approval", draftBase + mapOf(
+            "operationId" to UUID.randomUUID(), "expectedDraftRevision" to draft["draftRevision"],
+        ), null), 200)
+        problem("POINT_COMPLETION_HISTORY_REQUIRED", send("GET", journal(id)), 409)
+        val append = send("GET", "${journal(id)}?view=append")
+        val appendJournal = response(append, 200)
+        assertEquals("authoritative", append.headers().firstValue(MATCH_ENGINE_MODE_HEADER).orElse(null))
+        assertEquals("0.5.1", append.headers().firstValue(MATCH_ENGINE_VERSION_HEADER).orElse(null))
+        assertEquals(3, appendJournal["events"].size())
+        response(send("GET", journal(id).replace("/v2/", "/v3/")), 200)
+    }
+
+    private fun newMatch(): UUID = UUID.fromString(response(call("POST", "/api/v1/matches",
+        mapOf("teamIds" to listOf(receiving, pulling), "playersPerTeam" to 2)), 201)["id"].asText())
+
+    private fun journal(id: UUID) = "/api/v2/matches/$id/events"
+    private fun read(id: UUID) = response(send("GET", journal(id)), 200)
+    private fun time() = mapOf("timestamp" to at.toString())
+    private fun team(type: String, id: UUID) =
+        mapOf("type" to type, "eventId" to UUID.randomUUID(), "teamId" to id, "occurredAt" to at.toString())
+
+    private fun call(method: String, path: String, body: Any? = null, version: String? = "0.5.1") =
+        send(method, path, body, login, engineVersion = version)
+
+    private fun problem(code: String, reply: java.net.http.HttpResponse<String>, status: Int): JsonNode =
+        response(reply, status).also { assertEquals(code, it["code"].asText()) }
+}

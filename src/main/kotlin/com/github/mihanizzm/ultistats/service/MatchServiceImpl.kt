@@ -191,11 +191,14 @@ class MatchServiceImpl(
     }
 
     @Transactional
-    override fun startMatch(matchId: UUID, timestamp: Instant, client: PointLineupClient): MatchCommandResult<Match> {
+    override fun startMatch(
+        matchId: UUID, timestamp: Instant, client: PointLineupClient, engineVersion: String?,
+    ): MatchCommandResult<Match> {
         val locked = getForUpdate(matchId) ?: return MatchCommandResult.NotFound
         pointLineupEventPolicy.requirePointResultClient(matchId, client)
         val match = locked.hydrate(includeEvents = true)
         lifecyclePolicy.validateStart(match, timestamp).toCommandRejection()?.let { return it }
+        enginePilot.clientProblem(engineVersion)?.let { return MatchCommandResult.Conflict(it) }
 
         matchRepository.save(match.copy(startedAt = timestamp, originalStartedAtSecond = timestamp.epochSecond, originalStartedAtNano = timestamp.nano))
         realtimePublisher.matchChanged(matchId)
@@ -203,11 +206,14 @@ class MatchServiceImpl(
     }
 
     @Transactional
-    override fun endMatch(matchId: UUID, timestamp: Instant, client: PointLineupClient): MatchCommandResult<Match> {
+    override fun endMatch(
+        matchId: UUID, timestamp: Instant, client: PointLineupClient, engineVersion: String?,
+    ): MatchCommandResult<Match> {
         val locked = getForUpdate(matchId) ?: return MatchCommandResult.NotFound
         pointLineupEventPolicy.requirePointResultClient(matchId, client)
         val match = locked.hydrate(includeEvents = true)
         lifecyclePolicy.validateFinish(match, timestamp).toCommandRejection()?.let { return it }
+        enginePilot.clientProblem(engineVersion)?.let { return MatchCommandResult.Conflict(it) }
         val openState = if (enginePilot.selectsFullMatch(matchId)) {
             val journal = eventRepository.findAllByMatchIdAndDeletedAtIsNullOrderBySequenceNumber(matchId)
                 .map { StoredEvent(it.id, it.sequenceNumber, it.toDomain()) }

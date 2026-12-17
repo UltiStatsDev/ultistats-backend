@@ -127,7 +127,9 @@ class MatchController(
         @PathVariable id: UUID,
         @RequestBody request: MatchTimestampRequest,
         servletRequest: HttpServletRequest,
-    ): ResponseEntity<*> = matchFacade.startMatch(id, request, servletRequest.pointLineupClient()).toResponse(
+    ): ResponseEntity<*> = matchFacade.startMatch(
+        id, request, servletRequest.pointLineupClient(), servletRequest.matchEngineVersion(),
+    ).toResponse(
         successStatus = HttpStatus.OK,
         instance = URI.create(servletRequest.requestURI),
         matchId = id,
@@ -140,7 +142,9 @@ class MatchController(
         @PathVariable id: UUID,
         @RequestBody request: MatchTimestampRequest,
         servletRequest: HttpServletRequest,
-    ): ResponseEntity<*> = matchFacade.endMatch(id, request, servletRequest.pointLineupClient()).toResponse(
+    ): ResponseEntity<*> = matchFacade.endMatch(
+        id, request, servletRequest.pointLineupClient(), servletRequest.matchEngineVersion(),
+    ).toResponse(
         successStatus = HttpStatus.OK,
         instance = URI.create(servletRequest.requestURI),
         matchId = id,

@@ -4,6 +4,7 @@ import com.github.mihanizzm.ultistats.dto.request.CreateEventBatchRequest
 import com.github.mihanizzm.ultistats.dto.response.EventLogResponse
 import com.github.mihanizzm.ultistats.service.EventIdempotencyConflictException
 import com.github.mihanizzm.ultistats.service.EventService
+import com.github.mihanizzm.ultistats.service.MatchEnginePilot
 import com.github.mihanizzm.ultistats.service.PossessionChangeWrites
 import com.github.mihanizzm.ultistats.service.PointLineupClient
 import com.github.mihanizzm.ultistats.service.result.EventBatchResult
@@ -36,6 +37,7 @@ const val POSSESSION_CHANGE_ENABLED_HEADER = "X-UltiStats-Possession-Change-Enab
 class EventBatchController(
     private val events: EventService,
     private val possessionChangeWrites: PossessionChangeWrites,
+    private val enginePilot: MatchEnginePilot,
 ) {
     @GetMapping
     @Operation(summary = "Read a consistent canonical event log and synchronization position",
@@ -44,11 +46,16 @@ class EventBatchController(
         ApiResponse(
             responseCode = "200", description = "Consistent snapshot",
             content = [Content(schema = Schema(implementation = EventLogResponse::class))],
-            headers = [Header(name = EVENT_VIEW_HEADER, description = "append when the append synchronization view was requested."), Header(
-                name = POSSESSION_CHANGE_ENABLED_HEADER,
-                description = "Whether the server accepts new POSSESSION_SET writes. Independent of announcement capabilities.",
-                schema = Schema(type = "string", allowableValues = ["true", "false"]),
-            )],
+            headers = [
+                Header(name = EVENT_VIEW_HEADER, description = "append when the append synchronization view was requested."),
+                Header(
+                    name = POSSESSION_CHANGE_ENABLED_HEADER,
+                    description = "Whether the server accepts new POSSESSION_SET writes. Independent of announcement capabilities.",
+                    schema = Schema(type = "string", allowableValues = ["true", "false"]),
+                ),
+                Header(name = MATCH_ENGINE_MODE_HEADER, schema = Schema(allowableValues = ["off", "pilot", "authoritative"])),
+                Header(name = MATCH_ENGINE_VERSION_HEADER, description = "Required client version for new authoritative writes."),
+            ],
         ),
         ApiResponse(responseCode = "404", description = "Match not found: empty body, no Content-Type header", content = [Content()]),
         ApiResponse(responseCode = "409", description = "POINT_COMPLETION_HISTORY_REQUIRED when the full journal includes approved completion.",
@@ -61,8 +68,11 @@ class EventBatchController(
         @RequestParam(required = false) view: String?,
     ): ResponseEntity<EventLogResponse> =
         events.snapshot(matchId, request.pointLineupClient(), appendOnly = view == "append")?.let {
+            val mode = enginePilot.discoveryMode(matchId)
             ResponseEntity.ok().cacheControl(CacheControl.noStore()).varyBy(POINT_LINEUPS_HEADER)
                 .header(POSSESSION_CHANGE_ENABLED_HEADER, possessionChangeWrites.enabled.toString())
+                .header(MATCH_ENGINE_MODE_HEADER, mode)
+                .apply { if (mode == "authoritative") header(MATCH_ENGINE_VERSION_HEADER, MatchEnginePilot.VERSION) }
                 .apply { if (view == "append") header(EVENT_VIEW_HEADER, "append") }
                 .body(it)
         } ?: ResponseEntity.notFound().build()
@@ -77,7 +87,9 @@ class EventBatchController(
             "Write gates do not affect canonical reads, exact retries or Undo. " +
             "Equal timestamps are allowed; backwards timestamps are rejected. Score is recalculated once. " +
             "On the explicitly configured Match Engine pilot, unavailable context, unsupported scope and Engine denial are 409. " +
-            "On exact retries the pilot returns the original receipt position. The canonical GET returns the current position. " +
+            "In authoritative mode new requests require X-UltiStats-Match-Engine-Version from the canonical GET, " +
+            "otherwise 409 MATCH_ENGINE_CLIENT_REQUIRED. Exact retries are exempt. " +
+            "In pilot and authoritative modes exact retries return the original receipt position. The canonical GET returns the current position. " +
             "201 confirms a new batch; 200 replays the exact original batch (same bases, UUIDs, payloads and order), even after later appends. " +
             "PATCH/DELETE/undo through either API invalidate earlier batch retries. Partial, reordered and subset retries are 409. " +
             "On 409 stop sending the dependent queue, GET this v2 log and reconcile with the operator; the server never merges or repairs events. " +
@@ -97,7 +109,7 @@ class EventBatchController(
     ): ResponseEntity<*> {
         // Catch only outside the transactional proxy: a global UUID race has rolled back by this point.
         val result = try {
-            events.appendBatch(matchId, body, request.pointLineupClient())
+            events.appendBatch(matchId, body, request.pointLineupClient(), request.matchEngineVersion())
         } catch (exception: EventIdempotencyConflictException) {
             val snapshot = events.snapshot(matchId, PointLineupClient.POINT_RESULTS, appendOnly = true) ?: return ResponseEntity.notFound().build<Void>()
             EventBatchResult.Rejected(

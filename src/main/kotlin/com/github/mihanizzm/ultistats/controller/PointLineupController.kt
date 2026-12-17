@@ -67,7 +67,8 @@ class PointLineupController(private val lineups: PointLineupService) {
         @RequestBody body: ConfirmPointLineupRequest,
         request: HttpServletRequest,
     ): ResponseEntity<PointLineupResponse> =
-        lineups.confirm(matchId, pointId, body, request.pointLineupClient())?.let { ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(it) }
+        lineups.confirm(matchId, pointId, body, request.pointLineupClient(), request.matchEngineVersion())
+            ?.let { ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(it) }
             ?: ResponseEntity.notFound().build()
 
     @PatchMapping("/{pointId}/slots/{slotId}", consumes = [MediaType.APPLICATION_JSON_VALUE])
