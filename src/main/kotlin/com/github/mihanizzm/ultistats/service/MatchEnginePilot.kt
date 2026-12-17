@@ -1,12 +1,13 @@
 package com.github.mihanizzm.ultistats.service
 
+import com.github.mihanizzm.ultistats.factory.EventActorSnapshot
 import com.github.mihanizzm.ultistats.model.Match
-import com.github.mihanizzm.ultistats.model.MatchStatus
 import com.github.mihanizzm.ultistats.model.PointLineup
 import com.github.mihanizzm.ultistats.model.PointLineupPlayer
 import com.github.mihanizzm.ultistats.model.events.EventType
 import com.github.mihanizzm.ultistats.model.events.PointTimeline
 import com.github.mihanizzm.ultistats.model.events.StoredEvent
+import com.github.mihanizzm.ultistats.repository.jpa.IntroducedPointSlot
 import com.github.mihanizzm.ultistats.validation.match.MatchProblem
 import com.github.mihanizzm.ultistats.validation.match.MatchProblemCode
 import org.slf4j.LoggerFactory
@@ -20,7 +21,11 @@ internal data class PilotOpening(
     val pullingTeam: UUID,
     val receivingTeam: UUID,
     val roster: Map<UUID, UUID>,
-    val lineup: PointLineup,
+    val matchId: UUID,
+    val fullMatch: Boolean,
+    val lineups: Map<UUID, PointLineup>,
+    val unknownTeams: Map<UUID, UUID>,
+    val introductions: List<IntroducedPointSlot>,
     val startedAt: Instant,
 )
 
@@ -29,7 +34,8 @@ internal fun interface PilotRules {
 }
 
 internal fun interface PilotBatch {
-    fun append(candidate: StoredEvent): PilotVerdict
+    fun append(candidate: StoredEvent, introduction: IntroducedPointSlot?): PilotVerdict?
+    fun undo(tail: StoredEvent): PilotVerdict? = null
 }
 
 internal sealed interface PilotVerdict {
@@ -41,35 +47,50 @@ internal sealed interface PilotVerdict {
 class MatchEnginePilot internal constructor(
     @Value("\${ultistats.match.engine.pilot.match-id:}") matchId: String,
     @Value("\${ultistats.match.engine.pilot.pulling-team-id:}") pullingTeamId: String,
+    @Value("\${ultistats.match.engine.pilot.mode:first-point}") mode: String,
     private val rules: ObjectProvider<PilotRules>,
 ) {
     private val match = matchId.configuredId()
     private val pullingTeam = pullingTeamId.configuredId()
+    private val fullMatch = mode == "full-match"
     private val log = LoggerFactory.getLogger(javaClass)
 
     init {
+        require(mode in setOf("first-point", "full-match")) { "Unknown Match Engine pilot mode" }
+        require(!fullMatch || match != null) { "Full-match pilot requires an explicit match UUID" }
         require((match == null) == (pullingTeam == null)) { "Match Engine pilot requires both match and pulling team UUIDs" }
     }
 
     internal fun selects(id: UUID): Boolean = id == match
 
-    internal fun allows(prefix: List<StoredEvent>, candidate: EventType): Boolean =
-        prefix.size < opening.size && opening[prefix.size] == candidate &&
-            prefix.indices.all { prefix[it].event.type == opening[it] }
+    internal fun selectsFullMatch(id: UUID): Boolean = selects(id) && fullMatch
 
-    internal fun open(match: Match, journal: ConfirmedJournal?, committed: List<StoredEvent>): PilotBatch? {
-        val point = PointTimeline.from(match.id, MatchStatus.IN_PROGRESS, emptyList()).single().pointId
-        val lineup = journal?.shadowLineups?.get(point) ?: return null
-        val teams = lineup.teams.map { it.teamId }
+    internal fun allows(prefix: List<StoredEvent>, candidate: EventType): Boolean =
+        if (fullMatch) candidate in supportedPlays else
+            prefix.size < opening.size && opening[prefix.size] == candidate &&
+                prefix.indices.all { prefix[it].event.type == opening[it] }
+
+    internal fun open(
+        match: Match, journal: ConfirmedJournal?, committed: List<StoredEvent>, actors: EventActorSnapshot?,
+    ): PilotBatch? {
+        val lineups = journal?.shadowLineups.orEmpty()
+        if (!fullMatch) {
+            val lineup = lineups[PointTimeline.pointId(match.id, null)] ?: return null
+            val roster = journal?.shadowRoster ?: return null
+            if (lineup.teams.any { team ->
+                team.entries.isEmpty() || team.entries.any { it !is PointLineupPlayer || roster[it.participantId] != team.teamId }
+            }) return null
+            if (committed.size >= opening.size || !committed.indices.all { committed[it].event.type == opening[it] }) return null
+        } else if (committed.any { it.event.type !in supportedPlays }) return null
+
+        val roster = journal?.shadowRoster ?: actors?.playerTeams(Int.MAX_VALUE) ?: return null
+        val unknown = if (fullMatch) journal?.shadowUnknownTeams ?: actors?.unknownTeams.orEmpty() else emptyMap()
+        val teams = (roster.values + unknown.values).toSet()
         val pulling = requireNotNull(pullingTeam)
-        if (teams.size != 2 || pulling !in teams || teams.distinct().size != 2) return null
-        val roster = journal.shadowRoster
-        if (lineup.teams.any { team ->
-            team.entries.isEmpty() || team.entries.any { it !is PointLineupPlayer || roster[it.participantId] != team.teamId }
-        }) return null
-        if (committed.size >= opening.size || !committed.indices.all { committed[it].event.type == opening[it] }) return null
+        if (teams.size != 2 || pulling !in teams) return null
         val startedAt = match.effectiveStartedAt ?: return null
-        val input = PilotOpening(pulling, teams.single { it != pulling }, roster, lineup, startedAt)
+        val input = PilotOpening(pulling, teams.single { it != pulling }, roster, match.id, fullMatch,
+            lineups, unknown, journal?.shadowIntroducedSlots.orEmpty(), startedAt)
         return try {
             rules.ifAvailable?.open(input, committed)
         } catch (_: Exception) {
@@ -78,31 +99,41 @@ class MatchEnginePilot internal constructor(
         }
     }
 
-    internal fun decide(batch: PilotBatch?, candidate: StoredEvent): PilotVerdict? {
-        if (batch == null) return null
-        return try {
-            batch.append(candidate).also { verdict ->
-                val decision = when (verdict) {
+    internal fun decide(batch: PilotBatch?, candidate: StoredEvent, introduction: IntroducedPointSlot?): PilotVerdict? =
+        observe(candidate, candidate.event.type.name) { batch?.append(candidate, introduction) }
+
+    internal fun decideUndo(batch: PilotBatch?, tail: StoredEvent): PilotVerdict? =
+        observe(tail, "UNDO") { batch?.undo(tail) }
+
+    private inline fun observe(event: StoredEvent, action: String, decision: () -> PilotVerdict?): PilotVerdict? =
+        try {
+            decision()?.also { verdict ->
+                val reason = when (verdict) {
                     is PilotVerdict.Accepted -> "ACCEPTED"
                     is PilotVerdict.Rejected -> verdict.reason
                 }
-                log.info("match-engine-pilot action={} decision={} eventId={}", candidate.event.type, decision, candidate.id)
+                log.info("match-engine-pilot action={} decision={} eventId={}", action, reason, event.id)
             }
         } catch (_: Exception) {
-            log.warn("match-engine-pilot could not decide action={}", candidate.event.type)
+            log.warn("match-engine-pilot could not decide action={}", action)
             null
         }
-    }
+
+    internal fun rejection(reason: String, type: EventType) = MatchProblem(
+        MatchProblemCode.MATCH_ENGINE_PILOT_REJECTED, "Match Engine rejected the event", reason,
+        attemptedEventType = type,
+    )
 
     internal fun scopeProblem() = MatchProblem(
         MatchProblemCode.MATCH_ENGINE_PILOT_SCOPE, "Match Engine pilot scope",
-        "Use v2 batch append for PULL, PICKUP, PASS and GOAL in the first point, in that order. " +
+        if (fullMatch) "Use the supported v2 pilot event commands, or guarded v2 Undo for an observed tail."
+        else "Use v2 batch append for PULL, PICKUP, PASS and GOAL in the first point, in that order. " +
             "Use guarded v2 Undo to remove an observed tail.",
     )
 
     internal fun unavailableProblem() = MatchProblem(
         MatchProblemCode.MATCH_ENGINE_PILOT_UNAVAILABLE, "Match Engine pilot unavailable",
-        "The configured pilot requires Engine 0.4.2, a confirmed roster lineup and a valid opening journal",
+        "The configured pilot requires a matching Engine adapter and a valid journal and lineup snapshot",
     )
 
     private fun String.configuredId(): UUID? = if (isEmpty()) null else UUID.fromString(this).also {
@@ -111,5 +142,9 @@ class MatchEnginePilot internal constructor(
 
     private companion object {
         val opening = listOf(EventType.PULL, EventType.PICKUP, EventType.PASS, EventType.GOAL)
+        val supportedPlays = opening.toSet() + setOf(
+            EventType.BRICK, EventType.INCOMPLETE_PASS, EventType.POSSESSION_SET, EventType.PLAYER_SUBSTITUTION,
+            EventType.TIMEOUT_START, EventType.TIMEOUT_END, EventType.ANNOUNCEMENT_START, EventType.ANNOUNCEMENT_END,
+        )
     }
 }
