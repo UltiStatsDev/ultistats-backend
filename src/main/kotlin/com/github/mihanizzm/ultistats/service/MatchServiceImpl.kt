@@ -175,6 +175,11 @@ class MatchServiceImpl(
             val teamId = event.scoringTeam(teamByParticipantId::get) ?: return@forEach
             scores.computeIfPresent(teamId) { _, score -> score + 1 }
         }
+        storeEventScore(matchId, scores)
+    }
+
+    @Transactional
+    override fun storeEventScore(matchId: UUID, scores: Map<UUID, Int>) {
         matchTeamRepository.findAllByMatchIdOrderByPosition(matchId).forEach {
             it.score = scores.getValue(it.teamId)
             matchTeamRepository.save(it)

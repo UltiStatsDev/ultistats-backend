@@ -40,6 +40,7 @@ interface MatchService {
     fun countFiltered(filter: MatchFilterRequest): Long
 
     fun recalculateScore(matchId: UUID)
+    fun storeEventScore(matchId: UUID, scores: Map<UUID, Int>)
 
     fun startMatch(matchId: UUID, timestamp: Instant, client: PointLineupClient = PointLineupClient.LEGACY): MatchCommandResult<Match>
 

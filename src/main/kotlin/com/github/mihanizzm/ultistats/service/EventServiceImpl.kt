@@ -87,6 +87,7 @@ class EventServiceImpl(
     private val clock: Clock,
     private val applicationEvents: ApplicationEventPublisher,
     private val shadow: MatchEngineShadow,
+    private val enginePilot: MatchEnginePilot,
     @Value("\${ultistats.point-results.write-enabled:false}") private val pointResultWritesEnabled: Boolean,
 ) : EventService {
     @Transactional
@@ -294,7 +295,10 @@ class EventServiceImpl(
                 // locked append validates the outgoing actor, point, and UUID before persisting.
                 actorTeams[requestEvent.fromParticipantId]?.let { actorTeams.putIfAbsent(requestEvent.toParticipantId, it) }
             }
-            when (val created = eventFactory.createValidatedFromRequest(requestEvent, matchId, actorTeams)) {
+            val engineChecksTeam = enginePilot.selects(matchId) && requestEvent.type in setOf(EventType.PASS, EventType.GOAL)
+            when (val created = eventFactory.createValidatedFromRequest(
+                requestEvent, matchId, actorTeams, validateTeamRelation = !engineChecksTeam,
+            )) {
                 is EventCreationResult.Success -> PendingEvent(id, created.event, createsReserve)
                 is EventCreationResult.Invalid -> {
                     shadow.factoryRejected(match, actors, requestEvent, index)
@@ -318,13 +322,20 @@ class EventServiceImpl(
             if (existing.all { it != null } && receipt?.fingerprint == fingerprint &&
                 match.lastEventLogInvalidationRevision <= request.expectedLogRevision + 1 &&
                 existing.withIndex().all { (index, stored) -> stored!!.sequenceNumber.toLong() == request.expectedLastSequenceNumber.toLong() + index + 1 }
-            ) return EventBatchResult.Success(logResponse(match, existing.map { it!!.toStored() }), replayed = true)
+            ) {
+                val stored = existing.map { it!!.toStored() }
+                val replay = if (enginePilot.selects(matchId)) {
+                    // The original append has these exact sequence numbers and increments the base revision once.
+                    EventLogResponse(stored.map(EventResponse::from), stored.last().sequenceNumber, request.expectedLogRevision + 1)
+                } else logResponse(match, stored)
+                return EventBatchResult.Success(replay, replayed = true)
+            }
             return conflict(MatchProblemCode.EVENT_BATCH_CONFLICT, "The batch is partially applied, differs from its original request, or was invalidated by an edit; reload the canonical event log")
         }
         if (request.expectedLastSequenceNumber != lastSequence || request.expectedLogRevision != match.eventLogRevision) {
             return conflict(MatchProblemCode.EVENT_LOG_STALE, "The expected event log position is stale; reload the canonical event log")
         }
-        return when (val appended = appendLocked(match, pending, actors = actors)) {
+        return when (val appended = appendLocked(match, pending, actors = actors, pilotRoute = true)) {
             is AppendResult.LineupRejected -> throw appended.problem.forBatch(
                 lastSequence, match.eventLogRevision, pending[appended.index].id, appended.index,
             )
@@ -360,8 +371,10 @@ class EventServiceImpl(
     /** Shared append pipeline. Validate every prefix before the first write. Caller holds the match lock. */
     private fun appendLocked(
         match: Match, pending: List<PendingEvent>, active: List<EventEntity> = activeEvents(match.id),
-        actors: EventActorSnapshot? = null,
+        actors: EventActorSnapshot? = null, pilotRoute: Boolean = false,
     ): AppendResult {
+        val pilot = enginePilot.selects(match.id)
+        if (pilot && !pilotRoute) return AppendResult.Rejected(EventCommandResult.Conflict(enginePilot.scopeProblem()), 0)
         val policyMatch = match.toPolicyMatch(active)
         val lineup = pointLineups.journal(match.id)
         val prefix = active.map { it.toStored() }.toMutableList()
@@ -369,8 +382,10 @@ class EventServiceImpl(
         require(last.toLong() + pending.size <= Int.MAX_VALUE) { "Event sequence capacity exceeded" }
         val incomingSlots = mutableListOf<IntroducedPointSlot>()
         val actorTeams by lazy { actors?.teams ?: eventFactory.actorTeams(match.id) }
-        var pendingPull: FirstPickupPolicy.PendingPull? = prefix.fold(null, FirstPickupPolicy::after)
-        var holder: UUID? = policyMatch.events.fold(null, EventHolderPolicy::holderAfter)
+        val pilotBatch by lazy { enginePilot.open(match, lineup, prefix.toList()) }
+        var pilotScore: Map<UUID, Int>? = null
+        var pendingPull: FirstPickupPolicy.PendingPull? = if (pilot) null else prefix.fold(null, FirstPickupPolicy::after)
+        var holder: UUID? = if (pilot) null else policyMatch.events.fold(null, EventHolderPolicy::holderAfter)
         pending.forEachIndexed { index, command ->
             fun observeRejected(decision: CurrentDecision) {
                 shadow.appendRejected(
@@ -394,7 +409,10 @@ class EventServiceImpl(
             }
             lifecyclePolicy.validateEventCreation(policyMatch, command.event.occurredAt).toCommandRejection()
                 ?.let { return writeRejected(it) }
-            val sequenceError = validateSequence(policyMatch.events + command.event)
+            if (pilot && !enginePilot.allows(prefix, command.event.type)) {
+                return writeRejected(EventCommandResult.Conflict(enginePilot.scopeProblem()))
+            }
+            val sequenceError = if (pilot) null else validateSequence(policyMatch.events + command.event)
             if (sequenceError != null && !isSubstitution) return writeRejected(sequenceError)
             try {
                 if (isSubstitution) {
@@ -408,15 +426,26 @@ class EventServiceImpl(
                 observeRejected(CurrentDecision.LINEUP_REJECTED)
                 return AppendResult.LineupRejected(problem, index)
             }
-            if (EventHolderPolicy.mismatch(holder, command.event) != null) {
-                return writeRejected(holderMismatch(command.id, command.event.type))
-            }
             val staged = StoredEvent(command.id, last + index + 1, command.event)
-            FirstPickupPolicy.violation(pendingPull, staged) { actor ->
-                actorTeams[actor] ?: incomingSlots.firstOrNull { it.slot.slotId == actor }?.slot?.teamId
-            }?.let { return writeRejected(firstPickupConflict(it)) }
-            pendingPull = FirstPickupPolicy.after(pendingPull, staged)
-            holder = EventHolderPolicy.holderAfter(holder, command.event)
+            if (pilot) {
+                when (val verdict = enginePilot.decide(pilotBatch, staged)) {
+                    is PilotVerdict.Accepted -> pilotScore = verdict.score
+                    is PilotVerdict.Rejected -> return writeRejected(EventCommandResult.Conflict(MatchProblem(
+                        MatchProblemCode.MATCH_ENGINE_PILOT_REJECTED, "Match Engine rejected the event", verdict.reason,
+                        attemptedEventType = command.event.type,
+                    )))
+                    null -> return writeRejected(EventCommandResult.Conflict(enginePilot.unavailableProblem()))
+                }
+            } else {
+                if (EventHolderPolicy.mismatch(holder, command.event) != null) {
+                    return writeRejected(holderMismatch(command.id, command.event.type))
+                }
+                FirstPickupPolicy.violation(pendingPull, staged) { actor ->
+                    actorTeams[actor] ?: incomingSlots.firstOrNull { it.slot.slotId == actor }?.slot?.teamId
+                }?.let { return writeRejected(firstPickupConflict(it)) }
+                pendingPull = FirstPickupPolicy.after(pendingPull, staged)
+                holder = EventHolderPolicy.holderAfter(holder, command.event)
+            }
             policyMatch.events.add(command.event)
             prefix.add(staged)
         }
@@ -446,7 +475,9 @@ class EventServiceImpl(
         }
         pointLineups.bindIntroductions(match.id, incomingSlots)
         val previousLogRevision = match.eventLogRevision++
-        matchService.recalculateScore(match.id)
+        val acceptedScore = pilotScore
+        if (acceptedScore == null) matchService.recalculateScore(match.id)
+        else matchService.storeEventScore(match.id, acceptedScore)
         val pause = entities.lastOrNull { it.eventType != EventType.PLAYER_SUBSTITUTION }
         if (pause != null && (pause.eventType == EventType.TIMEOUT_START || pause.eventType == EventType.HALFTIME_START)) {
             val priorPause = active.lastOrNull {
@@ -484,6 +515,7 @@ class EventServiceImpl(
         pointLineups.requireWriteClient(matchId, client)
         val existing = eventRepository.findByIdAndMatchIdAndDeletedAtIsNull(eventId, matchId)
             ?: return EventCommandResult.NotFound
+        if (enginePilot.selects(matchId)) return EventCommandResult.Conflict(enginePilot.scopeProblem())
         if (existing.eventType == EventType.POINT_RESULT) return EventCommandResult.BadRequest(pointResultReadOnly)
         if (existing.eventType == EventType.PLAYER_SUBSTITUTION) substitutionConflict("A recorded substitution cannot be edited")
         val event = update(existing.toStored())
@@ -532,6 +564,7 @@ class EventServiceImpl(
         pointLineups.requireWriteClient(matchId, client)
         val existing = eventRepository.findByIdAndMatchIdAndDeletedAtIsNull(eventId, matchId)
             ?: return EventCommandResult.NotFound
+        if (enginePilot.selects(matchId)) return EventCommandResult.Conflict(enginePilot.scopeProblem())
         return removeLocked(match, existing)
     }
 
@@ -541,6 +574,7 @@ class EventServiceImpl(
         pointLineups.requireWriteClient(matchId, client)
         val existing = eventRepository.findFirstByMatchIdAndDeletedAtIsNullOrderBySequenceNumberDesc(matchId)
             ?: return EventCommandResult.NotFound
+        if (enginePilot.selects(matchId)) return EventCommandResult.Conflict(enginePilot.scopeProblem())
         return when (val result = removeLocked(match, existing, undo = true)) {
             EventCommandResult.Deleted -> EventCommandResult.Success(existing.toStored())
             else -> result

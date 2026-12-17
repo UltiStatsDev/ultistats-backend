@@ -45,6 +45,7 @@ class EventFactory(
         request: CreateEventRequest,
         matchId: UUID,
         teamByParticipantId: Map<UUID, UUID> = actorTeams(matchId),
+        validateTeamRelation: Boolean = true,
     ): EventCreationResult {
         return when (request) {
             is OnePlayerEventRequest -> {
@@ -68,7 +69,7 @@ class EventFactory(
                 val toTeam = teamByParticipantId[request.toParticipantId]
                     ?: return invalid("Participant ${request.toParticipantId} is not part of match $matchId")
                 val sameTeamRequired = request.type in SAME_TEAM_TYPES
-                if (sameTeamRequired != (fromTeam == toTeam)) {
+                if (validateTeamRelation && sameTeamRequired != (fromTeam == toTeam)) {
                     val relation = if (sameTeamRequired) "the same match team" else "opposing match teams"
                     return invalid("${request.type} requires participants from $relation")
                 }
