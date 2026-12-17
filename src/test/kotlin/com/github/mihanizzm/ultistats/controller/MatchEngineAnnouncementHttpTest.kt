@@ -1,6 +1,8 @@
 package com.github.mihanizzm.ultistats.controller
 
 import com.fasterxml.jackson.databind.JsonNode
+import com.github.mihanizzm.ultistats.model.events.StoredEvent
+import com.github.mihanizzm.ultistats.repository.jpa.IntroducedPointSlot
 import com.github.mihanizzm.ultistats.service.AnnouncementPilotCommand
 import com.github.mihanizzm.ultistats.service.AnnouncementPilotRules
 import com.github.mihanizzm.ultistats.service.AnnouncementPilotVerdict
@@ -122,8 +124,13 @@ class MatchEngineAnnouncementHttpTest : MatchEnginePilotFixture() {
         assumeFalse(java.lang.Boolean.getBoolean("matchEngine.onClasspath"))
         val announcement = UUID.randomUUID()
         val seen = mutableListOf<String>()
-        beans.registerSingleton("b3GameRules", PilotRules { _, _ ->
-            PilotBatch { _, _ -> PilotVerdict.Accepted(mapOf(receiving to 1, pulling to 0)) }
+        beans.registerSingleton("b3GameRules", PilotRules { _, committed ->
+            object : PilotBatch {
+                override fun append(candidate: StoredEvent, introduction: IntroducedPointSlot?): PilotVerdict =
+                    PilotVerdict.Accepted(mapOf(receiving to 1, pulling to 0))
+
+                override fun pointEnded(): Boolean = committed.lastOrNull()?.event?.type?.closesPoint == true
+            }
         })
         beans.registerSingleton("b3AnnouncementRules", AnnouncementPilotRules { _, _, committed, command ->
             assertTrue(TransactionSynchronizationManager.isActualTransactionActive())
