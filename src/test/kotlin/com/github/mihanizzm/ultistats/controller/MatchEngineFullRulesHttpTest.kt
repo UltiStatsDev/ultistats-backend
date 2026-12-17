@@ -1,7 +1,14 @@
 package com.github.mihanizzm.ultistats.controller
 
+import com.github.mihanizzm.ultistats.model.EventEntity
+import com.github.mihanizzm.ultistats.model.events.EventType
+import com.github.mihanizzm.ultistats.model.events.OnePlayerEvent
+import com.github.mihanizzm.ultistats.model.events.TeamEvent
+import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.TestPropertySource
 import java.time.Instant
 import java.util.UUID
@@ -12,6 +19,9 @@ import kotlin.test.assertEquals
     "ultistats.point-results.write-enabled=true",
 ])
 class MatchEngineFullRulesHttpTest : MatchEnginePilotFixture() {
+    @Autowired private lateinit var storedEvents: SpringDataEventRepository
+    @Autowired private lateinit var fixtureJdbc: JdbcTemplate
+
     @Test
     fun `defense counts correctly and halftime leaves the next pulling side open`() {
         assumeTrue(java.lang.Boolean.getBoolean("matchEngine.onClasspath"))
@@ -85,6 +95,40 @@ class MatchEngineFullRulesHttpTest : MatchEnginePilotFixture() {
         assertEquals(1, count("events"))
         assertEquals(0, count("event_batch_receipts"))
         response(send("POST", "$v1/end", mapOf("timestamp" to Instant.now().plusSeconds(5)), login), 200)
+    }
+
+    @Test
+    fun `stored opposite-side pull after a result is replayed without relaxing a new pull`() {
+        assumeTrue(java.lang.Boolean.getBoolean("matchEngine.onClasspath"))
+        val resultId = UUID.randomUUID()
+        val savedPullId = UUID.randomUUID()
+        val resultAt = at.plusSeconds(1)
+        val pullAt = at.plusSeconds(2)
+        storedEvents.saveAllAndFlush(listOf(
+            EventEntity.fromDomain(resultId, matchId, 1, TeamEvent(receiving, resultAt, EventType.POINT_RESULT)),
+            EventEntity.fromDomain(savedPullId, matchId, 2, OnePlayerEvent(puller, pullAt, EventType.PULL)),
+        ))
+        fixtureJdbc.update("UPDATE matches SET event_log_revision = 2 WHERE id = ?", matchId)
+        fixtureJdbc.update("UPDATE match_teams SET score = 1 WHERE match_id = ? AND team_id = ?", matchId, receiving)
+
+        val before = response(send("GET", journal), 200)
+        val pickup = event("PICKUP", receiver) + ("occurredAt" to pullAt.plusSeconds(1).toString())
+        val goal = event("GOAL", receiver, scorer) + ("occurredAt" to pullAt.plusSeconds(2).toString())
+        response(send("POST", "$journal/batch", batch(before, pickup, goal), login), 201)
+        val after = response(send("GET", journal), 200)
+        val prefix = after["events"].take(2)
+        assertEquals(listOf(resultId.toString(), savedPullId.toString()), prefix.map { it["id"].asText() })
+        assertEquals(listOf(resultAt.toString(), pullAt.toString()), prefix.map { it["occurredAt"].asText() })
+        assertEquals(listOf(2, 0), scores())
+
+        val newWrongSide = event("PULL", puller) + ("occurredAt" to pullAt.plusSeconds(3).toString())
+        val refused = response(send("POST", "$journal/batch", batch(after, newWrongSide), login), 409)
+        assertEquals("MATCH_ENGINE_PILOT_REJECTED", refused["code"].asText())
+        assertEquals("INELIGIBLE_PLAYER", refused["detail"].asText())
+        assertEquals(after, response(send("GET", journal), 200))
+        assertEquals(1, count("event_batch_receipts"))
+        val newScoringSide = event("PULL", receiver) + ("occurredAt" to pullAt.plusSeconds(3).toString())
+        response(send("POST", "$journal/batch", batch(after, newScoringSide), login), 201)
     }
 
     private fun system(type: String) = mapOf("type" to type, "eventId" to UUID.randomUUID(), "occurredAt" to at.toString())
