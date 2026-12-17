@@ -382,7 +382,7 @@ class EventServiceImpl(
         require(last.toLong() + pending.size <= Int.MAX_VALUE) { "Event sequence capacity exceeded" }
         val incomingSlots = mutableListOf<IntroducedPointSlot>()
         val actorTeams by lazy { actors?.teams ?: eventFactory.actorTeams(match.id) }
-        val pilotBatch by lazy { enginePilot.open(match, lineup, prefix.toList()) }
+        val pilotBatch by lazy { enginePilot.open(match, lineup, prefix.toList(), actors) }
         var pilotScore: Map<UUID, Int>? = null
         var pendingPull: FirstPickupPolicy.PendingPull? = if (pilot) null else prefix.fold(null, FirstPickupPolicy::after)
         var holder: UUID? = if (pilot) null else policyMatch.events.fold(null, EventHolderPolicy::holderAfter)
@@ -414,26 +414,26 @@ class EventServiceImpl(
             }
             val sequenceError = if (pilot) null else validateSequence(policyMatch.events + command.event)
             if (sequenceError != null && !isSubstitution) return writeRejected(sequenceError)
-            try {
+            val introduction = try {
                 if (isSubstitution) {
                     if (sequenceError != null) substitutionConflict(sequenceError.problem.detail)
                     if (lineup == null) substitutionConflict("Confirm the active point before substituting")
                 }
                 lineup?.validateWrite(match, prefix, command.event,
                     introductionId = command.id.takeIf { command.createsReserve },
-                )?.let(incomingSlots::add)
+                )
             } catch (problem: PointLineupRejectedException) {
                 observeRejected(CurrentDecision.LINEUP_REJECTED)
                 return AppendResult.LineupRejected(problem, index)
             }
+            introduction?.let(incomingSlots::add)
             val staged = StoredEvent(command.id, last + index + 1, command.event)
             if (pilot) {
-                when (val verdict = enginePilot.decide(pilotBatch, staged)) {
+                when (val verdict = enginePilot.decide(pilotBatch, staged, introduction)) {
                     is PilotVerdict.Accepted -> pilotScore = verdict.score
-                    is PilotVerdict.Rejected -> return writeRejected(EventCommandResult.Conflict(MatchProblem(
-                        MatchProblemCode.MATCH_ENGINE_PILOT_REJECTED, "Match Engine rejected the event", verdict.reason,
-                        attemptedEventType = command.event.type,
-                    )))
+                    is PilotVerdict.Rejected -> return writeRejected(EventCommandResult.Conflict(
+                        enginePilot.rejection(verdict.reason, command.event.type),
+                    ))
                     null -> return writeRejected(EventCommandResult.Conflict(enginePilot.unavailableProblem()))
                 }
             } else {
@@ -660,17 +660,32 @@ class EventServiceImpl(
         val lineup = pointLineups.journal(matchId)
         lineup?.validateSubstitutionEdit(match, active, proposed)
         lineup?.validateRemainingSlots(match, proposed)
-        validateSequence(proposed.map { it.event }, requirePointEnded = match.status == MatchStatus.FINISHED)?.let { return it }
-        EventHolderPolicy.firstNewMismatch(active, proposed)?.let { return holderMismatch(it.id, it.event.type) }
-        if (proposed.any { it.event.type == EventType.PICKUP }) {
-            FirstPickupPolicy.firstNewViolation(active, proposed, eventFactory.actorTeams(matchId))
-                ?.let { return firstPickupConflict(it) }
+        val pilotScore = if (undo && enginePilot.selectsFullMatch(matchId)) {
+            if (match.status == MatchStatus.FINISHED && proposed.lastOrNull()?.event?.type?.closesPoint != true) {
+                return EventCommandResult.Conflict(MatchProblem(MatchProblemCode.MATCH_NOT_AT_POINT_END,
+                    "Match point is not completed", "A finished match must end at a completed point"))
+            }
+            val batch = enginePilot.open(match, lineup, active, eventFactory.actorSnapshot(matchId))
+            when (val verdict = enginePilot.decideUndo(batch, existing.toStored())) {
+                is PilotVerdict.Accepted -> verdict.score
+                is PilotVerdict.Rejected -> return EventCommandResult.Conflict(enginePilot.rejection(verdict.reason, existing.eventType))
+                null -> return EventCommandResult.Conflict(enginePilot.unavailableProblem())
+            }
+        } else {
+            validateSequence(proposed.map { it.event }, requirePointEnded = match.status == MatchStatus.FINISHED)?.let { return it }
+            EventHolderPolicy.firstNewMismatch(active, proposed)?.let { return holderMismatch(it.id, it.event.type) }
+            if (proposed.any { it.event.type == EventType.PICKUP }) {
+                FirstPickupPolicy.firstNewViolation(active, proposed, eventFactory.actorTeams(matchId))
+                    ?.let { return firstPickupConflict(it) }
+            }
+            null
         }
 
         eventRepository.save(existing.copy(deletedAt = Instant.now()))
         match.eventLogRevision++
         match.lastEventLogInvalidationRevision = match.eventLogRevision
-        matchService.recalculateScore(matchId)
+        if (pilotScore == null) matchService.recalculateScore(matchId)
+        else matchService.storeEventScore(matchId, pilotScore)
         realtimePublisher.eventLogChanged(matchId, MatchRealtimeOperation.DELETED, existing.id)
         if (undo) shadow.undo(match, lineup, active, activeEntities, existing.id)
         return EventCommandResult.Deleted

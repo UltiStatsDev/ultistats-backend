@@ -47,30 +47,31 @@ import kotlin.test.assertEquals
 )
 @ActiveProfiles("point-lineup-h2")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
-class MatchEnginePilotHttpTest {
+abstract class MatchEnginePilotFixture {
     @LocalServerPort private var port: Int = 0
     @Autowired private lateinit var auth: AuthService
     @Autowired private lateinit var mapper: ObjectMapper
-    @Autowired private lateinit var matches: MatchService
+    @Autowired protected lateinit var matches: MatchService
     @Autowired private lateinit var teams: TeamService
     @Autowired private lateinit var players: PlayerService
     @Autowired private lateinit var memberships: TeamPlayerService
     @Autowired private lateinit var jdbc: JdbcTemplate
-    @Autowired private lateinit var beans: DefaultListableBeanFactory
+    @Autowired protected lateinit var beans: DefaultListableBeanFactory
 
     private val http = HttpClient.newHttpClient()
-    private val matchId = UUID.fromString("13000000-0000-4000-8000-000000000001")
-    private val pulling = UUID.fromString("13000000-0000-4000-8000-000000000002")
-    private val receiving = UUID.fromString("13000000-0000-4000-8000-000000000003")
-    private val at = Instant.parse("2026-10-15T09:00:00Z")
-    private val v1 = "/api/v1/matches/$matchId"
-    private val journal = "/api/v2/matches/$matchId/events"
-    private val puller = UUID.randomUUID()
-    private val receiver = UUID.randomUUID()
-    private val scorer = UUID.randomUUID()
-    private val reserve = UUID.randomUUID()
+    protected val matchId = UUID.fromString("13000000-0000-4000-8000-000000000001")
+    protected val pulling = UUID.fromString("13000000-0000-4000-8000-000000000002")
+    protected val receiving = UUID.fromString("13000000-0000-4000-8000-000000000003")
+    protected val at = Instant.parse("2026-10-15T09:00:00Z")
+    protected val v1 = "/api/v1/matches/$matchId"
+    protected val journal = "/api/v2/matches/$matchId/events"
+    protected val puller = UUID.randomUUID()
+    protected val pullingTeammate = UUID.randomUUID()
+    protected val receiver = UUID.randomUUID()
+    protected val scorer = UUID.randomUUID()
+    protected val reserve = UUID.randomUUID()
 
-    private val login by lazy {
+    protected val login by lazy {
         auth.ownerBootstrap("pilot-owner", "Pilot owner", "initial-fixture-password")
         val first = auth.login("pilot-owner", "initial-fixture-password", null)
         auth.changePassword(auth.principal(first.credential), "initial-fixture-password", "changed-fixture-password")
@@ -80,7 +81,7 @@ class MatchEnginePilotHttpTest {
     fun fixture() {
         teams.create(Team(pulling, "Pulling"))
         teams.create(Team(receiving, "Receiving"))
-        for ((actor, team) in listOf(puller to pulling, receiver to receiving, scorer to receiving, reserve to receiving)) {
+        for ((actor, team) in listOf(puller to pulling, receiver to receiving, scorer to receiving, reserve to receiving, pullingTeammate to pulling)) {
             players.create(Player(actor, "Pilot", "Player"))
             memberships.add(team, actor, null)
         }
@@ -88,6 +89,67 @@ class MatchEnginePilotHttpTest {
         matches.startMatch(matchId, at)
     }
 
+    protected fun confirmLineup(
+        firstTeam: List<UUID> = listOf(receiver, scorer),
+        secondTeam: List<UUID> = listOf(puller),
+    ) {
+        val path = "$v1/point-lineups"
+        val current = response(send("GET", path), 200)
+        val point = current["points"].last()["pointId"].asText()
+        fun team(id: UUID, players: List<UUID>) = mapOf("teamId" to id, "entries" to
+            players.map { mapOf("kind" to "PLAYER", "participantId" to it) })
+        response(send("PUT", "$path/$point", mapOf(
+            "expectedLogRevision" to current["logRevision"].asLong(),
+            "teams" to listOf(team(receiving, firstTeam), team(pulling, secondTeam)),
+        ), login), 200)
+    }
+
+    protected fun scores() = jdbc.queryForList(
+        "SELECT score FROM match_teams WHERE match_id = ? ORDER BY position", Int::class.java, matchId,
+    )
+
+    protected fun event(type: String, from: UUID, to: UUID? = null) =
+        mapOf("type" to type, "eventId" to UUID.randomUUID(), "occurredAt" to at.toString()) +
+            if (to == null) mapOf("participantId" to from) else mapOf("fromParticipantId" to from, "toParticipantId" to to)
+
+    protected fun batch(base: JsonNode, vararg events: Map<String, Any>) =
+        mapOf("expectedLastSequenceNumber" to base["lastSequenceNumber"].asInt(),
+            "expectedLogRevision" to base["logRevision"].asLong(), "events" to events.toList())
+
+    protected fun count(table: String) =
+        jdbc.queryForObject("SELECT count(*) FROM $table WHERE match_id = ?", Int::class.java, matchId)
+
+    protected fun response(reply: HttpResponse<String>, status: Int): JsonNode {
+        assertEquals(status, reply.statusCode(), reply.body())
+        return mapper.readTree(reply.body())
+    }
+
+    protected fun send(method: String, path: String, body: Any? = null, session: AuthLoginResult? = null): HttpResponse<String> {
+        val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path")).timeout(Duration.ofSeconds(15))
+            .header("X-UltiStats-Point-Lineups", "4")
+        if (session != null) {
+            val context = session.context
+            request.header("X-UltiStats-Installation-Id", context.installationId.toString())
+                .header("X-UltiStats-Account-Id", context.account!!.id.toString())
+                .header("X-UltiStats-Session-Id", context.sessionId.toString())
+            var cookie = "ULTISTATS_LOOPBACK_SESSION=${session.credential}"
+            if (method != "GET") {
+                val csrf = send("GET", "/api/v1/auth/csrf", session = session)
+                cookie += "; " + csrf.headers().firstValue("Set-Cookie").orElseThrow().substringBefore(';')
+                request.header("X-CSRF-TOKEN", response(csrf, 200)["token"].asText())
+            }
+            request.header("Cookie", cookie)
+        }
+        val publisher = if (body == null) HttpRequest.BodyPublishers.noBody()
+        else {
+            request.header("Content-Type", "application/json")
+            HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body))
+        }
+        return http.send(request.method(method, publisher).build(), HttpResponse.BodyHandlers.ofString())
+    }
+}
+
+class MatchEnginePilotHttpTest : MatchEnginePilotFixture() {
     @Test
     fun `missing confirmed lineup rejects the scoped pull before any write`() {
         val before = response(send("GET", journal), 200)
@@ -128,7 +190,7 @@ class MatchEnginePilotHttpTest {
         beans.registerSingleton("pilotTestRules", PilotRules { input, committed ->
             assertEquals(pulling, input.pullingTeam)
             assertEquals(emptyList(), committed)
-            PilotBatch {
+            PilotBatch { _, _ ->
                 calls++
                 assertEquals(0, count("events"))
                 assertEquals(0, count("event_batch_receipts"))
@@ -229,61 +291,5 @@ class MatchEnginePilotHttpTest {
         assertEquals(3, response(send("GET", journal), 200)["events"].size())
         assertEquals(listOf(0, 0), scores())
         assertEquals(1, count("undo_command_receipts"))
-    }
-
-    private fun confirmLineup() {
-        val path = "$v1/point-lineups"
-        val current = response(send("GET", path), 200)
-        val point = current["points"].single()["pointId"].asText()
-        fun team(id: UUID, vararg players: UUID) = mapOf("teamId" to id, "entries" to
-            players.map { mapOf("kind" to "PLAYER", "participantId" to it) })
-        response(send("PUT", "$path/$point", mapOf(
-            "expectedLogRevision" to current["logRevision"].asLong(),
-            "teams" to listOf(team(receiving, receiver, scorer), team(pulling, puller)),
-        ), login), 200)
-    }
-
-    private fun scores() = jdbc.queryForList(
-        "SELECT score FROM match_teams WHERE match_id = ? ORDER BY position", Int::class.java, matchId,
-    )
-
-    private fun event(type: String, from: UUID, to: UUID? = null) =
-        mapOf("type" to type, "eventId" to UUID.randomUUID(), "occurredAt" to at.toString()) +
-            if (to == null) mapOf("participantId" to from) else mapOf("fromParticipantId" to from, "toParticipantId" to to)
-
-    private fun batch(base: JsonNode, vararg events: Map<String, Any>) =
-        mapOf("expectedLastSequenceNumber" to base["lastSequenceNumber"].asInt(),
-            "expectedLogRevision" to base["logRevision"].asLong(), "events" to events.toList())
-
-    private fun count(table: String) =
-        jdbc.queryForObject("SELECT count(*) FROM $table WHERE match_id = ?", Int::class.java, matchId)
-
-    private fun response(reply: HttpResponse<String>, status: Int): JsonNode {
-        assertEquals(status, reply.statusCode(), reply.body())
-        return mapper.readTree(reply.body())
-    }
-
-    private fun send(method: String, path: String, body: Any? = null, session: AuthLoginResult? = null): HttpResponse<String> {
-        val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path")).timeout(Duration.ofSeconds(15))
-            .header("X-UltiStats-Point-Lineups", "4")
-        if (session != null) {
-            val context = session.context
-            request.header("X-UltiStats-Installation-Id", context.installationId.toString())
-                .header("X-UltiStats-Account-Id", context.account!!.id.toString())
-                .header("X-UltiStats-Session-Id", context.sessionId.toString())
-            var cookie = "ULTISTATS_LOOPBACK_SESSION=${session.credential}"
-            if (method != "GET") {
-                val csrf = send("GET", "/api/v1/auth/csrf", session = session)
-                cookie += "; " + csrf.headers().firstValue("Set-Cookie").orElseThrow().substringBefore(';')
-                request.header("X-CSRF-TOKEN", response(csrf, 200)["token"].asText())
-            }
-            request.header("Cookie", cookie)
-        }
-        val publisher = if (body == null) HttpRequest.BodyPublishers.noBody()
-        else {
-            request.header("Content-Type", "application/json")
-            HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body))
-        }
-        return http.send(request.method(method, publisher).build(), HttpResponse.BodyHandlers.ofString())
     }
 }

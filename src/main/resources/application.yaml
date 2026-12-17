@@ -32,6 +32,7 @@ ultistats:
   match:
     engine:
       pilot:
+        mode: ${ULTISTATS_MATCH_ENGINE_PILOT_MODE:first-point}
         match-id: ${ULTISTATS_MATCH_ENGINE_PILOT_MATCH_ID:}
         pulling-team-id: ${ULTISTATS_MATCH_ENGINE_PILOT_PULLING_TEAM_ID:}
   csv-import:

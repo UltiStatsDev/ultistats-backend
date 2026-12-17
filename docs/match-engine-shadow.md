@@ -72,3 +72,20 @@ The v2 conflict response includes the event ID and index. Engine rejections use
 an unavailable decision. `MATCH_ENGINE_PILOT_SCOPE` covers other append paths,
 direct event edits, deletions, point journal corrections and attempts outside the opening. The chosen match has no legacy append
 fallback. Guarded v2 Undo remains available.
+
+### Multiple points in the closed profile
+
+The closed profile can set `ULTISTATS_MATCH_ENGINE_PILOT_MODE=full-match`.
+The match and first pulling team UUIDs are still required. This mode applies
+Engine 0.4.2 to multiple points and guarded v2 Undo. It covers PULL, BRICK,
+PICKUP, PASS, INCOMPLETE_PASS, POSSESSION_SET, known substitutions, GOAL,
+timeouts and legacy announcement markers. Other event kinds fail closed until
+a matching Engine package and adapter support them.
+
+The active journal is reconstructed with its committed point lineups. A point
+opened by an earlier candidate in the same batch uses Engine local-lineup
+semantics if its lineup is absent. A committed point with a confirmed lineup
+checks that point's own players. A missing confirmed lineup on an otherwise
+known point uses the match roster. Nothing is written if a later candidate is
+rejected. Normal configurations and the earlier first-point mode keep their
+existing scope.

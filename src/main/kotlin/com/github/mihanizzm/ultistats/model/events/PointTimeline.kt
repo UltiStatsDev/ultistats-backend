@@ -54,8 +54,11 @@ object PointTimeline {
         return groups
     }
 
-    private fun open(matchId: UUID, number: Int, openingEventId: UUID?): PointBoundary {
+    internal fun pointId(matchId: UUID, openingEventId: UUID?): UUID {
         val key = "ultistats:point:v1:$matchId:${openingEventId ?: "first"}"
-        return PointBoundary(UUID.nameUUIDFromBytes(key.toByteArray(UTF_8)), number, openingEventId)
+        return UUID.nameUUIDFromBytes(key.toByteArray(UTF_8))
     }
+
+    private fun open(matchId: UUID, number: Int, openingEventId: UUID?): PointBoundary =
+        PointBoundary(pointId(matchId, openingEventId), number, openingEventId)
 }
