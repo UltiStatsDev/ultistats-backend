@@ -76,7 +76,7 @@ class PointLineupService(
         val points = PointTimeline.from(match.id, match.status, journal)
         val byPoint = PointTimeline.eventsByPoint(points, journal)
         val introduced = lineups.introducedSlots(matchId).groupBy { it.pointId }
-        val correctionsEnabled = writesEnabled && !enginePilot.selects(matchId)
+        val correctionsEnabled = writesEnabled && !enginePilot.locksDirectEdits(match)
         return PointLineupsResponse(
             match.eventLogRevision, writesEnabled, policy.substitutionsWriteEnabled, policy.incomingReservesWriteEnabled,
             nextLineupEditsWriteEnabled = writesEnabled,
@@ -98,6 +98,7 @@ class PointLineupService(
     @Transactional
     fun confirm(
         matchId: UUID, pointId: UUID, request: ConfirmPointLineupRequest, client: PointLineupClient = PointLineupClient.LEGACY,
+        engineVersion: String? = null,
     ): PointLineupResponse? {
         val match = matches.findByIdForUpdate(matchId) ?: return null
         policy.requireSubstitutionReadClient(matchId, client)
@@ -145,6 +146,7 @@ class PointLineupService(
             conflict(detail)
         }
         if (!writesEnabled) reject(PointLineupProblemCode.POINT_LINEUP_WRITE_DISABLED, "Point lineup writes are disabled")
+        enginePilot.clientProblem(engineVersion)?.let { reject(PointLineupProblemCode.MATCH_ENGINE_CLIENT_REQUIRED, it.detail) }
         if (expectedLineupRevision != null) {
             return editNext(match, point, selection, saved, introduced, expectedLineupRevision)
         }
@@ -168,7 +170,7 @@ class PointLineupService(
         matchId: UUID, pointId: UUID, request: PointStarterCorrectionRequest, client: PointLineupClient,
     ): PointStarterCorrectionResponse? {
         val match = matches.findByIdForUpdate(matchId) ?: return null
-        requireJournalCorrectionAllowed(matchId)
+        requireJournalCorrectionAllowed(match)
         val (point, correction, pointJournal, slots) = prepareStarterCorrection(match, pointId, request, client)
         protectApprovedPoint(matchId, pointId)
         lineups.replaceStarter(matchId, pointId, request.fromParticipantId, request.toParticipantId)
@@ -191,7 +193,7 @@ class PointLineupService(
         matchId: UUID, pointId: UUID, request: UnknownEventCorrectionRequest, client: PointLineupClient,
     ): UnknownEventCorrectionResponse? {
         val match = matches.findByIdForUpdate(matchId) ?: return null
-        requireJournalCorrectionAllowed(matchId)
+        requireJournalCorrectionAllowed(match)
         val (point, correction, pointJournal, slots) = prepareUnknownEventCorrection(match, pointId, request, client)
         val preview = correction.preview
         preview.starterCorrection?.let { lineups.replaceStarter(matchId, pointId, it.fromParticipantId, it.toParticipantId) }
@@ -201,9 +203,9 @@ class PointLineupService(
         )
     }
 
-    private fun requireJournalCorrectionAllowed(matchId: UUID) {
-        if (enginePilot.selects(matchId)) reject(
-            PointLineupProblemCode.MATCH_ENGINE_PILOT_SCOPE, "Journal corrections are disabled for the Match Engine pilot",
+    private fun requireJournalCorrectionAllowed(match: Match) {
+        if (enginePilot.locksDirectEdits(match)) reject(
+            PointLineupProblemCode.MATCH_ENGINE_PILOT_SCOPE, "Direct corrections cannot rewrite this Match Engine journal",
         )
     }
 
@@ -550,7 +552,7 @@ class PointLineupService(
 
 enum class PointLineupProblemCode {
     INVALID_REQUEST, EVENT_LOG_STALE, POINT_LINEUP_CONFLICT, POINT_LINEUP_WRITE_DISABLED, POINT_LINEUP_CLIENT_REQUIRED,
-    POINT_SUBSTITUTION_WRITE_DISABLED, POINT_SUBSTITUTION_CONFLICT, POSSESSION_CHANGE_WRITE_DISABLED, MATCH_ENGINE_PILOT_SCOPE,
+    POINT_SUBSTITUTION_WRITE_DISABLED, POINT_SUBSTITUTION_CONFLICT, POSSESSION_CHANGE_WRITE_DISABLED, MATCH_ENGINE_PILOT_SCOPE, MATCH_ENGINE_CLIENT_REQUIRED,
 }
 
 class PointLineupRejectedException(

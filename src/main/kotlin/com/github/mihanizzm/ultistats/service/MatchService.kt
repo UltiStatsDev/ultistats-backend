@@ -42,9 +42,13 @@ interface MatchService {
     fun recalculateScore(matchId: UUID)
     fun storeEventScore(matchId: UUID, scores: Map<UUID, Int>)
 
-    fun startMatch(matchId: UUID, timestamp: Instant, client: PointLineupClient = PointLineupClient.LEGACY): MatchCommandResult<Match>
+    fun startMatch(
+        matchId: UUID, timestamp: Instant, client: PointLineupClient = PointLineupClient.LEGACY, engineVersion: String? = null,
+    ): MatchCommandResult<Match>
 
-    fun endMatch(matchId: UUID, timestamp: Instant, client: PointLineupClient = PointLineupClient.LEGACY): MatchCommandResult<Match>
+    fun endMatch(
+        matchId: UUID, timestamp: Instant, client: PointLineupClient = PointLineupClient.LEGACY, engineVersion: String? = null,
+    ): MatchCommandResult<Match>
 
     fun getForUpdate(matchId: UUID): Match?
 }

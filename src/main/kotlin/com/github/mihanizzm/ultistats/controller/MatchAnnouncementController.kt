@@ -96,7 +96,9 @@ class MatchAnnouncementController(private val announcements: MatchAnnouncementSe
         @PathVariable matchId: UUID,
         @RequestBody request: StartAnnouncementRequest,
         servletRequest: HttpServletRequest,
-    ): ResponseEntity<*> = when (val result = announcements.start(matchId, request.id, request.teamId, request.startedAt)) {
+    ): ResponseEntity<*> = when (val result = announcements.start(
+        matchId, request.id, request.teamId, request.startedAt, servletRequest.matchEngineVersion(),
+    )) {
         is MatchCommandResult.Success -> ResponseEntity.status(
             if (result.value.created) HttpStatus.CREATED else HttpStatus.OK,
         ).body(result.value.interval.toResponse())
@@ -122,7 +124,7 @@ class MatchAnnouncementController(private val announcements: MatchAnnouncementSe
         @PathVariable id: UUID,
         @RequestBody request: EndAnnouncementRequest,
         servletRequest: HttpServletRequest,
-    ): ResponseEntity<*> = when (val result = announcements.end(matchId, id, request.endedAt)) {
+    ): ResponseEntity<*> = when (val result = announcements.end(matchId, id, request.endedAt, servletRequest.matchEngineVersion())) {
         is MatchCommandResult.Success -> ResponseEntity.ok(result.value.toResponse())
         else -> rejection(result, servletRequest)
     }
@@ -154,7 +156,7 @@ class MatchAnnouncementController(private val announcements: MatchAnnouncementSe
         servletRequest: HttpServletRequest,
     ): ResponseEntity<*> {
         val actor = (servletRequest.getAttribute(AuthPrincipal::class.java.name) as? AuthPrincipal)?.accountId
-        return when (val result = announcements.cancel(matchId, id, actor)) {
+        return when (val result = announcements.cancel(matchId, id, actor, servletRequest.matchEngineVersion())) {
             is MatchCommandResult.Success -> ResponseEntity.ok(AnnouncementCancellationResponse(id, result.value))
             else -> rejection(result, servletRequest)
         }

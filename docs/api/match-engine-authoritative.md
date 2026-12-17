@@ -1,0 +1,32 @@
+# Match Engine on hosted testing
+
+The Backend enables authoritative Match Engine 0.5.1 with the application process
+environment variable `ULTISTATS_MATCH_ENGINE_AUTHORITATIVE_ENABLED=true`. Build
+with the pinned local Maven package using the Gradle setup in
+[Match Engine shadow comparison](../match-engine-shadow.md). Startup requires
+the packaged adapters. Leave both `ULTISTATS_MATCH_ENGINE_PILOT_MATCH_ID` and
+`ULTISTATS_MATCH_ENGINE_PILOT_PULLING_TEAM_ID` unset for this mode, and set
+`ULTISTATS_MATCH_ENGINE_SHADOW_ENABLED=false`. The authoritative flag defaults to
+false. It does not replace the existing capabilities, write flags or permissions.
+
+Successful `GET /api/v2/matches/{matchId}/events` responses include
+`X-UltiStats-Match-Engine-Mode` with `off`, `pilot` or `authoritative`.
+The authoritative response also includes
+`X-UltiStats-Match-Engine-Version: 0.5.1`. The append view (`?view=append`)
+has the same headers and works for matches with approved completion. The
+canonical v3 history still supplies the complete ordered view of those matches.
+
+Send the advertised version in `X-UltiStats-Match-Engine-Version` for new v2
+batch and live Undo commands, and for v1 match start/finish, point result,
+next-point lineup confirmation/edit, and live announcement start/end/cancel.
+Missing or mismatched versions yield `409 MATCH_ENGINE_CLIENT_REQUIRED`.
+Existing exact receipt paths keep their authentication, capability and
+idempotency requirements, with no version header needed. Direct v1 event
+mutations cannot write a live authoritative event journal. Ordinary finished
+match corrections and completion keep their existing API.
+
+The first PULL chooses the side from its actor in the match roster or confirmed
+lineup, including in an atomic batch. Following a point the Engine determines
+the next side. The ordinary HALF_END choice remains available. Journal reads
+preserve the stored history. If the Engine cannot restore a historical prefix,
+the request fails before writing.

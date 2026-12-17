@@ -16,12 +16,17 @@ import com.github.mihanizzm.ultistats.service.result.MatchCommandResult
 import java.util.UUID
 
 interface EventService {
-    fun undo(matchId: UUID, request: UndoEventRequest, client: PointLineupClient = PointLineupClient.LEGACY): UndoCommandResult
+    fun undo(
+        matchId: UUID, request: UndoEventRequest, client: PointLineupClient = PointLineupClient.LEGACY, engineVersion: String? = null,
+    ): UndoCommandResult
     fun undoOutcome(matchId: UUID, commandId: UUID): UndoCommandResponse?
 
-    fun appendBatch(matchId: UUID, request: CreateEventBatchRequest, client: PointLineupClient = PointLineupClient.LEGACY): EventBatchResult
+    fun appendBatch(
+        matchId: UUID, request: CreateEventBatchRequest, client: PointLineupClient = PointLineupClient.LEGACY,
+        engineVersion: String? = null,
+    ): EventBatchResult
     fun putPointResult(
-        matchId: UUID, pointId: UUID, request: PutPointResultRequest, client: PointLineupClient,
+        matchId: UUID, pointId: UUID, request: PutPointResultRequest, client: PointLineupClient, engineVersion: String? = null,
     ): MatchCommandResult<PointResultResponse>
 
     fun snapshot(matchId: UUID, client: PointLineupClient = PointLineupClient.LEGACY, appendOnly: Boolean = false): EventLogResponse?

@@ -42,7 +42,7 @@ class UndoCommandController(private val events: EventService) {
     )
     @PointResultCommand
     fun undo(@PathVariable matchId: UUID, @RequestBody body: UndoEventRequest, request: HttpServletRequest): ResponseEntity<*> =
-        when (val result = events.undo(matchId, body, request.pointLineupClient())) {
+        when (val result = events.undo(matchId, body, request.pointLineupClient(), request.matchEngineVersion())) {
             UndoCommandResult.NotFound -> notFound(request, "Match not found")
             is UndoCommandResult.Invalid -> problem(result.problem, HttpStatus.BAD_REQUEST, request)
             is UndoCommandResult.Conflict -> problem(result.problem, HttpStatus.CONFLICT, request)

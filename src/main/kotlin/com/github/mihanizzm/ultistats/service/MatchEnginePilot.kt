@@ -2,9 +2,12 @@ package com.github.mihanizzm.ultistats.service
 
 import com.github.mihanizzm.ultistats.factory.EventActorSnapshot
 import com.github.mihanizzm.ultistats.model.Match
+import com.github.mihanizzm.ultistats.model.MatchStatus
 import com.github.mihanizzm.ultistats.model.PointLineup
 import com.github.mihanizzm.ultistats.model.PointLineupPlayer
+import com.github.mihanizzm.ultistats.model.events.Event
 import com.github.mihanizzm.ultistats.model.events.EventType
+import com.github.mihanizzm.ultistats.model.events.OnePlayerEvent
 import com.github.mihanizzm.ultistats.model.events.PointTimeline
 import com.github.mihanizzm.ultistats.model.events.StoredEvent
 import com.github.mihanizzm.ultistats.repository.jpa.IntroducedPointSlot
@@ -12,6 +15,7 @@ import com.github.mihanizzm.ultistats.validation.match.MatchProblem
 import com.github.mihanizzm.ultistats.validation.match.MatchProblemCode
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.ObjectProvider
+import org.springframework.beans.factory.SmartInitializingSingleton
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Component
 import java.time.Instant
@@ -49,22 +53,50 @@ class MatchEnginePilot internal constructor(
     @Value("\${ultistats.match.engine.pilot.match-id:}") matchId: String,
     @Value("\${ultistats.match.engine.pilot.pulling-team-id:}") pullingTeamId: String,
     @Value("\${ultistats.match.engine.pilot.mode:first-point}") mode: String,
+    @Value("\${ultistats.match.engine.authoritative.enabled:false}") private val authoritative: Boolean,
     private val rules: ObjectProvider<PilotRules>,
-) {
+    private val announcementRules: ObjectProvider<AnnouncementPilotRules>,
+) : SmartInitializingSingleton {
     private val match = matchId.configuredId()
     private val pullingTeam = pullingTeamId.configuredId()
-    private val fullMatch = mode == "full-match"
+    private val fullMatch = authoritative || mode == "full-match"
     private val log = LoggerFactory.getLogger(javaClass)
 
     init {
         require(mode in setOf("first-point", "full-match")) { "Unknown Match Engine pilot mode" }
-        require(!fullMatch || match != null) { "Full-match pilot requires an explicit match UUID" }
+        require(mode != "full-match" || match != null) { "Full-match pilot requires an explicit match UUID" }
+        require(!authoritative || match == null) { "Authoritative mode and a UUID pilot cannot run together" }
         require((match == null) == (pullingTeam == null)) { "Match Engine pilot requires both match and pulling team UUIDs" }
     }
 
-    internal fun selects(id: UUID): Boolean = id == match
+    override fun afterSingletonsInstantiated() {
+        check(!authoritative || (rules.ifAvailable != null && announcementRules.ifAvailable != null)) {
+            "Authoritative Match Engine requires the pinned JVM $VERSION adapters"
+        }
+    }
+
+    internal fun discoveryMode(id: UUID): String = when {
+        authoritative -> "authoritative"
+        isUuidPilot(id) -> "pilot"
+        else -> "off"
+    }
+
+    internal fun clientProblem(version: String?): MatchProblem? =
+        if (authoritative && version != VERSION) MatchProblem(
+            MatchProblemCode.MATCH_ENGINE_CLIENT_REQUIRED, "Match Engine client required",
+            "New authoritative writes require Match Engine $VERSION",
+        ) else null
+
+    internal fun isUuidPilot(id: UUID): Boolean = id == match
+
+    internal fun selects(id: UUID): Boolean = authoritative || isUuidPilot(id)
+
+    internal fun locksDirectEdits(match: Match): Boolean =
+        isUuidPilot(match.id) || authoritative && match.status == MatchStatus.IN_PROGRESS
 
     internal fun selectsFullMatch(id: UUID): Boolean = selects(id) && fullMatch
+
+    internal fun locksFullMatch(match: Match): Boolean = fullMatch && locksDirectEdits(match)
 
     internal fun decidesTeamRelation(id: UUID, type: EventType): Boolean =
         selects(id) && (type == EventType.PASS || type == EventType.GOAL ||
@@ -77,6 +109,7 @@ class MatchEnginePilot internal constructor(
 
     internal fun open(
         match: Match, journal: ConfirmedJournal?, committed: List<StoredEvent>, actors: EventActorSnapshot?,
+        pending: List<Event> = emptyList(),
     ): PilotBatch? {
         val lineups = journal?.shadowLineups.orEmpty()
         if (!fullMatch) {
@@ -91,8 +124,15 @@ class MatchEnginePilot internal constructor(
         val roster = journal?.shadowRoster ?: actors?.playerTeams(Int.MAX_VALUE) ?: return null
         val unknown = if (fullMatch) journal?.shadowUnknownTeams ?: actors?.unknownTeams.orEmpty() else emptyMap()
         val teams = (roster.values + unknown.values).toSet()
-        val pulling = requireNotNull(pullingTeam)
-        if (teams.size != 2 || pulling !in teams) return null
+        if (teams.size != 2) return null
+        val pulling = if (authoritative) {
+            // An accepted score establishes the following side. Only the opening boundary is chosen here.
+            val initialPull = (committed.asSequence().map { it.event } + pending.asSequence())
+                .takeWhile { !it.type.closesPoint }
+                .firstOrNull { it.type == EventType.PULL } as? OnePlayerEvent
+            if (initialPull == null) teams.min() else actors?.teams?.get(initialPull.participant) ?: return null
+        } else requireNotNull(pullingTeam)
+        if (pulling !in teams) return null
         val startedAt = match.effectiveStartedAt ?: return null
         val input = PilotOpening(pulling, teams.single { it != pulling }, roster, match.id, fullMatch,
             lineups, unknown, journal?.shadowIntroducedSlots.orEmpty(), startedAt)
@@ -145,11 +185,12 @@ class MatchEnginePilot internal constructor(
         require(it.toString().equals(this, ignoreCase = true)) { "Match Engine pilot requires canonical UUIDs" }
     }
 
-    private companion object {
-        val opening = listOf(EventType.PULL, EventType.PICKUP, EventType.PASS, EventType.GOAL)
-        val defensivePlays = setOf(EventType.BLOCK, EventType.INTERCEPTION, EventType.CALLAHAN)
-        val historicalBlocks = setOf(EventType.BLOCK_MARKER, EventType.BLOCK_FIELD)
-        val supportedPlays = opening.toSet() + defensivePlays + historicalBlocks + setOf(
+    companion object {
+        const val VERSION = "0.5.1"
+        private val opening = listOf(EventType.PULL, EventType.PICKUP, EventType.PASS, EventType.GOAL)
+        private val defensivePlays = setOf(EventType.BLOCK, EventType.INTERCEPTION, EventType.CALLAHAN)
+        private val historicalBlocks = setOf(EventType.BLOCK_MARKER, EventType.BLOCK_FIELD)
+        private val supportedPlays = opening.toSet() + defensivePlays + historicalBlocks + setOf(
             EventType.BRICK, EventType.INCOMPLETE_PASS, EventType.POSSESSION_SET, EventType.PLAYER_SUBSTITUTION,
             EventType.TIMEOUT_START, EventType.TIMEOUT_END, EventType.ANNOUNCEMENT_START, EventType.ANNOUNCEMENT_END,
             EventType.HALFTIME_START, EventType.HALFTIME_END, EventType.POINT_RESULT,

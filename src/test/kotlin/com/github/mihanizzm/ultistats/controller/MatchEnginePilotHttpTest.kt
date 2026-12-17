@@ -124,9 +124,12 @@ abstract class MatchEnginePilotFixture {
         return mapper.readTree(reply.body())
     }
 
-    protected fun send(method: String, path: String, body: Any? = null, session: AuthLoginResult? = null): HttpResponse<String> {
+    protected fun send(
+        method: String, path: String, body: Any? = null, session: AuthLoginResult? = null, engineVersion: String? = null,
+    ): HttpResponse<String> {
         val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path")).timeout(Duration.ofSeconds(15))
             .header("X-UltiStats-Point-Lineups", "4")
+        engineVersion?.let { request.header("X-UltiStats-Match-Engine-Version", it) }
         if (session != null) {
             val context = session.context
             request.header("X-UltiStats-Installation-Id", context.installationId.toString())
