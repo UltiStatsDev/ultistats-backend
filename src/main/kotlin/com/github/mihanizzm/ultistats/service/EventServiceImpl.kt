@@ -375,6 +375,11 @@ class EventServiceImpl(
     ): AppendResult {
         val pilot = enginePilot.selects(match.id)
         if (pilot && !pilotRoute) return AppendResult.Rejected(EventCommandResult.Conflict(enginePilot.scopeProblem()), 0)
+        if (enginePilot.selectsFullMatch(match.id) && announcements.list(match.id).any { it.endedAt == null }) {
+            return AppendResult.Rejected(EventCommandResult.Conflict(MatchProblem(
+                MatchProblemCode.ANNOUNCEMENT_ALREADY_OPEN, "Announcement conflict", "The standalone announcement is still open",
+            )), 0)
+        }
         val policyMatch = match.toPolicyMatch(active)
         val lineup = pointLineups.journal(match.id)
         val prefix = active.map { it.toStored() }.toMutableList()
