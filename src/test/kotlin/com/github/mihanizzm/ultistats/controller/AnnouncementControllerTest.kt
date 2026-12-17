@@ -313,6 +313,14 @@ open class AnnouncementWriteDisabledTest : AnnouncementHttpFixture() {
                     "$ANNOUNCEMENT_CANCEL_ENABLED_HEADER"))
             .andExpect(header().string(ANNOUNCEMENT_START_ENABLED_HEADER, "false"))
 
+        rawMvc.perform(get("/api/v2/matches/${match.id}/events?view=append").header(HttpHeaders.ORIGIN, approvedOrigin))
+            .andExpect(status().isOk)
+            .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, approvedOrigin))
+            .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS,
+                "$ANNOUNCEMENT_START_ENABLED_HEADER, $ANNOUNCEMENT_STATISTICS_HEADER, $POSSESSION_CHANGE_ENABLED_HEADER, " +
+                    "$ANNOUNCEMENT_CANCEL_ENABLED_HEADER, $MATCH_ENGINE_MODE_HEADER, $MATCH_ENGINE_VERSION_HEADER"))
+            .andExpect(header().string(MATCH_ENGINE_MODE_HEADER, "off"))
+
         val body = mapOf("id" to id, "startedAt" to at)
         assertEquals(list().single(), command(route, body, 200))
         val rejected = command(route, body + ("id" to UUID.randomUUID()), 409)
