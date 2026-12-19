@@ -36,7 +36,7 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
             val read = send("GET", "${journal(id)}?view=append")
             assertEquals(200, read.statusCode())
             assertEquals("authoritative", read.headers().firstValue("X-UltiStats-Match-Engine-Mode").orElse(null))
-            assertEquals("0.5.1", read.headers().firstValue("X-UltiStats-Match-Engine-Version").orElse(null))
+            assertEquals("0.5.3", read.headers().firstValue("X-UltiStats-Match-Engine-Version").orElse(null))
             problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "/api/v1/matches/$id/start", time(), null), 409)
             response(call("POST", "/api/v1/matches/$id/start", time()), 200)
         }
@@ -51,7 +51,7 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
         assertEquals(wrongSide.getValue("eventId").toString(), wrong["eventId"].asText())
         assertEquals(firstBase, read(first))
         val request = batch(firstBase, *opening)
-        problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "$firstPath/batch", request, "0.5.0"), 409)
+        problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "$firstPath/batch", request, "0.5.2"), 409)
         assertEquals(firstBase, read(first))
         val original = response(call("POST", "$firstPath/batch", request), 201)
         assertEquals(original, response(call("POST", "$firstPath/batch", request, null), 200))
@@ -179,7 +179,7 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
         val append = send("GET", "${journal(id)}?view=append")
         val appendJournal = response(append, 200)
         assertEquals("authoritative", append.headers().firstValue(MATCH_ENGINE_MODE_HEADER).orElse(null))
-        assertEquals("0.5.1", append.headers().firstValue(MATCH_ENGINE_VERSION_HEADER).orElse(null))
+        assertEquals("0.5.3", append.headers().firstValue(MATCH_ENGINE_VERSION_HEADER).orElse(null))
         assertEquals(3, appendJournal["events"].size())
         response(send("GET", journal(id).replace("/v2/", "/v3/")), 200)
     }
@@ -187,13 +187,130 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
     private fun newMatch(): UUID = UUID.fromString(response(call("POST", "/api/v1/matches",
         mapOf("teamIds" to listOf(receiving, pulling), "playersPerTeam" to 2)), 201)["id"].asText())
 
+    @Test
+    fun `match wide unknown can give and receive passes and goals with or without a confirmed lineup`() {
+        val id = newMatch()
+        val matchPath = "/api/v1/matches/$id"
+        val card = response(send("GET", matchPath), 200)
+        val unknowns = card["teams"].single { it["teamId"].asText() == receiving.toString() }["participants"]
+            .filter { it["kind"].asText() == "UNKNOWN" }.map { UUID.fromString(it["participantId"].asText()) }
+        val unknown = unknowns.first()
+        response(call("POST", "$matchPath/start", time()), 200)
+        val lineups = response(send("GET", "$matchPath/point-lineups"), 200)
+        val selection = mapOf("expectedLogRevision" to 0, "teams" to listOf(
+            mapOf("teamId" to receiving, "entries" to listOf(receiver, scorer).map { mapOf("kind" to "PLAYER", "participantId" to it) }),
+            mapOf("teamId" to pulling, "entries" to listOf(puller, pullingTeammate).map { mapOf("kind" to "PLAYER", "participantId" to it) }),
+        ))
+        response(call("PUT", "$matchPath/point-lineups/${lineups["points"].last()["pointId"].asText()}", selection), 200)
+        val opening = arrayOf(event("PULL", puller), event("PICKUP", receiver),
+            event("PASS", receiver, unknown), event("PASS", unknown, scorer), event("GOAL", scorer, unknown))
+        val accepted = response(call("POST", "${journal(id)}/batch", batch(read(id), *opening)), 201)
+        assertEquals(opening.map { it.getValue("eventId").toString() }, accepted["events"].map { it["id"].asText() })
+        val next = response(send("GET", "$matchPath/point-lineups"), 200)["points"].last()
+        assertEquals(true, next["lineup"].isNull)
+        val nextPlay = arrayOf(event("PULL", receiver), event("PICKUP", puller), event("INCOMPLETE_PASS", puller),
+            event("PICKUP", unknown), event("PASS", unknown, receiver), event("PASS", receiver, unknown),
+            event("GOAL", unknown, scorer))
+        response(call("POST", "${journal(id)}/batch", batch(read(id), *nextPlay)), 201)
+        val finalCard = response(send("GET", matchPath), 200)
+        assertEquals(2, finalCard["teams"].single { it["teamId"].asText() == receiving.toString() }["teamScore"].asInt())
+        assertEquals(unknowns, finalCard["teams"].single { it["teamId"].asText() == receiving.toString() }["participants"]
+            .filter { it["kind"].asText() == "UNKNOWN" }.map { UUID.fromString(it["participantId"].asText()) })
+        val base = read(id)
+        val third = arrayOf(event("PULL", receiver), event("PICKUP", puller))
+        problem("MATCH_ENGINE_PILOT_REJECTED", call("POST", "${journal(id)}/batch",
+            batch(base, *third, event("PASS", puller, unknown))), 409)
+        problem("INVALID_REQUEST", call("POST", "${journal(id)}/batch",
+            batch(base, *third, event("GOAL", puller, puller))), 400)
+        assertEquals(base, read(id))
+        response(call("POST", "$matchPath/end", mapOf("timestamp" to at.plusSeconds(1).toString())), 200)
+        val statistics = response(send("GET", "$matchPath/statistics"), 200)
+        val attack = statistics["teams"].single { it["teamId"].asText() == receiving.toString() }
+        assertEquals(2, attack["attack"]["score"].asInt())
+        val unknownStats = attack["participants"].single { it["participantId"].asText() == unknown.toString() }["attack"]
+        assertEquals(3, unknownStats["passes"].asInt())
+        assertEquals(3, unknownStats["catches"].asInt())
+        assertEquals(1, unknownStats["goals"].asInt())
+        assertEquals(1, unknownStats["assists"].asInt())
+    }
+
+    @Test
+    fun `open standalone interval permits gameplay and undo preserves the original high water`() {
+        val id = newMatch()
+        val path = journal(id)
+        response(call("POST", "/api/v1/matches/$id/start", time()), 200)
+        val pull = event("PULL", puller)
+        val pickup = event("PICKUP", receiver)
+        val pass = event("PASS", receiver, scorer)
+        response(call("POST", "$path/batch", batch(read(id), pull, pickup, pass)), 201)
+        val base = read(id)
+        val announcement = UUID.randomUUID()
+        val announcements = "/api/v1/matches/$id/announcements"
+        val start = mapOf("id" to announcement, "startedAt" to at.toString())
+        response(call("POST", announcements, start), 201)
+        val pending = batch(base, event("BLOCK", scorer, puller) + ("occurredAt" to at.plusSeconds(2).toString()))
+        problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "$path/batch", pending, "0.5.2"), 409)
+        assertEquals(base, read(id))
+        val applied = response(call("POST", "$path/batch", pending), 201)
+        assertEquals(applied, response(call("POST", "$path/batch", pending, null), 200))
+        val canonical = read(id)
+        val command = UUID.randomUUID()
+        val undo = mapOf("commandId" to command, "expectedLastEventId" to canonical["events"].last()["id"].asText(),
+            "expectedLogRevision" to canonical["logRevision"].asLong())
+        val receipt = response(call("POST", "$path/undo", undo), 200)
+        assertEquals("APPLIED", receipt["outcome"].asText())
+        assertEquals(receipt, response(call("GET", "$path/undo/$command", null, null), 200))
+        val next = read(id)
+        assertEquals(canonical["lastSequenceNumber"], next["lastSequenceNumber"])
+        assertEquals(receipt["resultLogRevision"], next["logRevision"])
+        val goal = event("GOAL", scorer, receiver) + ("occurredAt" to at.plusSeconds(3).toString())
+        val frozen = mapOf("expectedLastSequenceNumber" to canonical["lastSequenceNumber"].asInt(),
+            "expectedLogRevision" to receipt["resultLogRevision"].asLong(), "events" to listOf(goal))
+        response(call("POST", "$path/batch", frozen), 201)
+        val nextRally = arrayOf(event("PULL", receiver), event("PICKUP", puller), event("CALLAHAN", puller, scorer))
+            .map { it + ("occurredAt" to at.plusSeconds(4).toString()) }.toTypedArray()
+        response(call("POST", "$path/batch", batch(read(id), *nextRally)), 201)
+        assertEquals(true, response(send("GET", announcements), 200).single()["endedAt"].isNull)
+        val end = mapOf("endedAt" to at.plusSeconds(5).toString())
+        val ended = response(call("POST", "$announcements/$announcement/end", end), 200)
+        assertEquals(ended, response(call("POST", "$announcements/$announcement/end", end, null), 200))
+        val statistics = response(call("GET", "/api/v1/matches/$id/statistics", null, null), 200)
+        assertEquals(2, statistics["teams"].single { it["teamId"].asText() == receiving.toString() }["attack"]["score"].asInt())
+        assertEquals(1, statistics["announcements"]["count"].asInt())
+        assertEquals(5_000, statistics["announcements"]["durationMs"].asInt())
+    }
+
+    @Test
+    fun `point result while standalone is open leaves it open until finish`() {
+        val id = newMatch()
+        val matchPath = "/api/v1/matches/$id"
+        response(call("POST", "$matchPath/start", time()), 200)
+        val announcements = "$matchPath/announcements"
+        val announcement = UUID.randomUUID()
+        response(call("POST", announcements, mapOf("id" to announcement, "startedAt" to at.toString())), 201)
+        val point = response(send("GET", "$matchPath/point-lineups"), 200)["points"].last()["pointId"].asText()
+        val path = "$matchPath/point-lineups/$point/result"
+        val marker = UUID.randomUUID()
+        val result = mapOf("operationId" to marker, "scoringTeamId" to receiving,
+            "expectedLogRevision" to 0, "expectedLastSequenceNumber" to 0)
+        response(call("PUT", path, result), 200)
+        response(call("PUT", path, result, null), 200)
+        assertEquals(true, response(send("GET", announcements), 200).single()["endedAt"].isNull)
+        val finish = java.time.Instant.now().plusSeconds(5).toString()
+        response(call("POST", "$matchPath/end", mapOf("timestamp" to finish)), 200)
+        val interval = response(send("GET", announcements), 200).single()
+        assertEquals(announcement.toString(), interval["id"].asText())
+        assertEquals(finish, interval["endedAt"].asText())
+        assertEquals(listOf(marker.toString()), read(id)["events"].map { it["id"].asText() })
+    }
+
     private fun journal(id: UUID) = "/api/v2/matches/$id/events"
     private fun read(id: UUID) = response(send("GET", journal(id)), 200)
     private fun time() = mapOf("timestamp" to at.toString())
     private fun team(type: String, id: UUID) =
         mapOf("type" to type, "eventId" to UUID.randomUUID(), "teamId" to id, "occurredAt" to at.toString())
 
-    private fun call(method: String, path: String, body: Any? = null, version: String? = "0.5.1") =
+    private fun call(method: String, path: String, body: Any? = null, version: String? = "0.5.3") =
         send(method, path, body, login, engineVersion = version)
 
     private fun problem(code: String, reply: java.net.http.HttpResponse<String>, status: Int): JsonNode =

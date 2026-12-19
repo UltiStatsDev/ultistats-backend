@@ -35,7 +35,6 @@ import com.github.mihanizzm.ultistats.realtime.MatchRealtimePublisher
 import com.github.mihanizzm.ultistats.repository.jpa.PointCompletionApprovalRepository
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
 import com.github.mihanizzm.ultistats.repository.jpa.IntroducedPointSlot
-import com.github.mihanizzm.ultistats.repository.jpa.MatchAnnouncementRepository
 import com.github.mihanizzm.ultistats.shadow.CurrentDecision
 import com.github.mihanizzm.ultistats.shadow.MatchEngineShadow
 import com.github.mihanizzm.ultistats.service.result.EventCommandResult
@@ -81,7 +80,6 @@ class EventServiceImpl(
     private val objectMapper: ObjectMapper,
     private val possessionChangeWrites: PossessionChangeWrites,
     private val pointLineups: PointLineupEventPolicy,
-    private val announcements: MatchAnnouncementRepository,
     private val completionApprovals: PointCompletionApprovalRepository,
     private val completionHistory: PointCompletionHistoryService,
     private val clock: Clock,
@@ -161,9 +159,6 @@ class EventServiceImpl(
             return conflict(MatchProblemCode.POINT_RESULT_CONFLICT, "Only the current point can receive a result")
         }
         if (!eventFactory.hasTeam(matchId, teamId)) return invalid("The scoring team is not in this match")
-        if (announcements.list(matchId).any { it.endedAt == null }) {
-            return conflict(MatchProblemCode.POINT_RESULT_CONFLICT, "The standalone announcement is still open")
-        }
         val event = TeamEvent(teamId, clock.instant(), EventType.POINT_RESULT)
         val pending = PendingEvent(id, event, requestFingerprint = fingerprint)
         val actors = if (enginePilot.selectsFullMatch(matchId)) eventFactory.actorSnapshot(matchId) else null
@@ -383,11 +378,6 @@ class EventServiceImpl(
         val pilot = enginePilot.selects(match.id)
         val pilotRoute = route == AppendRoute.BATCH || route == AppendRoute.POINT_RESULT && enginePilot.selectsFullMatch(match.id)
         if (pilot && !pilotRoute) return AppendResult.Rejected(EventCommandResult.Conflict(enginePilot.scopeProblem()), 0)
-        if (enginePilot.selectsFullMatch(match.id) && announcements.list(match.id).any { it.endedAt == null }) {
-            return AppendResult.Rejected(EventCommandResult.Conflict(MatchProblem(
-                MatchProblemCode.ANNOUNCEMENT_ALREADY_OPEN, "Announcement conflict", "The standalone announcement is still open",
-            )), 0)
-        }
         val policyMatch = match.toPolicyMatch(active)
         val lineup = pointLineups.journal(match.id)
         val prefix = active.map { it.toStored() }.toMutableList()

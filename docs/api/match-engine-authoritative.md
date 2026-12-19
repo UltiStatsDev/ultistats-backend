@@ -1,6 +1,6 @@
 # Match Engine on hosted testing
 
-The Backend enables authoritative Match Engine 0.5.1 with the application process
+The Backend enables authoritative Match Engine 0.5.3 with the application process
 environment variable `ULTISTATS_MATCH_ENGINE_AUTHORITATIVE_ENABLED=true`. Build
 with the pinned local Maven package using the Gradle setup in
 [Match Engine shadow comparison](../match-engine-shadow.md). Startup requires
@@ -12,7 +12,7 @@ false. It does not replace the existing capabilities, write flags or permissions
 Successful `GET /api/v2/matches/{matchId}/events` responses include
 `X-UltiStats-Match-Engine-Mode` with `off`, `pilot` or `authoritative`.
 The authoritative response also includes
-`X-UltiStats-Match-Engine-Version: 0.5.1`. The append view (`?view=append`)
+`X-UltiStats-Match-Engine-Version: 0.5.3`. The append view (`?view=append`)
 has the same headers and works for matches with approved completion. The
 canonical v3 history still supplies the complete ordered view of those matches.
 
@@ -24,6 +24,12 @@ Existing exact receipt paths keep their authentication, capability and
 idempotency requirements, with no version header needed. Direct v1 event
 mutations cannot write a live authoritative event journal. Ordinary finished
 match corrections and completion keep their existing API.
+
+Standalone announcements are independent intervals. Their open state permits
+ordinary gameplay, Undo and point results; ending or cancelling an interval
+keeps its existing UUID and receipt. Gameplay phase restrictions, legacy
+announcement markers, timing statistics and automatic closure at match
+finish retain their existing semantics.
 
 The first PULL chooses the side from its actor in the match roster or confirmed
 lineup, including in an atomic batch. Following a point the Engine determines
