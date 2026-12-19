@@ -35,7 +35,7 @@ class MatchEngineAnnouncementHttpTest : MatchEnginePilotFixture() {
     private val route = "$v1/announcements"
 
     @Test
-    fun `standalone pause guards new input and preserves receipts and a two-clock cancellation`() {
+    fun `standalone interval permits new input and preserves receipts and a two-clock cancellation`() {
         assumeTrue(java.lang.Boolean.getBoolean("matchEngine.onClasspath"))
         confirmLineup()
         val before = response(send("GET", journal), 200)
@@ -54,13 +54,11 @@ class MatchEngineAnnouncementHttpTest : MatchEnginePilotFixture() {
         val pass = event("PASS", receiver, scorer) + ("occurredAt" to at.plusSeconds(5).toString())
         val command = batch(afterPickup, pass)
         problem("EVENT_LOG_STALE", response(send("POST", "$journal/batch", batch(before, pass), login), 409))
-        val paused = response(send("POST", "$journal/batch", command, login), 409)
-        problem("ANNOUNCEMENT_ALREADY_OPEN", paused)
-        assertEquals(pass.getValue("eventId").toString(), paused["eventId"].asText())
-        assertEquals(0, paused["eventIndex"].asInt())
+        val accepted = response(send("POST", "$journal/batch", command, login), 201)
+        val afterPass = response(send("GET", journal), 200)
+        assertTrue(response(send("GET", route), 200).single()["endedAt"].isNull)
         assertEquals(receipt, response(send("POST", "$journal/batch", opening, login), 200))
-        assertEquals(afterPickup, response(send("GET", journal), 200))
-        assertEquals(1, count("event_batch_receipts"))
+        assertEquals(2, count("event_batch_receipts"))
 
         val tooEarly = mapOf("endedAt" to startedAt.minusNanos(1))
         problem("INVALID_REQUEST", response(send("POST", "$route/$first/end", tooEarly, login), 400))
@@ -68,7 +66,7 @@ class MatchEngineAnnouncementHttpTest : MatchEnginePilotFixture() {
         val closed = response(send("POST", "$route/$first/end", end, login), 200)
         assertEquals(closed, response(send("POST", "$route/$first/end", end, login), 200))
         assertEquals(startedAt.toString(), closed["endedAt"].asText())
-        assertEquals(afterPickup, response(send("GET", journal), 200))
+        assertEquals(afterPass, response(send("GET", journal), 200))
 
         // Same start time as the preceding zero-length interval, but sorts before it by ID.
         val cancelled = UUID(0, 1)
@@ -83,8 +81,8 @@ class MatchEngineAnnouncementHttpTest : MatchEnginePilotFixture() {
         problem("ANNOUNCEMENT_CONFLICT", response(send("POST", route, secondStart, login), 409))
         assertEquals(1, count("match_announcement_cancellations"))
         assertEquals(listOf(closed), response(send("GET", route), 200).toList())
-        assertEquals(afterPickup, response(send("GET", journal), 200))
-        response(send("POST", "$journal/batch", command, login), 201)
+        assertEquals(afterPass, response(send("GET", journal), 200))
+        assertEquals(accepted, response(send("POST", "$journal/batch", command, login), 200))
         assertEquals(1, response(send("GET", "$v1/statistics", session = login), 200)["announcements"]["count"].asInt())
     }
 

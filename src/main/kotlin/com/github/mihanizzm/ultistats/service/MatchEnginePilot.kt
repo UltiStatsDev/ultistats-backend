@@ -186,7 +186,7 @@ class MatchEnginePilot internal constructor(
     }
 
     companion object {
-        const val VERSION = "0.5.1"
+        const val VERSION = "0.5.3"
         private val opening = listOf(EventType.PULL, EventType.PICKUP, EventType.PASS, EventType.GOAL)
         private val defensivePlays = setOf(EventType.BLOCK, EventType.INTERCEPTION, EventType.CALLAHAN)
         private val historicalBlocks = setOf(EventType.BLOCK_MARKER, EventType.BLOCK_FIELD)

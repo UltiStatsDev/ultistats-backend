@@ -125,7 +125,7 @@ class MatchEngineShadowIntegrationTest {
         if (enabled) {
             val location = Class.forName("org.ultistats.engine.MatchEngineKt").protectionDomain.codeSource.location.toURI()
             val sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(Path.of(location))))
-            assertEquals("8d32323b33427720dfddd359addae103e7286cf5a1a7587f558ab96c67acf744", sha256)
+            assertEquals("897f4996bcace360685dca79cd6e81b0d9cd189e887ec632fd6a7402a0217e8b", sha256)
         }
         val rows = mutableListOf<Map<String, Any?>>()
         var observed = 0

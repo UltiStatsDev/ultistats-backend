@@ -230,9 +230,6 @@ class PointLineupHttpTest {
         val announcements = "${fixture.matchPath}/announcements"
         val id = UUID.randomUUID()
         response(send("POST", announcements, mapOf("id" to id, "startedAt" to startedAt.plusSeconds(4)), login), 201)
-        assertEquals("POINT_RESULT_CONFLICT", close(5, 3, 409)["code"].asText())
-        assertTrue(get(announcements).single()["endedAt"].isNull)
-        response(send("POST", "$announcements/$id/end", mapOf("endedAt" to startedAt.plusSeconds(5)), login), 200)
         val future = eventBody(UUID.randomUUID(), "PASS", teammate, thrower) +
             ("occurredAt" to Instant.now().plusSeconds(3600).toString())
         response(send("POST", v1, future, login, capability = "4"), 201)
@@ -242,6 +239,8 @@ class PointLineupHttpTest {
         assertEquals("APPLIED", response(send("POST", "$v2/undo", undo(future, 4), login,
             capability = "4"), 200)["outcome"].asText())
         val applied = close(6, 5, 200)
+        assertTrue(get(announcements).single()["endedAt"].isNull)
+        response(send("POST", "$announcements/$id/end", mapOf("endedAt" to startedAt.plusSeconds(5)), login), 200)
         assertEquals(7, applied["log"]["lastSequenceNumber"].asInt())
         assertEquals(6, applied["log"]["logRevision"].asInt())
         assertEquals(prefix["events"].toList(), applied["log"]["events"].take(3))
