@@ -274,7 +274,7 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
         val end = mapOf("endedAt" to at.plusSeconds(5).toString())
         val ended = response(call("POST", "$announcements/$announcement/end", end), 200)
         assertEquals(ended, response(call("POST", "$announcements/$announcement/end", end, null), 200))
-        val statistics = response(send("GET", "/api/v1/matches/$id/statistics"), 200)
+        val statistics = response(call("GET", "/api/v1/matches/$id/statistics", null, null), 200)
         assertEquals(2, statistics["teams"].single { it["teamId"].asText() == receiving.toString() }["attack"]["score"].asInt())
         assertEquals(1, statistics["announcements"]["count"].asInt())
         assertEquals(5_000, statistics["announcements"]["durationMs"].asInt())

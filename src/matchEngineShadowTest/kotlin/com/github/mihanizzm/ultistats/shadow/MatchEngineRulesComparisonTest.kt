@@ -422,6 +422,8 @@ class MatchEngineRulesComparisonTest {
             assertEquals(log, fixture.log())
             assertEquals(lineup, lineups.read(fixture.match))
             assertEquals(score, fixture.score())
+            assertEquals(calls.list(fixture.match)?.singleOrNull { it.endedAt == null }?.id?.announcement(),
+                eligible(state).openAnnouncementId)
             assertEquals(calls.list(fixture.match)?.map {
                 listOf(it.id.announcement(), it.teamId?.let { team -> TeamId(team.toString()) },
                     it.startedAt.engineTime(), it.endedAt?.engineTime())
@@ -468,7 +470,8 @@ class MatchEngineRulesComparisonTest {
     }
 
     private fun game(state: MatchState) = with(state) {
-        listOf(boundary, phase, score, holder, possession, receivingTeam, lineupVersion, journal, journalRevision, eligible(this))
+        listOf(boundary, phase, score, holder, possession, receivingTeam, lineupVersion, journal, journalRevision,
+            eligible(this).copy(openAnnouncementId = null))
     }
 
     private fun UUID.announcement() = AnnouncementId(toString())
