@@ -38,7 +38,7 @@ import kotlin.test.assertTrue
 @Transactional
 @AutoConfigureMockMvc
 @Import(LegacyDomainHttpSecurity::class, ListPaginationFixture::class)
-class ListPaginationIntegrationTest {
+open class ListPaginationIntegrationTest {
     @Autowired lateinit var fixture: ListPaginationFixture
     @Autowired lateinit var mvc: MockMvc
     @Autowired lateinit var mapper: ObjectMapper
@@ -137,15 +137,15 @@ class ListPaginationIntegrationTest {
         val stats = fixture.resetLoadStatistics()
         val filter = MatchFilterRequest(teamId = teamIds.first(), dateFrom = day, dateTo = day)
         val page = matchPage(1, 1, filter, SortParam("status"))
-        assertEquals(listOf(ids[1]), page.content.map { it.id })
+        assertEquals(listOf(ids[0]), page.content.map { it.id })
         assertEquals(3, page.totalElements)
         assertEquals(teamIds, page.content.single().teams.map { it.teamId })
         assertTrue(stats.getEntityStatistics(Match::class.java.name).loadCount <= 1)
         for ((field, asc, desc) in listOf(
-            Triple("plannedStartTimestamp", listOf(0, 1, 2, 3), listOf(3, 0, 1, 2)),
-            Triple("startedAt", listOf(0, 1, 2, 3), listOf(2, 3, 0, 1)),
-            Triple("endedAt", listOf(0, 1, 2, 3), listOf(1, 2, 3, 0)),
-            Triple("status", listOf(0, 1, 2, 3), listOf(2, 3, 1, 0)),
+            Triple("plannedStartTimestamp", listOf(2, 3, 0, 1), listOf(2, 3, 0, 1)),
+            Triple("startedAt", listOf(2, 3, 0, 1), listOf(2, 3, 0, 1)),
+            Triple("endedAt", listOf(2, 3, 0, 1), listOf(2, 3, 1, 0)),
+            Triple("status", listOf(2, 3, 0, 1), listOf(2, 3, 1, 0)),
         )) {
             for (direction in SortDirection.entries) {
                 val result = matchPage(0, 10, MatchFilterRequest(teamId = teamIds.first()), SortParam(field, direction))
@@ -174,6 +174,43 @@ class ListPaginationIntegrationTest {
         assertEquals(2, playerPage(0, 10, PlayerFilterRequest("Pattern63-__")).totalElements)
     }
 
+    @Test
+    fun `default prioritizes scheduled matches then active and precise finished times before pagination`() {
+        val teamIds = listOf(fixture.save(Team(UUID.randomUUID(), "Match-order A")).id,
+            fixture.save(Team(UUID.randomUUID(), "Match-order B")).id)
+        val day = Instant.parse("2026-01-01T12:00:00Z")
+        val scheduledTieFirst = Match(UUID(Long.MIN_VALUE, 2), teamIds, plannedStartTimestamp = day)
+        val scheduledTieSecond = Match(UUID(0, 2), teamIds, plannedStartTimestamp = day)
+        val scheduledLater = Match(UUID(0, 3), teamIds, plannedStartTimestamp = day.plusSeconds(60))
+        val scheduledMissing = Match(UUID(0, 4), teamIds)
+        val active = Match(UUID(0, 5), teamIds, plannedStartTimestamp = day, startedAt = day)
+        val older = Match(UUID(0, 6), teamIds, plannedStartTimestamp = day, startedAt = day,
+            endedAt = day.plusSeconds(10).plusNanos(123456123))
+        val newer = Match(UUID(0, 7), teamIds, plannedStartTimestamp = day, startedAt = day,
+            endedAt = day.plusSeconds(10).plusNanos(123456124))
+        val expected = listOf(scheduledTieFirst, scheduledTieSecond, scheduledLater, scheduledMissing, active, newer, older)
+        expected.reversed().forEach(fixture::saveMatch)
+        fixture.flushAndClear()
+        fun page(number: Int, size: Int, vararg params: Pair<String, String>): PageResponse<MatchListItemResponse> {
+            val request = get("/api/v1/matches").param("teamId", teamIds.first().toString())
+                .param("page", number.toString()).param("size", size.toString())
+            params.forEach { (key, value) -> request.param(key, value) }
+            return mapper.readValue(mvc.perform(request).andExpect(status().isOk).andReturn().response.contentAsString)
+        }
+        val pages = (0..3).map { page(it, 2) }
+        assertEquals(expected.map { it.id }, pages.flatMap { it.content }.map { it.id })
+        assertTrue(pages.all { it.totalElements == 7L && it.totalPages == 4 })
+        assertEquals(newer.effectiveEndedAt, pages.flatMap { it.content }.single { it.id == newer.id }.endedAt)
+        for (direction in SortDirection.entries) {
+            val filtered = page(0, 10, "status" to "PLANNED", "sortBy" to "ENDED_AT", "sortDirection" to direction.name)
+            assertEquals(expected.take(4).map { it.id }, filtered.content.map { it.id })
+            assertEquals(4, filtered.totalElements)
+        }
+        val dated = page(0, 10, "dateFrom" to day.toString(), "dateTo" to day.toString())
+        assertEquals(listOf(scheduledTieFirst, scheduledTieSecond, active, newer, older).map { it.id }, dated.content.map { it.id })
+        assertEquals(5, dated.totalElements)
+    }
+
     private fun playerPage(page: Int, size: Int, filter: PlayerFilterRequest, sort: SortParam = SortParam("lastName")): PageResponse<PlayerListItemResponse> =
         mapper.readValue(list("players", page, size, sort, mapOf("name" to filter.name, "teamId" to filter.teamId?.toString())))
 
@@ -191,3 +228,7 @@ class ListPaginationIntegrationTest {
         return mvc.perform(request).andExpect(status().isOk).andReturn().response.contentAsString
     }
 }
+
+@org.springframework.test.context.ActiveProfiles("postgres-list")
+@org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "TEST_POSTGRES_URL", matches = ".+")
+class ListPaginationPostgresIntegrationTest : ListPaginationIntegrationTest()

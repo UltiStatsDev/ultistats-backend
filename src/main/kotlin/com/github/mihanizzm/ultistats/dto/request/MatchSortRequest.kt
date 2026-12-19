@@ -15,13 +15,15 @@ enum class MatchSortField(override val field: String) : SortField {
 
 data class MatchSortRequest(
     @field:Parameter(
-        description = "Поле сортировки. По умолчанию PLANNED_START_TIMESTAMP.",
-        schema = Schema(implementation = MatchSortField::class, defaultValue = "PLANNED_START_TIMESTAMP"),
+        description = "Поле сортировки незапланированных матчей. По умолчанию ENDED_AT. " +
+            "Запланированные матчи всегда идут первыми по плановому времени начала ASC, без времени — последними в этой группе.",
+        schema = Schema(implementation = MatchSortField::class, defaultValue = "ENDED_AT"),
     )
     val sortBy: MatchSortField? = null,
     @field:Parameter(
-        description = "Направление сортировки. По умолчанию ASC.",
-        schema = Schema(implementation = SortDirection::class, defaultValue = "ASC"),
+        description = "Направление сортировки незапланированных матчей. Без sortBy и sortDirection — DESC; " +
+            "с явно указанным sortBy и без направления — ASC.",
+        schema = Schema(implementation = SortDirection::class, defaultValue = "DESC"),
     )
     val sortDirection: SortDirection? = null,
     @field:Parameter(
@@ -32,6 +34,7 @@ data class MatchSortRequest(
     val sort: String? = null,
 ) {
     fun toSortParam(parameters: Map<String, Array<String>>) = resolveSort(
-        sortBy, sortDirection, sort, MatchSortField.PLANNED_START_TIMESTAMP, MatchSortField.entries, parameters,
+        sortBy, sortDirection ?: if (sortBy == null && sort == null) SortDirection.DESC else null,
+        sort, MatchSortField.ENDED_AT, MatchSortField.entries, parameters,
     )
 }

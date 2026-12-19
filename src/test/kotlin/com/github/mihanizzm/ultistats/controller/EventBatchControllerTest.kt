@@ -344,7 +344,7 @@ open class EventBatchControllerTest {
         val next = Match(UUID.randomUUID(), teamIds, startedAt = base.plusSeconds(1), endedAt = base.plusSeconds(11))
         val planned = Match(UUID.randomUUID(), teamIds)
         listOf(a, tie, b, legacy, stale, invalid, partial, halfCarry, carry, next, planned).forEach { matches.create(it) }
-        val ascending = listOf(legacy, tie, a, b, stale, invalid, partial, halfCarry, carry, next, planned)
+        val ascending = listOf(planned, legacy, tie, a, b, stale, invalid, partial, halfCarry, carry, next)
         val descending = listOf(planned, next, carry, halfCarry, partial, invalid, stale, b, tie, a, legacy)
         for (field in listOf("startedAt", "endedAt")) {
             for ((direction, expected) in listOf("asc" to ascending, "desc" to descending)) {

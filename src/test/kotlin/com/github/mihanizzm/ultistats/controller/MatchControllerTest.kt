@@ -525,7 +525,7 @@ class MatchControllerTest {
     }
 
     @Test
-    fun `Сортировка по plannedStartTimestamp по убыванию работает`() {
+    fun `Запланированные матчи сортируются по возрастанию даже при DESC`() {
         val team1 = createTestTeam("Команда 1")
         val team2 = createTestTeam("Команда 2")
 
@@ -539,9 +539,9 @@ class MatchControllerTest {
                 .param("sort", "plannedStartTimestamp:desc")
         )
             .andExpect(status().isOk)
-            .andExpect(jsonPath("$.content[0].id").value(match3.id.toString()))
+            .andExpect(jsonPath("$.content[0].id").value(match1.id.toString()))
             .andExpect(jsonPath("$.content[1].id").value(match2.id.toString()))
-            .andExpect(jsonPath("$.content[2].id").value(match1.id.toString()))
+            .andExpect(jsonPath("$.content[2].id").value(match3.id.toString()))
     }
 
     @Test
@@ -569,10 +569,9 @@ class MatchControllerTest {
         )
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.content.length()").value(3))
-            // FINISHED < IN_PROGRESS < PLANNED (alphabetically)
-            .andExpect(jsonPath("$.content[0].status").value("FINISHED"))
-            .andExpect(jsonPath("$.content[1].status").value("IN_PROGRESS"))
-            .andExpect(jsonPath("$.content[2].status").value("PLANNED"))
+            .andExpect(jsonPath("$.content[0].status").value("PLANNED"))
+            .andExpect(jsonPath("$.content[1].status").value("FINISHED"))
+            .andExpect(jsonPath("$.content[2].status").value("IN_PROGRESS"))
     }
 
     @Test
