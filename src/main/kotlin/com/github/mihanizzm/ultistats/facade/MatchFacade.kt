@@ -2,6 +2,7 @@ package com.github.mihanizzm.ultistats.facade
 
 import com.github.mihanizzm.ultistats.dto.common.PageResponse
 import com.github.mihanizzm.ultistats.dto.common.SortParam
+import com.github.mihanizzm.ultistats.dto.common.SortDirection
 import com.github.mihanizzm.ultistats.dto.request.CreateMatchRequest
 import com.github.mihanizzm.ultistats.dto.request.MatchFilterRequest
 import com.github.mihanizzm.ultistats.dto.request.MatchTimestampRequest
@@ -31,7 +32,7 @@ class MatchFacade(
     private val playerService: PlayerService,
 ) {
     companion object {
-        val DEFAULT_SORT = SortParam("plannedStartTimestamp")
+        val DEFAULT_SORT = SortParam("endedAt", SortDirection.DESC)
 
         val SORT_FIELD_EXTRACTORS: Map<String, (Match) -> Comparable<*>?> = mapOf(
             "plannedStartTimestamp" to { it.plannedStartTimestamp },

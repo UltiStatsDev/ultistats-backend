@@ -68,7 +68,7 @@ class ListSortingControllerTest {
     }
 
     @ParameterizedTest
-    @CsvSource("teams,NAME,name", "players,LAST_NAME,lastName", "matches,PLANNED_START_TIMESTAMP,plannedStartTimestamp")
+    @CsvSource("teams,NAME,name", "players,LAST_NAME,lastName")
     fun `defaults typed directions and legacy sorting agree`(resource: String, field: String, legacyField: String) {
         val expected = ascendingIds.getValue(resource)
         mockMvc.perform(get("/api/v1/$resource"))
@@ -94,7 +94,7 @@ class ListSortingControllerTest {
     }
 
     @ParameterizedTest
-    @CsvSource("players,FIRST_NAME", "matches,STARTED_AT", "matches,STATUS")
+    @CsvSource("players,FIRST_NAME")
     fun `all additional supported fields sort in both directions`(resource: String, field: String) {
         val expected = ascendingIds.getValue(resource).let { if (resource == "players") it.reversed() else it }
         for (direction in listOf("ASC", "DESC")) {
@@ -105,12 +105,33 @@ class ListSortingControllerTest {
     }
 
     @Test
-    fun `endedAt retains nulls last ascending and nulls first descending`() {
-        val finishedId = ascendingIds.getValue("matches").first()
-        mockMvc.perform(get("/api/v1/matches").param("sortBy", "ENDED_AT").param("sortDirection", "ASC"))
-            .andExpect(status().isOk).andExpect(jsonPath("$.content[0].id").value(finishedId))
-        mockMvc.perform(get("/api/v1/matches").param("sortBy", "ENDED_AT").param("sortDirection", "DESC"))
-            .andExpect(status().isOk).andExpect(jsonPath("$.content[2].id").value(finishedId))
+    fun `matches keep planned first and honor typed legacy and direction-only sorting`() {
+        val (finished, active, planned) = ascendingIds.getValue("matches")
+        val asc = listOf(planned, finished, active)
+        val desc = listOf(planned, active, finished)
+        fun expect(order: List<String>, vararg params: Pair<String, String>) {
+            val request = get("/api/v1/matches")
+            params.forEach { (key, value) -> request.param(key, value) }
+            val result = objectMapper.readTree(mockMvc.perform(request).andExpect(status().isOk)
+                .andReturn().response.contentAsString)
+            assertEquals(order, result["content"].map { it["id"].asText() })
+        }
+        expect(desc)
+        for ((field, legacy) in listOf("PLANNED_START_TIMESTAMP" to "plannedStartTimestamp",
+            "STARTED_AT" to "startedAt", "ENDED_AT" to "endedAt", "STATUS" to "status")) {
+            expect(asc, "sortBy" to field)
+            expect(asc, "sort" to legacy)
+            for ((direction, order) in listOf("ASC" to asc, "DESC" to desc)) {
+                expect(order, "sortBy" to field, "sortDirection" to direction)
+                expect(order, "sort" to "$legacy:${direction.lowercase()}")
+            }
+        }
+        expect(asc, "sortDirection" to "ASC")
+        expect(desc, "sortDirection" to "DESC")
+        expect(desc, "sort" to " endedAt : DeSc ")
+        mockMvc.perform(get("/api/v1/matches").param("sortBy", "ENDED_AT").param("sortDirection", "DESC")
+            .param("page", "1").param("size", "1"))
+            .andExpect(status().isOk).andExpect(jsonPath("$.content[0].id").value(active))
     }
 
     @ParameterizedTest
@@ -170,9 +191,9 @@ class ListSortingControllerTest {
                 assertFalse(params.getValue(name)["required"].asBoolean())
             }
             assertEquals(values, params.getValue("sortBy")["schema"]["enum"].map { it.asText() })
-            assertEquals(values.first(), params.getValue("sortBy")["schema"]["default"].asText())
+            assertEquals(if (resource == "matches") "ENDED_AT" else values.first(), params.getValue("sortBy")["schema"]["default"].asText())
             assertEquals(listOf("ASC", "DESC"), params.getValue("sortDirection")["schema"]["enum"].map { it.asText() })
-            assertEquals("ASC", params.getValue("sortDirection")["schema"]["default"].asText())
+            assertEquals(if (resource == "matches") "DESC" else "ASC", params.getValue("sortDirection")["schema"]["default"].asText())
             assertEquals(true, params.getValue("sort")["deprecated"].asBoolean())
             val responseSchema = operation["responses"]["200"]["content"].elements().next()["schema"]["\$ref"].asText()
             val page = document["components"]["schemas"][responseSchema.substringAfterLast('/')]

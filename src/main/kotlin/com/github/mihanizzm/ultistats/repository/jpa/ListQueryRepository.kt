@@ -34,7 +34,12 @@ class ListQueryRepository(private val em: EntityManager) {
         page(Match::class.java, "matches", matchFilter(filter), request, mapOf(
             "plannedStartTimestamp" to "e.planned_start_timestamp", "startedAt" to preciseTimeOrder("started_at"),
             "endedAt" to preciseTimeOrder("ended_at"), "status" to statusExpression,
-        ))
+        )) { field, direction ->
+            val planned = "($statusExpression) = 'PLANNED'"
+            "CASE WHEN $planned THEN 0 ELSE 1 END, " +
+                "CASE WHEN $planned THEN e.planned_start_timestamp END ASC NULLS LAST, " +
+                "CASE WHEN $planned THEN NULL ELSE $field END $direction"
+        }
 
     fun countPlayers(filter: PlayerFilterRequest): Long = count("players", playerFilter(filter))
     fun countTeams(filter: TeamFilterRequest): Long = count("teams", teamFilter(filter))
@@ -82,7 +87,10 @@ class ListQueryRepository(private val em: EntityManager) {
         add("e.planned_start_timestamp <= :dateTo", "dateTo", filter.dateTo)
     }
 
-    private fun <T> page(type: Class<T>, table: String, filter: Filter, request: ListPageRequest, fields: Map<String, String>): ListPage<T> {
+    private fun <T> page(
+        type: Class<T>, table: String, filter: Filter, request: ListPageRequest, fields: Map<String, String>,
+        sortOrder: (String, String) -> String = { field, direction -> "$field $direction" },
+    ): ListPage<T> {
         val field = requireNotNull(fields[request.sort.field]) { "Unsupported sort field: ${request.sort.field}" }
         val direction = if (request.sort.direction == SortDirection.ASC) "ASC NULLS LAST" else "DESC NULLS FIRST"
         // UUID.compareTo compares both 64-bit halves as signed longs. Database UUID ordering is unsigned.
@@ -90,7 +98,7 @@ class ListQueryRepository(private val em: EntityManager) {
         val tieBreak = "CASE WHEN SUBSTRING($id, 1, 1) >= '8' THEN 0 ELSE 1 END, " +
             "SUBSTRING($id, 1, 18), CASE WHEN SUBSTRING($id, 20, 1) >= '8' THEN 0 ELSE 1 END, SUBSTRING($id, 20)"
         val query = em.createNativeQuery(
-            "SELECT e.* FROM $table e WHERE ${filter.sql} ORDER BY $field $direction, $tieBreak LIMIT :pageSize OFFSET :pageOffset", type,
+            "SELECT e.* FROM $table e WHERE ${filter.sql} ORDER BY ${sortOrder(field, direction)}, $tieBreak LIMIT :pageSize OFFSET :pageOffset", type,
         )
         filter.parameters.forEach { (name, value) -> query.setParameter(name, value) }
         query.setParameter("pageSize", request.size)
