@@ -245,6 +245,7 @@ class EventServiceImpl(
     @Transactional
     override fun appendBatch(
         matchId: UUID, request: CreateEventBatchRequest, client: PointLineupClient, engineVersion: String?,
+        voice: VoiceBatchValidation?,
     ): EventBatchResult {
         val match = matchService.getForUpdate(matchId) ?: return EventBatchResult.NotFound
         val lastSequence = lastSequence(matchId)
@@ -335,7 +336,7 @@ class EventServiceImpl(
             return conflict(MatchProblemCode.EVENT_LOG_STALE, "The expected event log position is stale; reload the canonical event log")
         }
         enginePilot.clientProblem(engineVersion)?.let { return reject(it) }
-        return when (val appended = appendLocked(match, pending, actors = actors, route = AppendRoute.BATCH)) {
+        return when (val appended = appendLocked(match, pending, actors = actors, route = AppendRoute.BATCH, voice = voice)) {
             is AppendResult.LineupRejected -> throw appended.problem.forBatch(
                 lastSequence, match.eventLogRevision, pending[appended.index].id, appended.index,
             )
@@ -374,6 +375,7 @@ class EventServiceImpl(
     private fun appendLocked(
         match: Match, pending: List<PendingEvent>, active: List<EventEntity> = activeEvents(match.id),
         actors: EventActorSnapshot? = null, route: AppendRoute = AppendRoute.SINGLE,
+        voice: VoiceBatchValidation? = null,
     ): AppendResult {
         val pilot = enginePilot.selects(match.id)
         val pilotRoute = route == AppendRoute.BATCH || route == AppendRoute.POINT_RESULT && enginePilot.selectsFullMatch(match.id)
@@ -434,8 +436,19 @@ class EventServiceImpl(
             introduction?.let(incomingSlots::add)
             val staged = StoredEvent(command.id, last + index + 1, command.event)
             if (pilot) {
-                when (val verdict = enginePilot.decide(pilotBatch, staged, introduction)) {
-                    is PilotVerdict.Accepted -> pilotScore = verdict.score
+                var eligibility: VoiceRoleEligibility? = null
+                val inspect: ((VoiceRoleEligibility) -> Unit)? = if (voice == null) null else { value -> eligibility = value }
+                when (val verdict = enginePilot.decide(pilotBatch, staged, introduction, inspect)) {
+                    is PilotVerdict.Accepted -> {
+                        pilotScore = verdict.score
+                        if (voice != null) {
+                            val eligible = eligibility ?: return writeRejected(EventCommandResult.Conflict(enginePilot.unavailableProblem()))
+                            val pointId = PointTimeline.pointId(match.id, prefix.lastOrNull { it.event.type.closesPoint }?.id)
+                            val teams = actorTeams + incomingSlots.associate { it.slot.slotId to it.slot.teamId }
+                            val problem = voice.validate(staged, pointId, teams, actors?.unknownTeams.orEmpty(), introduction, eligible)
+                            if (problem != null) return writeRejected(EventCommandResult.Conflict(problem))
+                        }
+                    }
                     is PilotVerdict.Rejected -> return writeRejected(EventCommandResult.Conflict(
                         enginePilot.rejection(verdict.reason, command.event.type),
                     ))

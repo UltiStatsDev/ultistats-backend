@@ -20,6 +20,11 @@ import org.ultistats.engine.TeamId
 import org.ultistats.engine.TemporarySlot
 import org.ultistats.engine.Transition
 import org.ultistats.engine.apply
+import org.ultistats.engine.eligible
+import com.github.mihanizzm.ultistats.service.VoiceRoleEligibility
+import com.github.mihanizzm.ultistats.service.VoiceMentionRole
+import com.github.mihanizzm.ultistats.model.events.EventType
+import com.github.mihanizzm.ultistats.model.events.TwoPlayerEvent
 import org.ultistats.engine.applyLegacyAnnouncement
 import org.ultistats.engine.applyPointResult
 import org.ultistats.engine.startMatch
@@ -51,11 +56,45 @@ private class LockedRallies(private val input: PilotOpening) : PilotBatch {
         return true
     }
 
-    override fun append(candidate: StoredEvent, introduction: IntroducedPointSlot?): PilotVerdict? {
+    override fun append(candidate: StoredEvent, introduction: IntroducedPointSlot?): PilotVerdict? =
+        append(candidate, introduction, null)
+
+    override fun appendVoice(candidate: StoredEvent, introduction: IntroducedPointSlot?, inspect: (VoiceRoleEligibility) -> Unit): PilotVerdict? =
+        append(candidate, introduction, inspect)
+
+    private fun append(candidate: StoredEvent, introduction: IntroducedPointSlot?, inspect: ((VoiceRoleEligibility) -> Unit)?): PilotVerdict? {
         if (!observeLineup(introduction)) return null
+        if (inspect != null) inspect(voiceRoles(candidate))
         return verdict(record(candidate)).also {
             if (it is PilotVerdict.Accepted && candidate.event.type.closesPoint) stagedClosers += candidate.id
         }
+    }
+
+    private fun voiceRoles(candidate: StoredEvent): VoiceRoleEligibility {
+        val available = eligible(state)
+        fun Set<org.ultistats.engine.ParticipantId>.ids() = map { UUID.fromString(it.value) }.toSet()
+        val holder = setOfNotNull(state.holder).ids()
+        val roles = when (candidate.event.type) {
+            EventType.PULL -> mapOf(VoiceMentionRole.PARTICIPANT to available.pullers.ids())
+            EventType.PICKUP -> mapOf(VoiceMentionRole.PARTICIPANT to available.pickers.ids())
+            EventType.POSSESSION_SET -> mapOf(VoiceMentionRole.PARTICIPANT to available.possessionTargets.ids())
+            EventType.BRICK -> mapOf(VoiceMentionRole.PARTICIPANT to available.brickPlayers.ids())
+            EventType.INCOMPLETE_PASS -> mapOf(VoiceMentionRole.PARTICIPANT to holder)
+            EventType.PASS, EventType.GOAL -> mapOf(VoiceMentionRole.FROM to holder, VoiceMentionRole.TO to available.eligibleReceivers.ids())
+            EventType.BLOCK, EventType.INTERCEPTION, EventType.CALLAHAN -> mapOf(VoiceMentionRole.FROM to holder, VoiceMentionRole.TO to available.eligibleDefenders.ids())
+            EventType.PLAYER_SUBSTITUTION -> {
+                val event = candidate.event as TwoPlayerEvent
+                mapOf(VoiceMentionRole.FROM to available.substitutions.keys.ids(),
+                    VoiceMentionRole.TO to available.substitutions[event.fromParticipant.participant()].orEmpty().ids())
+            }
+            else -> emptyMap()
+        }
+        val derived = when (candidate.event.type) {
+            EventType.BRICK, EventType.INCOMPLETE_PASS -> setOf(VoiceMentionRole.PARTICIPANT)
+            EventType.PASS, EventType.GOAL, EventType.BLOCK, EventType.INTERCEPTION, EventType.CALLAHAN -> setOf(VoiceMentionRole.FROM)
+            else -> emptySet()
+        }
+        return VoiceRoleEligibility(roles, derived)
     }
 
     override fun pointEnded(): Boolean = state.pointEnded

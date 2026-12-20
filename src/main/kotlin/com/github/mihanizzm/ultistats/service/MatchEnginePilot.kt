@@ -39,6 +39,7 @@ internal fun interface PilotRules {
 
 internal fun interface PilotBatch {
     fun append(candidate: StoredEvent, introduction: IntroducedPointSlot?): PilotVerdict?
+    fun appendVoice(candidate: StoredEvent, introduction: IntroducedPointSlot?, inspect: (VoiceRoleEligibility) -> Unit): PilotVerdict? = null
     fun undo(tail: StoredEvent): PilotVerdict? = null
     fun pointEnded(): Boolean? = null
 }
@@ -146,8 +147,12 @@ class MatchEnginePilot internal constructor(
         }
     }
 
-    internal fun decide(batch: PilotBatch?, candidate: StoredEvent, introduction: IntroducedPointSlot?): PilotVerdict? =
-        observe(candidate, candidate.event.type.name) { batch?.append(candidate, introduction) }
+    internal fun decide(
+        batch: PilotBatch?, candidate: StoredEvent, introduction: IntroducedPointSlot?,
+        inspect: ((VoiceRoleEligibility) -> Unit)? = null,
+    ): PilotVerdict? = observe(candidate, candidate.event.type.name) {
+        if (inspect == null) batch?.append(candidate, introduction) else batch?.appendVoice(candidate, introduction, inspect)
+    }
 
     internal fun decideUndo(batch: PilotBatch?, tail: StoredEvent): PilotVerdict? =
         observe(tail, "UNDO") { batch?.undo(tail) }
