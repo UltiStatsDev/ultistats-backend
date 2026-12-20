@@ -10,6 +10,10 @@ import java.util.UUID
 
 interface SpringDataEventRepository : JpaRepository<EventEntity, UUID>, EventInsertRepository {
     fun findAllByMatchIdAndDeletedAtIsNullOrderBySequenceNumber(matchId: UUID): List<EventEntity>
+    fun findAllByMatchIdAndDeletedAtIsNullAndEventTypeInOrderBySequenceNumber(
+        matchId: UUID, eventTypes: Collection<EventType>,
+    ): List<EventEntity>
+
 
     @Query("SELECT e.id FROM EventEntity e WHERE e.matchId = :matchId")
     fun usedIds(@Param("matchId") matchId: UUID): List<UUID>

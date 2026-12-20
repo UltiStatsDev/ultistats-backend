@@ -270,13 +270,8 @@ class VoiceCommandService(
                 val currentActor = rs.getObject("current_actor_id", UUID::class.java)
                 val originalActor = rs.getObject("actor_id", UUID::class.java)
                 val resolution = VoiceMentionResolution.valueOf(rs.getString("resolution"))
-                val status = when {
-                    rs.getObject("active_id") == null -> VoiceMentionStatus.VOID
-                    resolution !in setOf(VoiceMentionResolution.AMBIGUOUS, VoiceMentionResolution.EXPLICIT_UNKNOWN) -> VoiceMentionStatus.NOT_APPLICABLE
-                    currentActor != (rs.getObject("target_participant_id", UUID::class.java) ?: originalActor) -> VoiceMentionStatus.VOID
-                    correctionId != null -> VoiceMentionStatus.RESOLVED
-                    else -> VoiceMentionStatus.UNRESOLVED
-                }
+                val status = currentVoiceMentionStatus(rs.getObject("active_id") != null, resolution,
+                    originalActor, currentActor, correctionId, rs.getObject("target_participant_id", UUID::class.java))
                 mapOf("mentionId" to rs.getObject("mention_id"), "eventId" to rs.getObject("event_id"), "pointId" to rs.getObject("point_id"),
                     "rawText" to rs.getString("raw_text"), "resolution" to resolution.name, "role" to rs.getString("role"),
                     "actorId" to originalActor, "teamId" to rs.getObject("team_id"), "introducedSlotId" to rs.getObject("introduced_slot_id"),
