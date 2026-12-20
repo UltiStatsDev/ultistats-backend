@@ -29,7 +29,6 @@ import com.github.mihanizzm.ultistats.model.events.OnePlayerEvent
 import com.github.mihanizzm.ultistats.model.events.PointStatus
 import com.github.mihanizzm.ultistats.model.events.PointTimeline
 import com.github.mihanizzm.ultistats.model.events.StoredEvent
-import com.github.mihanizzm.ultistats.model.events.TwoPlayerEvent
 import com.github.mihanizzm.ultistats.model.events.afterSubstitution
 import com.github.mihanizzm.ultistats.model.events.substitutions
 import com.github.mihanizzm.ultistats.realtime.MatchRealtimePublisher
@@ -89,8 +88,8 @@ class PointLineupService(
             pointCompletionApprovalWriteEnabled = pointResultWritesEnabled,
             points = points.map { point ->
                 val pointJournal = byPoint[point.pointId].orEmpty()
-                val slots = activeSlots(introduced[point.pointId].orEmpty().map { it.slot }, pointJournal)
-                point.toResponse(saved[point.pointId], pointJournal.substitutions(), slots)
+                val slots = introduced[point.pointId].orEmpty().map { it.slot }
+                point.toResponse(saved[point.pointId], pointJournal, slots)
             },
         )
     }
@@ -130,13 +129,13 @@ class PointLineupService(
         val saved = lineups.list(matchId, teamIds)
         val introduced = lineups.introducedSlots(matchId)
         val existing = saved[pointId]
+        val pointJournal = PointTimeline.eventsByPoint(points, journal)[pointId].orEmpty()
+        val pointSlots = introduced.filter { it.pointId == pointId }.map { it.slot }
         if (expectedLineupRevision == null && existing != null) {
             if (existing.selection() != selection) {
                 conflict("A different lineup is already confirmed for this point")
             }
-            val pointJournal = PointTimeline.eventsByPoint(points, journal)[pointId].orEmpty()
-            return point.toResponse(existing, pointJournal.substitutions(),
-                activeSlots(introduced.filter { it.pointId == pointId }.map { it.slot }, pointJournal))
+            return point.toResponse(existing, pointJournal, pointSlots)
         }
 
         if (revision != match.eventLogRevision) reject(PointLineupProblemCode.EVENT_LOG_STALE, "The event log revision has changed")
@@ -148,13 +147,13 @@ class PointLineupService(
         if (!writesEnabled) reject(PointLineupProblemCode.POINT_LINEUP_WRITE_DISABLED, "Point lineup writes are disabled")
         enginePilot.clientProblem(engineVersion)?.let { reject(PointLineupProblemCode.MATCH_ENGINE_CLIENT_REQUIRED, it.detail) }
         if (expectedLineupRevision != null) {
-            return editNext(match, point, selection, saved, introduced, expectedLineupRevision)
+            return editNext(match, point, selection, saved, introduced, pointJournal, expectedLineupRevision)
         }
 
         validateSelection(match, selection, saved.values, introduced.mapTo(mutableSetOf()) { it.slot.slotId })?.let { invalid(it) }
         val confirmed = PointLineup(revision = 1, teams = selection)
         lineups.insert(matchId, point, confirmed, clock.instant())
-        return point.toResponse(confirmed)
+        return point.toResponse(confirmed, pointJournal, pointSlots)
     }
 
     @Transactional
@@ -176,7 +175,7 @@ class PointLineupService(
         lineups.replaceStarter(matchId, pointId, request.fromParticipantId, request.toParticipantId)
         persistCorrection(match, correction.changedRows, correction.preview.changedEvents.firstOrNull()?.eventId)
         return PointStarterCorrectionResponse(
-            match.eventLogRevision, point.toResponse(correction.lineup, pointJournal.substitutions(), slots), correction.preview,
+            match.eventLogRevision, point.toResponse(correction.lineup, pointJournal, slots), correction.preview,
         )
     }
 
@@ -199,7 +198,7 @@ class PointLineupService(
         preview.starterCorrection?.let { lineups.replaceStarter(matchId, pointId, it.fromParticipantId, it.toParticipantId) }
         persistCorrection(match, correction.changedRows, preview.eventId)
         return UnknownEventCorrectionResponse(
-            match.eventLogRevision, point.toResponse(preview.lineup, pointJournal.substitutions(), slots), preview,
+            match.eventLogRevision, point.toResponse(preview.lineup, pointJournal, slots), preview,
         )
     }
 
@@ -242,7 +241,7 @@ class PointLineupService(
             conflict("The correction would create a disc holder mismatch for event ${it.id}")
         }
         validateFirstPickupCorrection(context, proposedPoint, correction.lineup)
-        return PreparedCorrection(context.point, correction, proposedPoint, context.introduced.map { it.slot })
+        return PreparedCorrection(context.point, correction, proposedPoint, context.allIntroduced.map { it.slot })
     }
 
     private fun prepareUnknownEventCorrection(
@@ -275,7 +274,7 @@ class PointLineupService(
             }
         }
         validateFirstPickupCorrection(context, proposedPoint, correction.preview.lineup)
-        return PreparedCorrection(context.point, correction, proposedPoint, context.introduced.map { it.slot })
+        return PreparedCorrection(context.point, correction, proposedPoint, context.allIntroduced.map { it.slot })
     }
 
     private fun validateFirstPickupCorrection(
@@ -305,6 +304,7 @@ class PointLineupService(
         val rows: List<EventEntity>,
         val pointIndices: IntRange,
         val introduced: List<IntroducedPointSlot>,
+        val allIntroduced: List<IntroducedPointSlot>,
         val rosterTeams: Map<UUID, UUID>,
         val unknownTeams: Map<UUID, UUID>,
     ) {
@@ -329,13 +329,12 @@ class PointLineupService(
         val closingIndex = rows.indexOfFirst { it.id == point.closingEventId }
         val range = (openingIndex + 1)..closingIndex
         val pointEventIds = range.map { rows[it].id }.toSet()
-        val introduced = lineups.introducedSlots(match.id).filter {
-            it.pointId == pointId && it.slot.introducedByEventId in pointEventIds
-        }
+        val allIntroduced = lineups.introducedSlots(match.id).filter { it.pointId == pointId }
+        val introduced = allIntroduced.filter { it.slot.introducedByEventId in pointEventIds }
         val roster = participants.findAllByMatchId(match.id)
         val rosterTeams = roster.filter { it.kind == MatchParticipantKind.PLAYER }.associate { it.participantId to it.teamId }
         val unknownTeams = roster.filter { it.kind == MatchParticipantKind.UNKNOWN }.associate { it.participantId to it.teamId }
-        return CorrectionContext(point, saved, rows, range, introduced, rosterTeams, unknownTeams)
+        return CorrectionContext(point, saved, rows, range, introduced, allIntroduced, rosterTeams, unknownTeams)
     }
 
     private fun replayCorrection(
@@ -373,7 +372,8 @@ class PointLineupService(
             ?: conflict("Point is no longer canonical for this match")
         val pointJournal = PointTimeline.eventsByPoint(points, journal)[pointId].orEmpty()
         val replacements = pointJournal.substitutions()
-        val introduced = activeSlots(lineups.introducedSlots(matchId).filter { it.pointId == pointId }.map { it.slot }, pointJournal)
+        val allIntroduced = lineups.introducedSlots(matchId).filter { it.pointId == pointId }.map { it.slot }
+        val (introduced, _) = partitionSlots(allIntroduced, pointJournal)
         if (point.status != PointStatus.COMPLETED || point.closingEventId != request.expectedClosingEventId) {
             conflict("The point must be completed with the expected closing event")
         }
@@ -388,7 +388,7 @@ class PointLineupService(
         } ?: conflict("Temporary slot is not part of this point lineup")
 
         val candidateId = request.participantId
-        if (candidateId == slot.resolvedParticipantId) return point.toResponse(saved, replacements, introduced)
+        if (candidateId == slot.resolvedParticipantId) return point.toResponse(saved, pointJournal, allIntroduced)
         if (candidateId != null) {
             val candidate = participants.findById(MatchParticipantId(matchId, candidateId)).orElse(null)
             if (candidate?.kind != MatchParticipantKind.PLAYER || candidate.teamId != team.teamId) {
@@ -413,7 +413,7 @@ class PointLineupService(
                 if (entry == slot) slot.copy(resolvedParticipantId = candidateId) else entry
             }) else it
         })
-        return point.toResponse(updated, replacements, introduced.map {
+        return point.toResponse(updated, pointJournal, allIntroduced.map {
             if (it.slotId == slotId) it.copy(resolvedParticipantId = candidateId) else it
         })
     }
@@ -428,6 +428,7 @@ class PointLineupService(
         selection: List<PointLineupTeam>,
         saved: Map<UUID, PointLineup>,
         introduced: List<IntroducedPointSlot>,
+        pointJournal: List<StoredEvent>,
         expectedRevision: Long,
     ): PointLineupResponse {
         val existing = saved[point.pointId] ?: conflict("Point has no confirmed lineup")
@@ -437,7 +438,8 @@ class PointLineupService(
         if (expectedRevision != existing.revision && !replay) {
             conflict("The point lineup revision has changed")
         }
-        if (sameSelection) return point.toResponse(existing)
+        val pointSlots = introduced.filter { it.pointId == point.pointId }.map { it.slot }
+        if (sameSelection) return point.toResponse(existing, pointJournal, pointSlots)
 
         val originalSlots = existing.teams.flatMap { team ->
             team.entries.filterIsInstance<PointLineupTemporary>().map { it.slotId to (team.teamId to it) }
@@ -466,7 +468,7 @@ class PointLineupService(
             lineups.hasEventSlotReference(match.id, removedSlots.keys)) {
             conflict("A temporary slot with an identification or event history cannot be removed")
         }
-        val reservedNumbers = introduced.filter { it.pointId == point.pointId }.map { it.slot.teamId to it.slot.number }.toSet()
+        val reservedNumbers = pointSlots.map { it.teamId to it.number }.toSet()
         if (updatedTeams.any { team ->
                 team.entries.filterIsInstance<PointLineupTemporary>().any { (team.teamId to it.number) in reservedNumbers }
             }) {
@@ -475,7 +477,7 @@ class PointLineupService(
 
         val updated = PointLineup(existing.revision + 1, updatedTeams)
         lineups.replaceSelection(match.id, point.pointId, updated, retainedSlots, removedSlots.keys)
-        return point.toResponse(updated)
+        return point.toResponse(updated, pointJournal, pointSlots)
     }
 
     // Resolution is an attribution change. The requested selection contains only raw actors.
@@ -522,24 +524,27 @@ class PointLineupService(
     private fun journal(matchId: UUID) = events.findAllByMatchIdAndDeletedAtIsNullOrderBySequenceNumber(matchId)
         .map { it.toStored() }
 
-    private fun activeSlots(slots: List<PointSubstitutionSlot>, journal: List<StoredEvent>): List<PointSubstitutionSlot> {
+    private fun partitionSlots(
+        slots: List<PointSubstitutionSlot>, journal: List<StoredEvent>,
+    ): Pair<List<PointSubstitutionSlot>, List<PointSubstitutionSlot>> {
         val activeEvents = journal.map { it.id }.toSet()
-        return slots.filter { it.introducedByEventId in activeEvents }
+        return slots.partition { it.introducedByEventId in activeEvents }
     }
 
     private fun PointBoundary.toResponse(
         lineup: PointLineup?,
-        replacements: List<TwoPlayerEvent> = emptyList(),
-        slots: List<PointSubstitutionSlot> = emptyList(),
+        pointJournal: List<StoredEvent>,
+        introduced: List<PointSubstitutionSlot>,
     ): PointLineupResponse {
+        val (slots, archivedSlots) = partitionSlots(introduced, pointJournal)
         val incoming = slots.associate { it.slotId to it.asTemporary() }
         val effective = lineup?.teams?.let { initial ->
-            replacements.fold(initial) { teams, replacement ->
+            pointJournal.substitutions().fold(initial) { teams, replacement ->
                 incoming[replacement.toParticipant]?.let { teams.afterSubstitution(replacement, it) }
                     ?: teams.afterSubstitution(replacement)
             }
         }
-        return PointLineupResponse(pointId, number, status, pullEventId, closingEventId, lineup, effective, slots)
+        return PointLineupResponse(pointId, number, status, pullEventId, closingEventId, lineup, effective, slots, archivedSlots)
     }
 
     private fun conflict(detail: String): Nothing = reject(PointLineupProblemCode.POINT_LINEUP_CONFLICT, detail)
