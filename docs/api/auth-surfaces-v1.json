@@ -180,7 +180,7 @@
       "policy": "SPORTS_WRITE",
       "owner": "enforcement",
       "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/PreparedDeliveryController.kt",
-      "line": 22
+      "line": 27
     },
     {
       "method": "GET",
@@ -188,7 +188,7 @@
       "policy": "SPORTS_WRITE",
       "owner": "enforcement",
       "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/PreparedDeliveryController.kt",
-      "line": 36
+      "line": 47
     },
     {
       "method": "GET",
@@ -196,7 +196,7 @@
       "policy": "SPORTS_WRITE",
       "owner": "enforcement",
       "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/PreparedDeliveryController.kt",
-      "line": 43
+      "line": 55
     },
     {
       "method": "POST",
@@ -204,7 +204,7 @@
       "policy": "SPORTS_WRITE",
       "owner": "enforcement",
       "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/PreparedDeliveryController.kt",
-      "line": 50
+      "line": 65
     },
     {
       "method": "POST",

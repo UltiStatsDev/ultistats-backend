@@ -10,6 +10,12 @@ import com.github.mihanizzm.ultistats.auth.security.AuthProblem
 import com.github.mihanizzm.ultistats.auth.security.AuthRequestAccess
 import com.github.mihanizzm.ultistats.dto.request.MatchTimestampRequest
 import com.github.mihanizzm.ultistats.dto.request.StartMatchRequest
+import com.github.mihanizzm.ultistats.dto.request.ConfirmPointLineupRequest
+import com.github.mihanizzm.ultistats.dto.request.PutPointResultRequest
+import com.github.mihanizzm.ultistats.dto.response.UndoCommandResponse
+import com.github.mihanizzm.ultistats.dto.response.PointResultResponse
+import com.github.mihanizzm.ultistats.controller.AnnouncementResponse
+import com.github.mihanizzm.ultistats.controller.AnnouncementCancellationResponse
 import com.github.mihanizzm.ultistats.dto.response.MatchResponse
 import com.github.mihanizzm.ultistats.facade.MatchFacade
 import com.github.mihanizzm.ultistats.model.MatchStatus
@@ -18,6 +24,7 @@ import com.github.mihanizzm.ultistats.offline.PreparedCanonicalJson
 import com.github.mihanizzm.ultistats.service.result.EventBatchResult
 import com.github.mihanizzm.ultistats.service.result.MatchCommandResult
 import com.github.mihanizzm.ultistats.validation.match.MatchProblem
+import com.github.mihanizzm.ultistats.validation.match.MatchProblemCode
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.http.HttpStatus
@@ -29,7 +36,10 @@ import java.util.UUID
 
 internal class PreparedDomainProblem(val status: HttpStatus, val problem: MatchProblem, val batch: EventBatchResult.Rejected? = null) : RuntimeException(problem.code.name)
 internal class PreparedBasisProblem(val position: PreparedPositionV1) : RuntimeException("PREPARED_BASE_CONFLICT")
-internal data class PreparedCommandResult(val receipt: JsonNode, val replayed: Boolean)
+internal sealed interface PreparedCommandResult {
+    data class Accepted(val receipt: JsonNode, val replayed: Boolean) : PreparedCommandResult
+    data class Rejected(val problem: MatchProblem, val commandResult: UndoCommandResponse) : PreparedCommandResult
+}
 
 @Service
 internal class PreparedDeliveryService(
@@ -37,6 +47,8 @@ internal class PreparedDeliveryService(
     private val facade: MatchFacade,
     private val events: EventService,
     private val announcements: MatchAnnouncementRepository,
+    private val lineups: PointLineupService,
+    private val nonEvents: VoiceNonEventExecutor,
     private val snapshots: PreparedMatchSnapshotService,
     private val engine: MatchEnginePilot,
     private val readiness: ObjectProvider<PreparedDeliverySupport>,
@@ -49,7 +61,9 @@ internal class PreparedDeliveryService(
     private val json = mapper.copy().setSerializationInclusion(JsonInclude.Include.ALWAYS)
     private data class Preparation(val profile: UUID, val session: UUID, val ordinal: Long, val commandId: UUID?, val basis: PreparedMatchBasis,
                                    val allowed: Set<PreparedActionKind>, val engineVersion: String)
-    private data class Applied(val response: Any, val links: PreparedCanonicalLinks)
+    private sealed interface DispatchResult
+    private data class Applied(val response: Any, val links: PreparedCanonicalLinks) : DispatchResult
+    private data class RejectedUndo(val problem: MatchProblem, val commandResult: UndoCommandResponse) : DispatchResult
 
     @Transactional(rollbackFor = [Exception::class])
     fun command(matchId: UUID, preparationId: UUID, command: PreparedCommandV1, fingerprint: String,
@@ -57,7 +71,7 @@ internal class PreparedDeliveryService(
         val principal = refreshedPrincipal(request)
         val prep = lock(matchId, preparationId, principal) ?: return null
         if (preparationId != command.preparationId) conflict("PREPARED_COMMAND_CONFLICT", "The command preparation does not match the route")
-        exactReceipt(preparationId, command.commandId, fingerprint)?.let { return PreparedCommandResult(it, true) }
+        exactReceipt(preparationId, command.commandId, fingerprint)?.let { return PreparedCommandResult.Accepted(it, true) }
         if (principal.sessionId != prep.session) conflict("PREPARED_SCOPE_MISMATCH", "Resume delivery with the current same-owner session")
         if (prep.ordinal == PREPARED_MAX_COUNTER) unsupportedCounter()
         if (command.ordinal != prep.ordinal + 1 || command.predecessor != prep.commandId)
@@ -71,12 +85,20 @@ internal class PreparedDeliveryService(
             conflict("PREPARED_SCOPE_MISMATCH", "The prepared action, protocol or point lineup capability is unavailable")
         val before = currentBasis(matchId, prep)
         if (command.expected != prep.basis.position || before != prep.basis) throw PreparedBasisProblem(before.position)
-        val applied = dispatch(matchId, command, before.position)
+        if (before.position.status == MatchStatus.FINISHED) conflict("PREPARED_SCOPE_MISMATCH", "A finished prepared match cannot receive new commands")
+        val applied = when (val outcome = dispatch(matchId, command, before.position, principal.accountId)) {
+            is Applied -> outcome
+            is RejectedUndo -> {
+                // The ordinary rejected Undo receipt is durable. It is not an accepted prepared command.
+                check(currentBasis(matchId, prep) == before)
+                return PreparedCommandResult.Rejected(outcome.problem, outcome.commandResult)
+            }
+        }
         val after = currentBasis(matchId, prep)
         val links = when (command.action) {
             is PreparedStart -> applied.links.copy(pointId = after.position.pointId)
             is PreparedBatch -> applied.links.copy(nextPointId = after.position.pointId.takeIf { it != before.position.pointId })
-            is PreparedEnd -> applied.links
+            is PreparedEnd, is PreparedControlAction -> applied.links
             is PreparedUnavailableAction -> error("Unavailable prepared action dispatched")
         }
         val receipt = canonical(PreparedReceiptV1(preparationId, command.commandId, command.ordinal, command.predecessor,
@@ -86,7 +108,7 @@ internal class PreparedDeliveryService(
             VALUES (?,?,?,?,?,?,?,?,?)""", preparationId, command.commandId, command.ordinal, command.predecessor, principal.sessionId, command.capturedAt.toString(), fingerprint, receipt, basis)
         check(jdbc.update("UPDATE offline_preparations SET head_ordinal=?,head_command_id=?,head_basis_json=? WHERE preparation_id=?",
             command.ordinal, command.commandId, basis, preparationId) == 1)
-        return PreparedCommandResult(mapper.readTree(receipt), false)
+        return PreparedCommandResult.Accepted(mapper.readTree(receipt), false)
     }
 
     @Transactional
@@ -161,7 +183,7 @@ internal class PreparedDeliveryService(
         requireNotNull(snapshots.basis(matchId, prep.basis.journal))
     } catch (_: IllegalArgumentException) { unsupportedCounter() }
 
-    private fun dispatch(matchId: UUID, command: PreparedCommandV1, before: PreparedPositionV1): Applied {
+    private fun dispatch(matchId: UUID, command: PreparedCommandV1, before: PreparedPositionV1, accountId: UUID): DispatchResult {
         val client = PointLineupClient.POINT_RESULTS
         val version = command.engineVersion
         return when (val action = command.action) {
@@ -179,6 +201,7 @@ internal class PreparedDeliveryService(
                     announcementEndedAt = ended?.endedAt))
             }
             is PreparedUnavailableAction -> conflict("PREPARED_SCOPE_MISMATCH", "This prepared action handler is unavailable")
+            is PreparedControlAction -> control(matchId, action, before, accountId, client, version, command.capturedAt)
             is PreparedBatch -> {
                 if (before.status != MatchStatus.IN_PROGRESS) conflict("PREPARED_SCOPE_MISMATCH", "Only an active match can receive new events")
                 if (action.body.expectedLastSequenceNumber != before.lastSequenceNumber || action.body.expectedLogRevision != before.logRevision) throw PreparedBasisProblem(before)
@@ -191,6 +214,64 @@ internal class PreparedDeliveryService(
                     is EventBatchResult.Rejected -> throw PreparedDomainProblem(if (result.badRequest) HttpStatus.BAD_REQUEST else HttpStatus.CONFLICT, result.problem, result)
                     EventBatchResult.NotFound -> conflict("PREPARED_SCOPE_MISMATCH", "The event batch match is unavailable")
                 }
+            }
+        }
+    }
+
+    private fun control(matchId: UUID, action: PreparedControlAction, before: PreparedPositionV1, accountId: UUID,
+                        client: PointLineupClient, version: String, capturedAt: java.time.Instant): DispatchResult {
+        if (before.status != MatchStatus.IN_PROGRESS) conflict("PREPARED_SCOPE_MISMATCH", "Only an active match can receive prepared controls")
+        if (action is PreparedLineupConfirm) {
+            if (action.pointId != before.pointId || action.expectedLineupRevision != before.lineupRevision) throw PreparedBasisProblem(before)
+            val result = lineups.confirm(matchId, action.pointId,
+                ConfirmPointLineupRequest(before.logRevision, action.selection, action.expectedLineupRevision), client, version)
+                ?: throw PreparedDomainProblem(HttpStatus.NOT_FOUND, MatchProblem(MatchProblemCode.RESOURCE_NOT_FOUND, "Point not found", "The point is unavailable"))
+            return Applied(result, PreparedCanonicalLinks(pointId = result.pointId, lineupRevision = requireNotNull(result.lineup).revision))
+        }
+        // Use the ordinary locked action executor's preaccepted-operation checks and actual domain results.
+        // This path does not create voice metadata or a capture receipt.
+        val (operation, time) = when (action) {
+            is PreparedPointResult -> {
+                val body = action.body
+                if (action.pointId != before.pointId || body.expectedLogRevision != before.logRevision ||
+                    body.expectedLastSequenceNumber != before.lastSequenceNumber.toLong()) throw PreparedBasisProblem(before)
+                if (before.logRevision == PREPARED_MAX_COUNTER || before.lastSequenceNumber == Int.MAX_VALUE) unsupportedCounter()
+                VoicePointResultAction(action.pointId, PutPointResultRequest(body.operationId, body.scoringTeamId,
+                    body.expectedLogRevision, body.expectedLastSequenceNumber)) to body.occurredAt
+            }
+            is PreparedUndo -> {
+                if (action.body.expectedLastEventId != before.activeTailId || action.body.expectedLogRevision != before.logRevision) throw PreparedBasisProblem(before)
+                if (before.logRevision == PREPARED_MAX_COUNTER) unsupportedCounter()
+                VoiceUndoAction(action.body) to capturedAt
+            }
+            is PreparedAnnouncementStart -> VoiceAnnouncementStartAction(action.body) to action.body.startedAt
+            is PreparedAnnouncementEnd -> VoiceAnnouncementEndAction(action.announcementId, action.body) to action.body.endedAt
+            is PreparedAnnouncementCancel -> VoiceAnnouncementCancelAction(action.announcementId) to capturedAt
+            is PreparedLineupConfirm -> error("Lineup handled directly")
+        }
+        return when (val execution = nonEvents.execute(matchId, accountId, operation, time, client, version)) {
+            is VoiceActionExecution.Accepted -> {
+                val links = when (val result = execution.result) {
+                    is PointResultResponse -> PreparedCanonicalLinks(eventIds = listOf(result.marker.id), pointId = result.pointId, nextPointId = result.nextPointId)
+                    is UndoCommandResponse -> PreparedCanonicalLinks(removedEventId = requireNotNull(result.removedEventId))
+                    is AnnouncementResponse -> PreparedCanonicalLinks(announcementId = result.id,
+                        startTimestamp = result.startedAt.takeIf { action is PreparedAnnouncementStart }, announcementEndedAt = result.endedAt)
+                    is AnnouncementCancellationResponse -> PreparedCanonicalLinks(announcementId = result.id)
+                    else -> error("Unexpected prepared control response")
+                }
+                Applied(execution.result, links)
+            }
+            is VoiceActionExecution.Rejected -> when (val result = execution.result) {
+                is VoiceCommandResult.ActionRejected -> {
+                    if (result.problem.code == MatchProblemCode.VOICE_CAPTURE_CONFLICT)
+                        conflict("PREPARED_COMMAND_CONFLICT", "The operation was already accepted")
+                    val undo = result.commandResult
+                    if (undo != null) RejectedUndo(result.problem, undo)
+                    else throw PreparedDomainProblem(if (result.badRequest) HttpStatus.BAD_REQUEST else HttpStatus.CONFLICT, result.problem)
+                }
+                VoiceCommandResult.NotFound -> throw PreparedDomainProblem(HttpStatus.NOT_FOUND,
+                    MatchProblem(MatchProblemCode.RESOURCE_NOT_FOUND, "Prepared operation not found", "The operation target is unavailable"))
+                else -> error("Unexpected prepared control rejection")
             }
         }
     }
