@@ -13,6 +13,7 @@ import com.github.mihanizzm.ultistats.dto.response.MatchResponse
 import com.github.mihanizzm.ultistats.dto.response.PointLineupResponse
 import com.github.mihanizzm.ultistats.dto.response.PointResultResponse
 import com.github.mihanizzm.ultistats.dto.response.UndoCommandResponse
+import com.github.mihanizzm.ultistats.dto.response.VoiceCommandReceiptResponse
 import com.github.mihanizzm.ultistats.model.MatchStatus
 import com.github.mihanizzm.ultistats.offline.PreparedCanonicalJson
 import io.swagger.v3.oas.annotations.media.Schema
@@ -33,7 +34,7 @@ internal data class PreparedCommandV1(
 
 @Schema(oneOf = [PreparedStart::class, PreparedBatch::class, PreparedEnd::class, PreparedLineupConfirm::class,
     PreparedPointResult::class, PreparedUndo::class, PreparedAnnouncementStart::class, PreparedAnnouncementEnd::class,
-    PreparedAnnouncementCancel::class], discriminatorProperty = "kind", discriminatorMapping = [
+    PreparedAnnouncementCancel::class, PreparedVoice::class, PreparedVoiceCorrection::class], discriminatorProperty = "kind", discriminatorMapping = [
     DiscriminatorMapping(value = "START", schema = PreparedStart::class), DiscriminatorMapping(value = "EVENT_BATCH", schema = PreparedBatch::class),
     DiscriminatorMapping(value = "END", schema = PreparedEnd::class),
     DiscriminatorMapping(value = "LINEUP_CONFIRM", schema = PreparedLineupConfirm::class),
@@ -42,6 +43,8 @@ internal data class PreparedCommandV1(
     DiscriminatorMapping(value = "ANNOUNCEMENT_START", schema = PreparedAnnouncementStart::class),
     DiscriminatorMapping(value = "ANNOUNCEMENT_END", schema = PreparedAnnouncementEnd::class),
     DiscriminatorMapping(value = "ANNOUNCEMENT_CANCEL", schema = PreparedAnnouncementCancel::class),
+    DiscriminatorMapping(value = "VOICE", schema = PreparedVoice::class),
+    DiscriminatorMapping(value = "VOICE_CORRECTION", schema = PreparedVoiceCorrection::class),
 ])
 internal sealed interface PreparedDeliveryAction { val kind: PreparedActionKind }
 internal data class PreparedStart(val timestamp: Instant, val firstPullingTeamId: UUID) : PreparedDeliveryAction {
@@ -50,9 +53,6 @@ internal data class PreparedStart(val timestamp: Instant, val firstPullingTeamId
 internal data class PreparedBatch(val body: CreateEventBatchRequest) : PreparedDeliveryAction {
     @get:Schema(allowableValues = ["EVENT_BATCH"]) override val kind = PreparedActionKind.EVENT_BATCH
 }
-// Recognized future kinds cannot dispatch in this leaf. Keep the identity so an accepted
-// command ID with a changed action still reaches the immutable-receipt conflict check.
-internal data class PreparedUnavailableAction(override val kind: PreparedActionKind) : PreparedDeliveryAction
 internal data class PreparedEnd(val timestamp: Instant) : PreparedDeliveryAction {
     @get:Schema(allowableValues = ["END"]) override val kind = PreparedActionKind.END
 }
@@ -89,19 +89,33 @@ internal data class PreparedAnnouncementCancel(val announcementId: UUID) : Prepa
     @get:Schema(allowableValues = ["ANNOUNCEMENT_CANCEL"]) override val kind = PreparedActionKind.ANNOUNCEMENT_CANCEL
 }
 
+internal data class PreparedVoice(
+    @field:Schema(description = "Exact frozen UTF-8 JSON string for the existing voice command body") val wire: String,
+) : PreparedDeliveryAction {
+    @get:Schema(allowableValues = ["VOICE"]) override val kind = PreparedActionKind.VOICE
+}
+internal data class PreparedVoiceCorrection(
+    val mentionId: UUID,
+    @field:Schema(description = "Exact frozen UTF-8 JSON string for the existing linked correction body") val wire: String,
+) : PreparedDeliveryAction {
+    @get:Schema(allowableValues = ["VOICE_CORRECTION"]) override val kind = PreparedActionKind.VOICE_CORRECTION
+}
+
 @JsonInclude(JsonInclude.Include.NON_NULL)
 internal data class PreparedCanonicalLinks(
     val eventIds: List<UUID>? = null, val pointId: UUID? = null, val nextPointId: UUID? = null,
     val startTimestamp: Instant? = null, val endTimestamp: Instant? = null,
     val announcementId: UUID? = null, val announcementEndedAt: Instant? = null,
     val removedEventId: UUID? = null, val lineupRevision: Long? = null,
+    val captureId: UUID? = null, val correctionId: UUID? = null,
 )
 internal data class PreparedReceiptV1(
     val preparationId: UUID, val commandId: UUID, val ordinal: Long,
     @field:Schema(requiredMode = Schema.RequiredMode.REQUIRED, types = ["string", "null"], format = "uuid") val predecessor: UUID?,
     val actionKind: PreparedActionKind, val requestFingerprint: String, val committedAt: Instant,
     @field:Schema(oneOf = [MatchResponse::class, EventLogResponse::class, PointLineupResponse::class, PointResultResponse::class,
-        UndoCommandResponse::class, AnnouncementResponse::class, AnnouncementCancellationResponse::class]) val result: Any,
+        UndoCommandResponse::class, AnnouncementResponse::class, AnnouncementCancellationResponse::class,
+        VoiceCommandReceiptResponse::class, VoiceMentionCorrectionResponse::class]) val result: Any,
     val after: PreparedPositionV1, val canonicalLinks: PreparedCanonicalLinks,
 )
 internal data class PreparedHeadV1(val ordinal: Long,
@@ -133,7 +147,7 @@ internal class PreparedDeliveryWire(private val mapper: ObjectMapper) {
         PreparedResumeRequest(root["requestId"].uuid(), root["preparationId"].uuid(), root["browserProfileId"].uuid(), expected)
     }
 
-    private fun action(node: JsonNode): PreparedDeliveryAction = when (val kind = PreparedActionKind.valueOf(node.path("kind").text())) {
+    private fun action(node: JsonNode): PreparedDeliveryAction = when (PreparedActionKind.valueOf(node.path("kind").text())) {
         PreparedActionKind.START -> {
             node.fieldsExactly("kind", "timestamp", "firstPullingTeamId")
             PreparedStart(node["timestamp"].instant(), node["firstPullingTeamId"].uuid())
@@ -191,14 +205,21 @@ internal class PreparedDeliveryWire(private val mapper: ObjectMapper) {
             node.fieldsExactly("kind", "announcementId")
             PreparedAnnouncementCancel(node["announcementId"].uuid())
         }
-        PreparedActionKind.VOICE, PreparedActionKind.VOICE_CORRECTION -> PreparedUnavailableAction(kind)
+        PreparedActionKind.VOICE -> {
+            node.fieldsExactly("kind", "wire")
+            PreparedVoice(node["wire"].innerWire())
+        }
+        PreparedActionKind.VOICE_CORRECTION -> {
+            node.fieldsExactly("kind", "mentionId", "wire")
+            PreparedVoiceCorrection(node["mentionId"].uuid(), node["wire"].innerWire())
+        }
     }
 
-    private fun batch(node: JsonNode): CreateEventBatchRequest {
+    private fun batch(node: JsonNode, decoded: CreateEventBatchRequest? = null): CreateEventBatchRequest {
         node.fieldsExactly("expectedLastSequenceNumber", "expectedLogRevision", "events")
         node["expectedLastSequenceNumber"].int(); node["expectedLogRevision"].number()
         require(node["events"].isArray && node["events"].size() in 1..100)
-        val body = mapper.treeToValue(node, CreateEventBatchRequest::class.java)
+        val body = decoded ?: mapper.treeToValue(node, CreateEventBatchRequest::class.java)
         body.events.forEachIndexed { index, event ->
             val raw = node["events"][index]
             val fields = when (event) {
@@ -221,6 +242,49 @@ internal class PreparedDeliveryWire(private val mapper: ObjectMapper) {
         }
         return body
     }
+
+    /** Additional prepared-v1 raw scalar validation; the ordinary decoder owns the actual voice contract. */
+    fun voice(bytes: ByteArray, service: VoiceCommandService): VoiceBatchEnvelope = decode(bytes) { root ->
+        val typed = service.decode(bytes)
+        root.fieldsExactly("captureId", "transcript", "utteranceStartedAt", "action", optional = setOf("mentions", "confirmation"))
+        root["captureId"].uuid(); root["transcript"].text(); root["utteranceStartedAt"].instant()
+        root.get("mentions")?.forEach { mention ->
+            mention.fieldsExactly("mentionId", "rawText", "resolution", "eventId", "role", "candidateParticipantIds")
+            mention["mentionId"].uuid(); mention["eventId"].uuid(); mention["rawText"].text(); mention["resolution"].text(); mention["role"].text()
+            require(mention["candidateParticipantIds"].isArray); mention["candidateParticipantIds"].forEach { it.uuid() }
+        }
+        root.get("confirmation")?.let { confirmation ->
+            confirmation.fieldsExactly("captureId", "text", "startedAt")
+            confirmation["captureId"].uuid(); confirmation["text"].text(); confirmation["startedAt"].instant()
+        }
+        val action = root["action"]; val body = action.get("body")
+        when (val operation = typed.action) {
+            is VoiceBatchAction -> batch(body, operation.body)
+            is VoiceUndoAction -> {
+                body.fieldsExactly("commandId", "expectedLastEventId", "expectedLogRevision")
+                body["commandId"].uuid(); body["expectedLastEventId"].uuid(); body["expectedLogRevision"].number()
+            }
+            is VoicePointResultAction -> {
+                action["pointId"].uuid(); body.fieldsExactly("operationId", "scoringTeamId", "expectedLogRevision", "expectedLastSequenceNumber")
+                body["operationId"].uuid(); body["scoringTeamId"].uuid(); body["expectedLogRevision"].number(); body["expectedLastSequenceNumber"].int()
+            }
+            is VoiceAnnouncementStartAction -> {
+                body.fieldsExactly("id", "startedAt", optional = setOf("teamId"))
+                body["id"].uuid(); body["startedAt"].instant(); body.get("teamId")?.uuidOrNull()
+            }
+            is VoiceAnnouncementEndAction -> { action["announcementId"].uuid(); body.fieldsExactly("endedAt"); body["endedAt"].instant() }
+            is VoiceAnnouncementCancelAction -> action["announcementId"].uuid()
+        }
+        typed
+    }
+
+    fun correction(bytes: ByteArray, service: VoiceMentionCorrectionService): VoiceMentionCorrectionRequest = decode(bytes) { root ->
+        val typed = service.decode(bytes)
+        root.get("voiceCapture")?.get("utteranceStartedAt")?.instant()
+        typed
+    }
+
+    private fun JsonNode.innerWire(): String = text().also { require(it.toByteArray(Charsets.UTF_8).size in 1..262144) }
 
     private fun <T> decode(bytes: ByteArray, convert: (JsonNode) -> T): T = try {
         require(bytes.size in 1..524288)

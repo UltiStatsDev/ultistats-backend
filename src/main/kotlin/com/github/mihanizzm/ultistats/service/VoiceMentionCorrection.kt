@@ -109,6 +109,12 @@ class VoiceMentionCorrectionService(
         } catch (_: Exception) { throw IllegalArgumentException("Invalid voice correction") }
     }
 
+    /** The caller already owns the match lock; a new prepared wrapper cannot adopt an accepted correction. */
+    internal fun correctionIdentityUsed(matchId: UUID, correctionId: UUID): Boolean = jdbc.queryForObject(
+        "SELECT COUNT(*) FROM voice_mention_corrections WHERE match_id=? AND correction_id=?",
+        Int::class.java, matchId, correctionId,
+    ) != 0
+
     @Transactional(rollbackFor = [Exception::class])
     fun correct(matchId: UUID, mentionId: UUID, accountId: UUID, request: VoiceMentionCorrectionRequest,
                 fingerprint: String, client: PointLineupClient, version: String?): JsonNode? {
