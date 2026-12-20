@@ -167,6 +167,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v1/matches/{matchId}/offline-preparations",
+      "policy": "SPORTS_WRITE",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/PreparedPermitController.kt",
+      "line": 28,
+      "notes": "Current authenticated owner, CSRF, authority fence and no-store local capture permit; no HTTP bearer authority."
+    },
+    {
+      "method": "POST",
       "path": "/api/v1/matches/{matchId}/voice-commands",
       "policy": "SPORTS_WRITE",
       "owner": "enforcement",

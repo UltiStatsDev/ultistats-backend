@@ -1,6 +1,7 @@
 package com.github.mihanizzm.ultistats.service
 
 import com.fasterxml.jackson.annotation.JsonInclude
+import com.fasterxml.jackson.annotation.JsonIgnore
 import com.fasterxml.jackson.annotation.JsonUnwrapped
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -80,7 +81,7 @@ internal data class PreparedJournalPosition(
 /** This memo comes only from the server's previously accepted basis, never from client input. */
 internal data class PreparedJournalBasis(val matchId: UUID, val position: PreparedJournalPosition, val digest: String)
 internal data class PreparedMatchBasis(val journal: PreparedJournalBasis, val position: PreparedPositionV1) {
-    val stateFingerprint: String get() = position.stateFingerprint
+    @get:JsonIgnore val stateFingerprint: String get() = position.stateFingerprint
 }
 internal data class PreparedSnapshotRead(
     val snapshot: PreparedSnapshotV1,

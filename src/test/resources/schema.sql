@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS offline_preparations;
 DROP TABLE IF EXISTS voice_mention_corrections;
 DROP TABLE IF EXISTS voice_command_mentions;
 DROP TABLE IF EXISTS voice_command_events;
@@ -424,4 +425,27 @@ CREATE TABLE voice_mention_corrections (
     PRIMARY KEY (match_id, correction_id),
     UNIQUE (match_id, mention_id),
     FOREIGN KEY (match_id, mention_id) REFERENCES voice_command_mentions(match_id, mention_id) ON DELETE CASCADE
+);
+
+CREATE TABLE offline_preparations (
+    preparation_id UUID PRIMARY KEY,
+    installation_id UUID NOT NULL,
+    match_id UUID NOT NULL REFERENCES matches(id),
+    owner_account_id UUID NOT NULL,
+    request_id UUID NOT NULL,
+    request_sha256 VARCHAR(64) NOT NULL,
+    accepted_order BIGINT NOT NULL CHECK (accepted_order > 0),
+    browser_profile_id UUID NOT NULL,
+    original_session_id UUID NOT NULL,
+    delivery_session_id UUID NOT NULL,
+    issued_at VARCHAR(40) NOT NULL,
+    expires_at VARCHAR(40) NOT NULL,
+    receipt_json TEXT NOT NULL,
+    initial_basis_json TEXT NOT NULL,
+    head_ordinal BIGINT NOT NULL DEFAULT 0 CHECK (head_ordinal >= 0),
+    head_command_id UUID,
+    head_basis_json TEXT NOT NULL,
+    UNIQUE (installation_id, owner_account_id, request_id),
+    UNIQUE (installation_id, owner_account_id, match_id, accepted_order),
+    CHECK ((head_ordinal = 0 AND head_command_id IS NULL) OR (head_ordinal > 0 AND head_command_id IS NOT NULL))
 );
