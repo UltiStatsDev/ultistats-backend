@@ -5,6 +5,8 @@ import org.springframework.boot.context.properties.ConfigurationPropertiesScan
 import org.springframework.boot.runApplication
 import org.springframework.scheduling.annotation.EnableScheduling
 import com.github.mihanizzm.ultistats.auth.cli.OwnerAuthCli
+import com.github.mihanizzm.ultistats.offline.cli.OfflinePermitKeyEntrypoint
+import kotlin.system.exitProcess
 import org.springframework.boot.WebApplicationType
 import org.springframework.boot.builder.SpringApplicationBuilder
 
@@ -20,6 +22,11 @@ fun main(args: Array<String>) {
 			.run().use { context ->
 				context.getBean(OwnerAuthCli::class.java).execute(command, { OwnerAuthCli.readPassword(command) }, ::println)
 			}
+		return
+	}
+	if (args.firstOrNull() == "offline-permit-key") {
+		val code = OfflinePermitKeyEntrypoint.run(args.toList())
+		if (code != 0) exitProcess(code)
 		return
 	}
 	runApplication<UltistatsApplication>(*args)
