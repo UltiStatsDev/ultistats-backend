@@ -125,8 +125,10 @@ class MatchEnginePilot internal constructor(
         val unknown = if (fullMatch) journal?.shadowUnknownTeams ?: actors?.unknownTeams.orEmpty() else emptyMap()
         val teams = (roster.values + unknown.values).toSet()
         if (teams.size != 2) return null
-        val pulling = if (authoritative) {
-            // An accepted score establishes the following side. Only the opening boundary is chosen here.
+        val pulling = if (authoritative && match.firstPullingTeamId != null) {
+            match.firstPullingTeamId
+        } else if (authoritative) {
+            // Older matches inferred the opening side from the first pull.
             val initialPull = (committed.asSequence().map { it.event } + pending.asSequence())
                 .takeWhile { !it.type.closesPoint }
                 .firstOrNull { it.type == EventType.PULL } as? OnePlayerEvent

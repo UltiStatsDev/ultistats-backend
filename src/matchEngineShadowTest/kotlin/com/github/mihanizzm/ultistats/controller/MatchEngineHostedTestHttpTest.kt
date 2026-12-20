@@ -38,7 +38,8 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
             assertEquals("authoritative", read.headers().firstValue("X-UltiStats-Match-Engine-Mode").orElse(null))
             assertEquals("0.5.3", read.headers().firstValue("X-UltiStats-Match-Engine-Version").orElse(null))
             problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "/api/v1/matches/$id/start", time(), null), 409)
-            response(call("POST", "/api/v1/matches/$id/start", time()), 200)
+            val started = response(call("POST", "/api/v1/matches/$id/start", time()), 200)
+            assertEquals(true, started.path("firstPullingTeamId").isNull)
         }
         val firstPath = journal(first)
         val firstBase = read(first)
@@ -71,6 +72,27 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
         val applied = response(call("POST", "$secondPath/undo", undo), 200)
         assertEquals(applied, response(call("POST", "$secondPath/undo", undo, null), 200))
         assertEquals(listOf(pull.getValue("eventId").toString()), read(second)["events"].map { it["id"].asText() })
+    }
+
+    @Test
+    fun `declared first pulling team is validated persisted and enforced`() {
+        val id = newMatch()
+        val path = "/api/v1/matches/$id"
+        val invalid = problem("INVALID_REQUEST", call("POST", "$path/start", time() +
+            ("firstPullingTeamId" to UUID.randomUUID().toString())), 400)
+        assertEquals("First pulling team must belong to the match", invalid["detail"].asText())
+        val planned = response(send("GET", path), 200)
+        assertEquals("PLANNED", planned["status"].asText())
+        assertEquals(true, planned.path("firstPullingTeamId").isNull)
+        val request = time() + ("firstPullingTeamId" to pulling.toString())
+        assertEquals(pulling.toString(), response(call("POST", "$path/start", request), 200)["firstPullingTeamId"].asText())
+        assertEquals(pulling.toString(), response(send("GET", path), 200)["firstPullingTeamId"].asText())
+        problem("MATCH_ALREADY_STARTED", call("POST", "$path/start", time() + ("firstPullingTeamId" to receiving.toString())), 409)
+        val base = read(id)
+        problem("MATCH_ENGINE_PILOT_REJECTED", call("POST", "${journal(id)}/batch", batch(base, event("PULL", receiver))), 409)
+        assertEquals(base, read(id))
+        response(call("POST", "${journal(id)}/batch", batch(base, event("PULL", puller))), 201)
+        assertEquals(pulling.toString(), response(send("GET", path), 200)["firstPullingTeamId"].asText())
     }
 
     @Test

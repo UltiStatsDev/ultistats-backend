@@ -44,6 +44,7 @@ interface MatchService {
 
     fun startMatch(
         matchId: UUID, timestamp: Instant, client: PointLineupClient = PointLineupClient.LEGACY, engineVersion: String? = null,
+        firstPullingTeamId: UUID? = null,
     ): MatchCommandResult<Match>
 
     fun endMatch(

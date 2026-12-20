@@ -77,6 +77,9 @@ data class Match(
     @get:JsonIgnore
     @Column(name = "original_ended_at_nano")
     val originalEndedAtNano: Int? = endedAt?.nano,
+
+    @Column(name = "first_pulling_team_id")
+    val firstPullingTeamId: UUID? = null,
 ) {
     @get:JsonIgnore
     val effectiveStartedAt: Instant?

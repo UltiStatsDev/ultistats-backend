@@ -58,6 +58,7 @@ CREATE TABLE matches (
     players_per_team INTEGER NOT NULL CHECK (players_per_team >= 2),
     started_at TIMESTAMP WITH TIME ZONE,
     ended_at TIMESTAMP WITH TIME ZONE,
+    first_pulling_team_id UUID,
     deleted_at TIMESTAMP WITH TIME ZONE
 );
 

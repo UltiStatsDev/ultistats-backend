@@ -8,6 +8,7 @@ import com.github.mihanizzm.ultistats.dto.request.CreateMatchRequest
 import com.github.mihanizzm.ultistats.dto.request.MatchFilterRequest
 import com.github.mihanizzm.ultistats.dto.request.MatchSortRequest
 import com.github.mihanizzm.ultistats.dto.request.MatchTimestampRequest
+import com.github.mihanizzm.ultistats.dto.request.StartMatchRequest
 import com.github.mihanizzm.ultistats.dto.request.PatchMatchRequest
 import com.github.mihanizzm.ultistats.dto.request.UpdateMatchRequest
 import com.github.mihanizzm.ultistats.dto.response.MatchListItemResponse
@@ -125,7 +126,7 @@ class MatchController(
     @PointResultCommand(matchVariable = "id")
     fun startMatch(
         @PathVariable id: UUID,
-        @RequestBody request: MatchTimestampRequest,
+        @RequestBody request: StartMatchRequest,
         servletRequest: HttpServletRequest,
     ): ResponseEntity<*> = matchFacade.startMatch(
         id, request, servletRequest.pointLineupClient(), servletRequest.matchEngineVersion(),
