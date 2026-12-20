@@ -32,6 +32,7 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.time.Clock
+import java.time.Instant
 import java.util.UUID
 
 internal class PreparedDomainProblem(val status: HttpStatus, val problem: MatchProblem, val batch: EventBatchResult.Rejected? = null) : RuntimeException(problem.code.name)
@@ -49,6 +50,9 @@ internal class PreparedDeliveryService(
     private val announcements: MatchAnnouncementRepository,
     private val lineups: PointLineupService,
     private val nonEvents: VoiceNonEventExecutor,
+    private val voice: VoiceCommandService,
+    private val corrections: VoiceMentionCorrectionService,
+    private val wire: PreparedDeliveryWire,
     private val snapshots: PreparedMatchSnapshotService,
     private val engine: MatchEnginePilot,
     private val readiness: ObjectProvider<PreparedDeliverySupport>,
@@ -81,7 +85,7 @@ internal class PreparedDeliveryService(
             conflict("PREPARED_ENGINE_REQUIRED", "The current authoritative Match Engine and matching client are required")
         if (command.protocolVersion != PreparedPermitProtocol.VERSION || command.pointLineupCapability != PreparedPermitProtocol.POINT_LINEUP_CAPABILITY ||
             request.getHeaders("X-UltiStats-Point-Lineups").toList() != listOf(command.pointLineupCapability.toString()) ||
-            command.action is PreparedUnavailableAction || command.action.kind !in prep.allowed || readiness.ifAvailable?.supportedActions() != PreparedActionKind.entries.toSet())
+            command.action.kind !in prep.allowed || readiness.ifAvailable?.supportedActions() != PreparedActionKind.entries.toSet())
             conflict("PREPARED_SCOPE_MISMATCH", "The prepared action, protocol or point lineup capability is unavailable")
         val before = currentBasis(matchId, prep)
         if (command.expected != prep.basis.position || before != prep.basis) throw PreparedBasisProblem(before.position)
@@ -98,8 +102,9 @@ internal class PreparedDeliveryService(
         val links = when (command.action) {
             is PreparedStart -> applied.links.copy(pointId = after.position.pointId)
             is PreparedBatch -> applied.links.copy(nextPointId = after.position.pointId.takeIf { it != before.position.pointId })
-            is PreparedEnd, is PreparedControlAction -> applied.links
-            is PreparedUnavailableAction -> error("Unavailable prepared action dispatched")
+            is PreparedVoice -> if ((applied.response as JsonNode)["actionKind"].asText() == "EVENT_BATCH")
+                applied.links.copy(nextPointId = after.position.pointId.takeIf { it != before.position.pointId }) else applied.links
+            is PreparedEnd, is PreparedControlAction, is PreparedVoiceCorrection -> applied.links
         }
         val receipt = canonical(PreparedReceiptV1(preparationId, command.commandId, command.ordinal, command.predecessor,
             command.action.kind, fingerprint, clock.instant(), applied.response, after.position, links))
@@ -200,7 +205,8 @@ internal class PreparedDeliveryService(
                 Applied(result, PreparedCanonicalLinks(endTimestamp = result.endedAt, announcementId = ended?.id,
                     announcementEndedAt = ended?.endedAt))
             }
-            is PreparedUnavailableAction -> conflict("PREPARED_SCOPE_MISMATCH", "This prepared action handler is unavailable")
+            is PreparedVoice -> spoken(matchId, action, before, accountId, client, version, command.capturedAt)
+            is PreparedVoiceCorrection -> correction(matchId, action, before, accountId, client, version, command.capturedAt)
             is PreparedControlAction -> control(matchId, action, before, accountId, client, version, command.capturedAt)
             is PreparedBatch -> {
                 if (before.status != MatchStatus.IN_PROGRESS) conflict("PREPARED_SCOPE_MISMATCH", "Only an active match can receive new events")
@@ -261,20 +267,91 @@ internal class PreparedDeliveryService(
                 }
                 Applied(execution.result, links)
             }
-            is VoiceActionExecution.Rejected -> when (val result = execution.result) {
-                is VoiceCommandResult.ActionRejected -> {
-                    if (result.problem.code == MatchProblemCode.VOICE_CAPTURE_CONFLICT)
-                        conflict("PREPARED_COMMAND_CONFLICT", "The operation was already accepted")
-                    val undo = result.commandResult
-                    if (undo != null) RejectedUndo(result.problem, undo)
-                    else throw PreparedDomainProblem(if (result.badRequest) HttpStatus.BAD_REQUEST else HttpStatus.CONFLICT, result.problem)
-                }
-                VoiceCommandResult.NotFound -> throw PreparedDomainProblem(HttpStatus.NOT_FOUND,
-                    MatchProblem(MatchProblemCode.RESOURCE_NOT_FOUND, "Prepared operation not found", "The operation target is unavailable"))
-                else -> error("Unexpected prepared control rejection")
-            }
+            is VoiceActionExecution.Rejected -> voiceRejected(execution.result)
         }
     }
+
+    private fun spoken(matchId: UUID, action: PreparedVoice, before: PreparedPositionV1, accountId: UUID,
+                       client: PointLineupClient, version: String, capturedAt: Instant): DispatchResult {
+        if (before.status != MatchStatus.IN_PROGRESS) conflict("PREPARED_SCOPE_MISMATCH", "Only an active match can receive voice input")
+        val bytes = action.wire.toByteArray(Charsets.UTF_8)
+        val envelope = wire.voice(bytes, voice)
+        if (voice.captureIdentityUsed(matchId, envelope.captureId)) alreadyAccepted()
+        if (envelope.utteranceStartedAt != capturedAt) conflict("PREPARED_SCOPE_MISMATCH", "Capture time differs from the original voice utterance")
+        when (val operation = envelope.action) {
+            is VoiceBatchAction -> {
+                if (operation.body.expectedLastSequenceNumber != before.lastSequenceNumber || operation.body.expectedLogRevision != before.logRevision) throw PreparedBasisProblem(before)
+                if (before.logRevision == PREPARED_MAX_COUNTER || before.lastSequenceNumber > Int.MAX_VALUE - operation.body.events.size) unsupportedCounter()
+            }
+            is VoicePointResultAction -> {
+                if (operation.pointId != before.pointId || operation.body.expectedLogRevision != before.logRevision ||
+                    operation.body.expectedLastSequenceNumber != before.lastSequenceNumber.toLong()) throw PreparedBasisProblem(before)
+                if (before.logRevision == PREPARED_MAX_COUNTER || before.lastSequenceNumber == Int.MAX_VALUE) unsupportedCounter()
+            }
+            is VoiceUndoAction -> {
+                if (operation.body.expectedLastEventId != before.activeTailId || operation.body.expectedLogRevision != before.logRevision) throw PreparedBasisProblem(before)
+                if (before.logRevision == PREPARED_MAX_COUNTER) unsupportedCounter()
+            }
+            is VoiceAnnouncementStartAction, is VoiceAnnouncementEndAction, is VoiceAnnouncementCancelAction -> Unit
+        }
+        return when (val accepted = voice.append(matchId, accountId, envelope, client, version, preparedRequestSha256(bytes))) {
+            is VoiceCommandResult.Accepted -> {
+                if (accepted.replayed) alreadyAccepted()
+                val receipt = accepted.receipt
+                val result = receipt["result"]
+                val captureId = receipt.uuid("captureId").also { check(it == envelope.captureId) }
+                val links = when (envelope.action) {
+                    is VoiceBatchAction -> PreparedCanonicalLinks(eventIds = result["events"].map { it.uuid("id") }, pointId = before.pointId)
+                    is VoicePointResultAction -> PreparedCanonicalLinks(eventIds = listOf(result["marker"].uuid("id")),
+                        pointId = result.uuid("pointId"), nextPointId = result.uuid("nextPointId"))
+                    is VoiceUndoAction -> PreparedCanonicalLinks(removedEventId = result.uuid("removedEventId"))
+                    is VoiceAnnouncementStartAction -> PreparedCanonicalLinks(announcementId = result.uuid("id"), startTimestamp = Instant.parse(result["startedAt"].asText()))
+                    is VoiceAnnouncementEndAction -> PreparedCanonicalLinks(announcementId = result.uuid("id"), announcementEndedAt = Instant.parse(result["endedAt"].asText()))
+                    is VoiceAnnouncementCancelAction -> PreparedCanonicalLinks(announcementId = result.uuid("id"))
+                }
+                Applied(receipt, links.copy(captureId = captureId))
+            }
+            else -> voiceRejected(accepted)
+        }
+    }
+
+    private fun correction(matchId: UUID, action: PreparedVoiceCorrection, before: PreparedPositionV1, accountId: UUID,
+                           client: PointLineupClient, version: String, capturedAt: Instant): DispatchResult {
+        if (before.status != MatchStatus.IN_PROGRESS) conflict("PREPARED_SCOPE_MISMATCH", "Only an active match can receive a prepared correction")
+        val bytes = action.wire.toByteArray(Charsets.UTF_8)
+        val request = wire.correction(bytes, corrections)
+        if (corrections.correctionIdentityUsed(matchId, request.correctionId)) alreadyAccepted()
+        if (request.voiceCapture?.utteranceStartedAt?.let { it != capturedAt } == true)
+            conflict("PREPARED_SCOPE_MISMATCH", "Capture time differs from the original clarification utterance")
+        if (request.expectedLogRevision != before.logRevision) throw PreparedBasisProblem(before)
+        if (before.logRevision == PREPARED_MAX_COUNTER) unsupportedCounter()
+        // B2 derives the identified point and validates that point's nullable lineup revision and role chain.
+        val result = try { corrections.correct(matchId, action.mentionId, accountId, request, preparedRequestSha256(bytes), client, version) }
+        catch (rejection: VoiceCorrectionRejected) { throw PreparedDomainProblem(HttpStatus.CONFLICT, rejection.problem) }
+            ?: missingOperation()
+        return Applied(result, PreparedCanonicalLinks(eventIds = result["changes"].map { it.uuid("eventId") }.distinct(),
+            pointId = result.uuid("pointId"), lineupRevision = result["lineupRevision"].takeUnless(JsonNode::isNull)?.longValue(),
+            captureId = result["voiceCaptureId"].takeUnless(JsonNode::isNull)?.let { UUID.fromString(it.asText()) }, correctionId = result.uuid("correctionId")))
+    }
+
+    private fun voiceRejected(result: VoiceCommandResult): DispatchResult = when (result) {
+        is VoiceCommandResult.ActionRejected -> {
+            if (result.problem.code == MatchProblemCode.VOICE_CAPTURE_CONFLICT) alreadyAccepted()
+            result.commandResult?.let { RejectedUndo(result.problem, it) }
+                ?: throw PreparedDomainProblem(if (result.badRequest) HttpStatus.BAD_REQUEST else HttpStatus.CONFLICT, result.problem)
+        }
+        is VoiceCommandResult.Rejected -> {
+            if (result.rejection.problem.code == MatchProblemCode.VOICE_CAPTURE_CONFLICT) alreadyAccepted()
+            throw PreparedDomainProblem(if (result.rejection.badRequest) HttpStatus.BAD_REQUEST else HttpStatus.CONFLICT, result.rejection.problem, result.rejection)
+        }
+        VoiceCommandResult.NotFound -> missingOperation()
+        is VoiceCommandResult.Accepted -> error("Unexpected accepted voice response")
+    }
+
+    private fun JsonNode.uuid(field: String): UUID = UUID.fromString(get(field).asText())
+    private fun alreadyAccepted(): Nothing = conflict("PREPARED_COMMAND_CONFLICT", "The operation was already accepted")
+    private fun missingOperation(): Nothing = throw PreparedDomainProblem(HttpStatus.NOT_FOUND,
+        MatchProblem(MatchProblemCode.RESOURCE_NOT_FOUND, "Prepared operation not found", "The operation target is unavailable"))
 
     private fun accepted(result: MatchCommandResult<MatchResponse>): MatchResponse = when (result) {
         is MatchCommandResult.Success -> result.value

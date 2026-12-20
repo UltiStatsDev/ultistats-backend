@@ -12,7 +12,6 @@ import com.github.mihanizzm.ultistats.model.Team
 import com.github.mihanizzm.ultistats.offline.PreparedCanonicalJson
 import com.github.mihanizzm.ultistats.offline.key.OfflinePermitKeyService
 import com.github.mihanizzm.ultistats.service.PreparedActionKind
-import com.github.mihanizzm.ultistats.service.PreparedDeliverySupport
 import com.github.mihanizzm.ultistats.service.MatchService
 import com.github.mihanizzm.ultistats.service.EventService
 import com.github.mihanizzm.ultistats.service.PointLineupClient
@@ -72,12 +71,11 @@ import kotlin.test.assertTrue
     "spring.datasource.url=jdbc:h2:mem:offline-permit-http;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
 ])
 @ActiveProfiles("point-lineup-h2")
-@Import(PreparedPermitHttpTest.SyntheticDelivery::class)
+@Import(PreparedPermitHttpTest.FixtureClockConfiguration::class)
 @DirtiesContext
 open class PreparedPermitHttpTest {
     @TestConfiguration
-    class SyntheticDelivery {
-        @Bean internal fun preparedDeliverySupport() = PreparedDeliverySupport { PreparedActionKind.entries.toSet() }
+    class FixtureClockConfiguration {
         @Primary @Bean fun preparedFixtureClock() = FixtureClock()
     }
 

@@ -18,6 +18,7 @@ import org.springframework.core.env.Environment
 import org.springframework.http.HttpStatus
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Service
+import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Transactional
 import java.security.MessageDigest
 import java.time.Clock
@@ -40,8 +41,20 @@ internal enum class PreparedActionKind {
     ANNOUNCEMENT_END, ANNOUNCEMENT_CANCEL, UNDO, VOICE, VOICE_CORRECTION,
 }
 
-/** An implementation must enumerate actual available typed dispatch handlers. No production provider until all v1 handlers exist. */
+/** Exposes actual complete typed delivery and current domain capability gates, independent of permit issuance. */
 internal fun interface PreparedDeliverySupport { fun supportedActions(): Set<PreparedActionKind> }
+
+@Component
+internal class CompletePreparedDeliverySupport(
+    private val lineups: PointLineupService,
+    private val announcements: MatchAnnouncementService,
+    private val possession: PossessionChangeWrites,
+    private val engine: MatchEnginePilot,
+) : PreparedDeliverySupport {
+    override fun supportedActions(): Set<PreparedActionKind> =
+        if (engine.authoritativeVersion() == PreparedPermitProtocol.ENGINE_VERSION && lineups.supportsPreparedDelivery() &&
+            announcements.startEnabled && possession.enabled) PreparedActionKind.entries.toSet() else emptySet()
+}
 
 internal data class PreparedPermitRequest(
     val requestId: UUID,

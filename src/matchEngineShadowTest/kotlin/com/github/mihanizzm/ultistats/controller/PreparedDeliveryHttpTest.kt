@@ -52,7 +52,7 @@ import kotlin.test.assertTrue
     "spring.datasource.url=jdbc:h2:mem:offline-delivery-http;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
 ])
 @ActiveProfiles("point-lineup-h2")
-@Import(PreparedPermitHttpTest.SyntheticDelivery::class)
+@Import(PreparedPermitHttpTest.FixtureClockConfiguration::class)
 @DirtiesContext
 open class PreparedDeliveryHttpTest {
     @LocalServerPort private var publicPort = 0

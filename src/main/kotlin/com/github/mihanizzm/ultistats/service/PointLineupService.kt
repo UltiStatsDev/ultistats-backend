@@ -67,6 +67,9 @@ class PointLineupService(
     @Value("\${ultistats.point-lineups.write-enabled:false}") private val writesEnabled: Boolean,
     @Value("\${ultistats.point-results.write-enabled:false}") private val pointResultWritesEnabled: Boolean,
 ) {
+    internal fun supportsPreparedDelivery(): Boolean = writesEnabled && policy.substitutionsWriteEnabled &&
+        policy.incomingReservesWriteEnabled && pointResultWritesEnabled
+
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun read(matchId: UUID): PointLineupsResponse? {
         val match = matches.findByIdAndDeletedAtIsNull(matchId) ?: return null
