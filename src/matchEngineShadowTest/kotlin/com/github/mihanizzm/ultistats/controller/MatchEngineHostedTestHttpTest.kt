@@ -5,6 +5,7 @@ import com.github.mihanizzm.ultistats.model.EventEntity
 import com.github.mihanizzm.ultistats.model.events.EventType
 import com.github.mihanizzm.ultistats.model.events.OnePlayerEvent
 import com.github.mihanizzm.ultistats.model.events.TeamEvent
+import com.github.mihanizzm.ultistats.model.events.TwoPlayerEvent
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
@@ -21,10 +22,21 @@ import kotlin.test.assertNotEquals
     "ultistats.match.engine.pilot.pulling-team-id=",
     "ultistats.announcements.write-enabled=true",
     "ultistats.point-results.write-enabled=true",
+    "ultistats.point-substitutions.write-enabled=true",
+    "ultistats.point-incoming-reserves.write-enabled=true",
+    "ultistats.possession-change.write-enabled=true",
 ])
 class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
     @Autowired private lateinit var storedEvents: SpringDataEventRepository
     @Autowired private lateinit var fixtureJdbc: JdbcTemplate
+
+    @Test
+    fun `resolved JVM package matches the immutable tracked pin`() {
+        val location = Class.forName("org.ultistats.engine.MatchEngineKt").protectionDomain.codeSource.location.toURI()
+        val sha256 = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+            .digest(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(location))))
+        assertEquals(System.getProperty("matchEngine.expectedSha256"), sha256)
+    }
 
     @Test
     fun `two ordinary matches choose separate first pulling sides and enforce subsequent ones`() {
@@ -36,10 +48,11 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
             val read = send("GET", "${journal(id)}?view=append")
             assertEquals(200, read.statusCode())
             assertEquals("authoritative", read.headers().firstValue("X-UltiStats-Match-Engine-Mode").orElse(null))
-            assertEquals("0.5.3", read.headers().firstValue("X-UltiStats-Match-Engine-Version").orElse(null))
+            assertEquals("0.6.0", read.headers().firstValue("X-UltiStats-Match-Engine-Version").orElse(null))
             problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "/api/v1/matches/$id/start", time(), null), 409)
-            val started = response(call("POST", "/api/v1/matches/$id/start", time()), 200)
-            assertEquals(true, started.path("firstPullingTeamId").isNull)
+            val side = if (id == first) receiving else pulling
+            val started = response(call("POST", "/api/v1/matches/$id/start", time() + ("firstPullingTeamId" to side.toString())), 200)
+            assertEquals(side.toString(), started["firstPullingTeamId"].asText())
         }
         val firstPath = journal(first)
         val firstBase = read(first)
@@ -52,7 +65,7 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
         assertEquals(wrongSide.getValue("eventId").toString(), wrong["eventId"].asText())
         assertEquals(firstBase, read(first))
         val request = batch(firstBase, *opening)
-        problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "$firstPath/batch", request, "0.5.2"), 409)
+        problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "$firstPath/batch", request, "0.5.3"), 409)
         assertEquals(firstBase, read(first))
         val original = response(call("POST", "$firstPath/batch", request), 201)
         assertEquals(original, response(call("POST", "$firstPath/batch", request, null), 200))
@@ -96,10 +109,151 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
     }
 
     @Test
+    fun `authoritative start requires a side and halftime uses the opposite initial side`() {
+        val id = newMatch()
+        val path = "/api/v1/matches/$id"
+        problem("INVALID_REQUEST", call("POST", "$path/start", time()), 400)
+        assertEquals("PLANNED", response(send("GET", path), 200)["status"].asText())
+        response(call("POST", "$path/start", time() + ("firstPullingTeamId" to pulling.toString())), 200)
+        val before = read(id)
+        val played = arrayOf(event("PULL", puller), event("PICKUP", receiver), event("GOAL", receiver, scorer),
+            system("HALFTIME_START"), system("HALFTIME_END"),
+            team("TIMEOUT_START", receiving), team("TIMEOUT_END", receiving))
+        response(call("POST", "${journal(id)}/batch", batch(before, *played)), 201)
+        val after = read(id)
+        problem("MATCH_ENGINE_PILOT_REJECTED", call("POST", "${journal(id)}/batch", batch(after, event("PULL", puller))), 409)
+        assertEquals(after, read(id))
+        response(call("POST", "${journal(id)}/batch", batch(after, event("PULL", receiver), event("PICKUP", puller))), 201)
+    }
+
+    @Test
+    fun `turnover pickup is strict and ordinary possession correction still allows either team`() {
+        val id = newMatch()
+        val path = "/api/v1/matches/$id"
+        response(call("POST", "$path/start", time() + ("firstPullingTeamId" to pulling.toString())), 200)
+        val opening = arrayOf(event("PULL", puller), event("PICKUP", receiver), event("INCOMPLETE_PASS", receiver))
+        val before = read(id)
+        problem("MATCH_ENGINE_PILOT_REJECTED", call("POST", "${journal(id)}/batch",
+            batch(before, *opening, event("PICKUP", receiver))), 409)
+        assertEquals(before, read(id))
+        response(call("POST", "${journal(id)}/batch",
+            batch(before, *opening, event("PICKUP", puller), event("POSSESSION_SET", receiver))), 201)
+    }
+
+    @Test
+    fun `legacy seed stays undecided after quick result and ordinary pull until halftime opening`() {
+        for ((afterHalf, ordinaryBeforeHalf) in listOf(receiver, puller).flatMap { actor ->
+            listOf(actor to false, actor to true)
+        }) {
+            val id = newMatch()
+            val path = "/api/v1/matches/$id"
+            response(call("POST", "$path/start", time() + ("firstPullingTeamId" to pulling.toString())), 200)
+            fixtureJdbc.update("UPDATE matches SET first_pulling_team_id = NULL WHERE id = ?", id)
+            val point = response(send("GET", "$path/point-lineups"), 200)["points"].single()["pointId"].asText()
+            val marker = response(call("PUT", "$path/point-lineups/$point/result", mapOf(
+                "operationId" to UUID.randomUUID(), "scoringTeamId" to receiving,
+                "expectedLogRevision" to 0, "expectedLastSequenceNumber" to 0,
+            )), 200)["marker"]
+            val timestamp = marker["occurredAt"].asText()
+            fun Map<String, Any>.atMarker() = this + ("occurredAt" to timestamp)
+            val ordinary = if (ordinaryBeforeHalf)
+                listOf(event("PULL", receiver), event("PICKUP", puller), event("GOAL", puller, pullingTeammate))
+            else emptyList()
+            val halftime = listOf(system("HALFTIME_START"), system("HALFTIME_END"),
+                team("TIMEOUT_START", pulling), team("TIMEOUT_END", pulling))
+            val paused = response(call("POST", "${journal(id)}/batch",
+                batch(read(id), *(ordinary + halftime).map { it.atMarker() }.toTypedArray())), 201)
+            response(call("POST", "${journal(id)}/undo", mapOf(
+                "commandId" to UUID.randomUUID(), "expectedLastEventId" to halftime.last()["eventId"],
+                "expectedLogRevision" to paused["logRevision"].asLong())), 200)
+            response(call("POST", "${journal(id)}/batch",
+                batch(read(id), team("TIMEOUT_END", pulling).atMarker())), 201)
+            val base = read(id)
+            val pull = event("PULL", afterHalf).atMarker()
+            response(call("POST", "${journal(id)}/batch", batch(base, pull)), 201)
+            val receiverAfter = if (afterHalf == receiver) puller else receiver
+            response(call("POST", "${journal(id)}/batch", batch(read(id), event("PICKUP", receiverAfter).atMarker())), 201)
+            assertEquals(true, response(send("GET", path), 200).path("firstPullingTeamId").isNull)
+        }
+    }
+
+    @Test
+    fun `legacy opening undo removes its evidence and replay binds the new actual opening before halftime`() {
+        val id = newMatch()
+        val path = "/api/v1/matches/$id"
+        response(call("POST", "$path/start", time() + ("firstPullingTeamId" to pulling.toString())), 200)
+        fixtureJdbc.update("UPDATE matches SET first_pulling_team_id = NULL WHERE id = ?", id)
+        val oldPull = event("PULL", receiver)
+        val accepted = response(call("POST", "${journal(id)}/batch", batch(read(id), oldPull)), 201)
+        response(call("POST", "${journal(id)}/undo", mapOf(
+            "commandId" to UUID.randomUUID(), "expectedLastEventId" to oldPull["eventId"],
+            "expectedLogRevision" to accepted["logRevision"].asLong())), 200)
+        val opening = arrayOf(event("PULL", puller), event("PICKUP", receiver), event("GOAL", receiver, scorer))
+        response(call("POST", "${journal(id)}/batch", batch(read(id), *opening)), 201)
+        response(call("POST", "${journal(id)}/batch", batch(read(id), system("HALFTIME_START"), system("HALFTIME_END"))), 201)
+        val boundary = read(id)
+        problem("MATCH_ENGINE_PILOT_REJECTED", call("POST", "${journal(id)}/batch", batch(boundary, event("PULL", puller))), 409)
+        assertEquals(boundary, read(id))
+        response(call("POST", "${journal(id)}/batch", batch(boundary, event("PULL", receiver))), 201)
+    }
+
+    @Test
+    fun `legacy same team pickup after loss is replayable but a fresh pickup must follow the turnover side`() {
+        for (defensiveBlock in listOf(false, true)) {
+            val id = newMatch()
+            val path = "/api/v1/matches/$id"
+            response(call("POST", "$path/start", time() + ("firstPullingTeamId" to pulling.toString())), 200)
+            val loss = if (defensiveBlock) TwoPlayerEvent(receiver, puller, at, EventType.BLOCK)
+                else OnePlayerEvent(receiver, at, EventType.INCOMPLETE_PASS)
+            val saved = listOf(OnePlayerEvent(puller, at, EventType.PULL), OnePlayerEvent(receiver, at, EventType.PICKUP),
+                loss, OnePlayerEvent(receiver, at, EventType.PICKUP))
+            storedEvents.saveAllAndFlush(saved.mapIndexed { index, event ->
+                EventEntity.fromDomain(UUID.randomUUID(), id, index + 1, event)
+            })
+            fixtureJdbc.update("UPDATE matches SET event_log_revision = 4 WHERE id = ?", id)
+            val before = read(id)
+            val freshLoss = if (defensiveBlock) event("BLOCK", receiver, puller) else event("INCOMPLETE_PASS", receiver)
+            problem("MATCH_ENGINE_PILOT_REJECTED", call("POST", "${journal(id)}/batch", batch(before, freshLoss, event("PICKUP", receiver))), 409)
+            assertEquals(before, read(id))
+            response(call("POST", "${journal(id)}/batch", batch(before, freshLoss, event("PICKUP", puller))), 201)
+            assertEquals(before["events"].toList(), read(id)["events"].take(4))
+        }
+    }
+
+    @Test
+    fun `confirmed lineup permits match wide unknown pull brick and possession targets on their teams`() {
+        val id = newMatch()
+        val path = "/api/v1/matches/$id"
+        val card = response(send("GET", path), 200)
+        fun unknown(team: UUID) = UUID.fromString(card["teams"].single { it["teamId"].asText() == team.toString() }["participants"]
+            .first { it["kind"].asText() == "UNKNOWN" }["participantId"].asText())
+        val unknownPuller = unknown(pulling)
+        val unknownReceiver = unknown(receiving)
+        response(call("POST", "$path/start", time() + ("firstPullingTeamId" to pulling.toString())), 200)
+        val point = response(send("GET", "$path/point-lineups"), 200)["points"].single()["pointId"].asText()
+        fun selection(team: UUID, vararg players: UUID) = mapOf("teamId" to team,
+            "entries" to players.map { mapOf("kind" to "PLAYER", "participantId" to it) })
+        response(call("PUT", "$path/point-lineups/$point", mapOf("expectedLogRevision" to 0,
+            "teams" to listOf(selection(receiving, receiver, scorer), selection(pulling, puller, pullingTeammate)))), 200)
+        val before = read(id)
+        problem("MATCH_ENGINE_PILOT_REJECTED", call("POST", "${journal(id)}/batch", batch(before, event("PULL", unknownReceiver))), 409)
+        assertEquals(before, read(id))
+        val actions = arrayOf(event("PULL", unknownPuller), event("BRICK", unknownPuller), event("PICKUP", unknownReceiver),
+            event("POSSESSION_SET", unknownPuller), event("PASS", unknownPuller, puller))
+        response(call("POST", "${journal(id)}/batch", batch(before, *actions)), 201)
+        val temporary = UUID.randomUUID()
+        // The pulling team has no known reserve in this confirmed lineup.
+        response(call("POST", "${journal(id)}/batch", batch(read(id),
+            event("PLAYER_SUBSTITUTION", puller, temporary) + ("createIncomingReserve" to true))), 201)
+        val snapshot = response(send("GET", "$path/point-lineups"), 200)["points"].single()
+        assertEquals(temporary.toString(), snapshot["substitutionSlots"].single()["slotId"].asText())
+    }
+
+    @Test
     fun `announcements require a compatible new request and replay their exact receipts without it`() {
         assumeTrue(java.lang.Boolean.getBoolean("matchEngine.onClasspath"))
         val id = newMatch()
-        response(call("POST", "/api/v1/matches/$id/start", time()), 200)
+        response(call("POST", "/api/v1/matches/$id/start", time() + ("firstPullingTeamId" to pulling.toString())), 200)
         val path = "/api/v1/matches/$id/announcements"
         val announcement = UUID.randomUUID()
         val start = mapOf("id" to announcement, "startedAt" to at.toString())
@@ -115,7 +269,8 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
     @Test
     fun `retained point result and pull keep their identity when engine resumes the live journal`() {
         val id = newMatch()
-        response(call("POST", "/api/v1/matches/$id/start", time()), 200)
+        response(call("POST", "/api/v1/matches/$id/start", time() + ("firstPullingTeamId" to pulling.toString())), 200)
+        fixtureJdbc.update("UPDATE matches SET first_pulling_team_id = NULL WHERE id = ?", id)
         val marker = UUID.randomUUID()
         val savedPull = UUID.randomUUID()
         storedEvents.saveAllAndFlush(listOf(
@@ -137,7 +292,8 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
     @Test
     fun `legacy brick assigned to a different player remains readable and blocks a fresh write`() {
         val id = newMatch()
-        response(call("POST", "/api/v1/matches/$id/start", time()), 200)
+        response(call("POST", "/api/v1/matches/$id/start", time() + ("firstPullingTeamId" to pulling.toString())), 200)
+        fixtureJdbc.update("UPDATE matches SET first_pulling_team_id = NULL WHERE id = ?", id)
         val pullId = UUID.randomUUID()
         val brickId = UUID.randomUUID()
         storedEvents.saveAllAndFlush(listOf(
@@ -156,7 +312,7 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
     fun `approved completion preserves its history and append discovery without a write version`() {
         val id = newMatch()
         val matchPath = "/api/v1/matches/$id"
-        response(call("POST", "$matchPath/start", time()), 200)
+        response(call("POST", "$matchPath/start", time() + ("firstPullingTeamId" to pulling.toString())), 200)
         val lineups = response(send("GET", "$matchPath/point-lineups"), 200)
         assertEquals(false, lineups["starterCorrectionsWriteEnabled"].asBoolean())
         assertEquals(false, lineups["unknownEventCorrectionsWriteEnabled"].asBoolean())
@@ -201,7 +357,7 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
         val append = send("GET", "${journal(id)}?view=append")
         val appendJournal = response(append, 200)
         assertEquals("authoritative", append.headers().firstValue(MATCH_ENGINE_MODE_HEADER).orElse(null))
-        assertEquals("0.5.3", append.headers().firstValue(MATCH_ENGINE_VERSION_HEADER).orElse(null))
+        assertEquals("0.6.0", append.headers().firstValue(MATCH_ENGINE_VERSION_HEADER).orElse(null))
         assertEquals(3, appendJournal["events"].size())
         response(send("GET", journal(id).replace("/v2/", "/v3/")), 200)
     }
@@ -217,7 +373,7 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
         val unknowns = card["teams"].single { it["teamId"].asText() == receiving.toString() }["participants"]
             .filter { it["kind"].asText() == "UNKNOWN" }.map { UUID.fromString(it["participantId"].asText()) }
         val unknown = unknowns.first()
-        response(call("POST", "$matchPath/start", time()), 200)
+        response(call("POST", "$matchPath/start", time() + ("firstPullingTeamId" to pulling.toString())), 200)
         val lineups = response(send("GET", "$matchPath/point-lineups"), 200)
         val selection = mapOf("expectedLogRevision" to 0, "teams" to listOf(
             mapOf("teamId" to receiving, "entries" to listOf(receiver, scorer).map { mapOf("kind" to "PLAYER", "participantId" to it) }),
@@ -260,7 +416,7 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
     fun `open standalone interval permits gameplay and undo preserves the original high water`() {
         val id = newMatch()
         val path = journal(id)
-        response(call("POST", "/api/v1/matches/$id/start", time()), 200)
+        response(call("POST", "/api/v1/matches/$id/start", time() + ("firstPullingTeamId" to pulling.toString())), 200)
         val pull = event("PULL", puller)
         val pickup = event("PICKUP", receiver)
         val pass = event("PASS", receiver, scorer)
@@ -271,7 +427,7 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
         val start = mapOf("id" to announcement, "startedAt" to at.toString())
         response(call("POST", announcements, start), 201)
         val pending = batch(base, event("BLOCK", scorer, puller) + ("occurredAt" to at.plusSeconds(2).toString()))
-        problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "$path/batch", pending, "0.5.2"), 409)
+        problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "$path/batch", pending, "0.5.3"), 409)
         assertEquals(base, read(id))
         val applied = response(call("POST", "$path/batch", pending), 201)
         assertEquals(applied, response(call("POST", "$path/batch", pending, null), 200))
@@ -306,7 +462,7 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
     fun `point result while standalone is open leaves it open until finish`() {
         val id = newMatch()
         val matchPath = "/api/v1/matches/$id"
-        response(call("POST", "$matchPath/start", time()), 200)
+        response(call("POST", "$matchPath/start", time() + ("firstPullingTeamId" to pulling.toString())), 200)
         val announcements = "$matchPath/announcements"
         val announcement = UUID.randomUUID()
         response(call("POST", announcements, mapOf("id" to announcement, "startedAt" to at.toString())), 201)
@@ -329,10 +485,11 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
     private fun journal(id: UUID) = "/api/v2/matches/$id/events"
     private fun read(id: UUID) = response(send("GET", journal(id)), 200)
     private fun time() = mapOf("timestamp" to at.toString())
+    private fun system(type: String) = mapOf("type" to type, "eventId" to UUID.randomUUID(), "occurredAt" to at.toString())
     private fun team(type: String, id: UUID) =
         mapOf("type" to type, "eventId" to UUID.randomUUID(), "teamId" to id, "occurredAt" to at.toString())
 
-    private fun call(method: String, path: String, body: Any? = null, version: String? = "0.5.3") =
+    private fun call(method: String, path: String, body: Any? = null, version: String? = "0.6.0") =
         send(method, path, body, login, engineVersion = version)
 
     private fun problem(code: String, reply: java.net.http.HttpResponse<String>, status: Int): JsonNode =

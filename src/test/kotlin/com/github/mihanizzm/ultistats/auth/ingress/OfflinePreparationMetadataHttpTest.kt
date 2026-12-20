@@ -125,7 +125,7 @@ open class OfflinePreparationMetadataHttpTest {
         assertEquals("READY", ready["status"].asText())
         assertEquals(firstId.toString(), ready["activeKeyId"].asText())
         assertEquals(1L, ready["generation"].asLong())
-        assertFalse(ready["metadataReady"].asBoolean()) // Current 0.5.3 and disabled Engine are both interim.
+        assertEquals(expectedEngineVersion == "0.6.0", ready["metadataReady"].asBoolean())
         val verifier = ready["verificationKeys"].single()
         assertEquals(firstId.toString(), verifier["keyId"].asText())
         assertEquals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(first.public.encoded)), verifier["publicKeySHA256"].asText())

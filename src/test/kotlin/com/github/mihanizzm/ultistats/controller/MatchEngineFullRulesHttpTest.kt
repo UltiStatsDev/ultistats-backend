@@ -23,7 +23,7 @@ class MatchEngineFullRulesHttpTest : MatchEnginePilotFixture() {
     @Autowired private lateinit var fixtureJdbc: JdbcTemplate
 
     @Test
-    fun `defense counts correctly and halftime leaves the next pulling side open`() {
+    fun `defense counts correctly and halftime requires the opposite initial pulling side`() {
         assumeTrue(java.lang.Boolean.getBoolean("matchEngine.onClasspath"))
         confirmLineup(firstTeam = listOf(receiver, scorer), secondTeam = listOf(puller, pullingTeammate))
         val before = response(send("GET", journal), 200)
@@ -54,7 +54,12 @@ class MatchEngineFullRulesHttpTest : MatchEnginePilotFixture() {
         val finish = mapOf("timestamp" to Instant.now().plusSeconds(5))
         val premature = response(send("POST", "$v1/end", finish, login), 409)
         assertEquals("MATCH_NOT_AT_POINT_END", premature["code"].asText())
-        val tentative = event("PULL", puller)
+        val halfBoundary = response(send("GET", journal), 200)
+        val wrongSide = event("PULL", puller)
+        val wrongPull = response(send("POST", "$journal/batch", batch(halfBoundary, wrongSide), login), 409)
+        assertEquals("MATCH_ENGINE_PILOT_REJECTED", wrongPull["code"].asText())
+        assertEquals(halfBoundary, response(send("GET", journal), 200))
+        val tentative = event("PULL", receiver)
         val afterTentative = response(send("POST", "$journal/batch", batch(next, tentative), login), 201)
         response(send("POST", "$journal/undo", mapOf(
             "commandId" to UUID.randomUUID(), "expectedLastEventId" to tentative.getValue("eventId"),

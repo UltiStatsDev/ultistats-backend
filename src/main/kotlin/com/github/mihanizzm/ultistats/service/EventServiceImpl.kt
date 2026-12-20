@@ -390,7 +390,7 @@ class EventServiceImpl(
         val incomingSlots = mutableListOf<IntroducedPointSlot>()
         val actorTeams by lazy { actors?.teams ?: eventFactory.actorTeams(match.id) }
         val pilotBatch by lazy {
-            enginePilot.open(match, lineup, prefix.toList(), actors, pending.map { it.event })
+            enginePilot.open(match, lineup, prefix.toList(), actors)
         }
         var pilotScore: Map<UUID, Int>? = null
         var pendingPull: FirstPickupPolicy.PendingPull? = if (pilot) null else prefix.fold(null, FirstPickupPolicy::after)

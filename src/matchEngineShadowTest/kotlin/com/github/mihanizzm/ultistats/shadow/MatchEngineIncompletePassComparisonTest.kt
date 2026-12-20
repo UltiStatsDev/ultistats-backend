@@ -59,7 +59,11 @@ class MatchEngineIncompletePassComparisonTest {
 
         val sameSide = compare(held + loss, one(5, PICKUP, w10), stagedCount = 1)
         val otherSide = compare(held + loss, one(5, PICKUP, n10))
-        assertEquals(listOf("MATCH", "MATCH"), listOf(sameSide.outcome, otherSide.outcome))
+        // The legacy recorder still permits either team, while Engine 0.6 requires the turnover team.
+        assertEquals("DIFFERENCE", sameSide.outcome)
+        assertEquals("INELIGIBLE_PLAYER", sameSide.reason)
+        assertEquals("AWAITING_PICKUP", sameSide.enginePhase)
+        assertEquals("MATCH", otherSide.outcome)
 
         val committed = comparator.compare(prefix(held + loss), ShadowAttempt(one(5, POSSESSION_SET, n10),
             CurrentDecision.ACCEPTED)) { state, event ->

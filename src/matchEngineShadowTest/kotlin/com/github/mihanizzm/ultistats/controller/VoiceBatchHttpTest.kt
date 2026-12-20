@@ -23,11 +23,11 @@ class VoiceBatchHttpTest : MatchEnginePilotFixture() {
     @Autowired private lateinit var mapper: ObjectMapper
     private val path get() = "$v1/voice-commands"
     private fun read() = response(send("GET", journal), 200)
-    private fun post(body: Any, version: String? = "0.5.3") =
+    private fun post(body: Any, version: String? = "0.6.0") =
         send("POST", path, body, login, version)
 
     private fun start() {
-        response(send("POST", "$v1/start", mapOf("timestamp" to at.toString(), "firstPullingTeamId" to pulling), login, "0.5.3"), 200)
+        response(send("POST", "$v1/start", mapOf("timestamp" to at.toString(), "firstPullingTeamId" to pulling), login, "0.6.0"), 200)
     }
 
     @Test
@@ -48,7 +48,7 @@ class VoiceBatchHttpTest : MatchEnginePilotFixture() {
                 "candidateParticipantIds" to listOf(receiver),
             )),
         )
-        assertEquals(401, send("POST", path, envelope, engineVersion = "0.5.3").statusCode())
+        assertEquals(401, send("POST", path, envelope, engineVersion = "0.6.0").statusCode())
         assertEquals("MATCH_ENGINE_CLIENT_REQUIRED", response(post(envelope, null), 409)["code"].asText())
         assertEquals(400, post(envelope + ("actorAccountId" to UUID.randomUUID())).statusCode())
         assertEquals(400, post(envelope + ("mentions" to listOf(null))).statusCode())
@@ -74,7 +74,7 @@ class VoiceBatchHttpTest : MatchEnginePilotFixture() {
         assertFalse(read().toString().contains("Подбор"))
         val undo = mapOf("commandId" to UUID.randomUUID(), "expectedLastEventId" to pickup.getValue("eventId"),
             "expectedLogRevision" to accepted["result"]["logRevision"].asLong())
-        response(send("POST", "$journal/undo", undo, login, "0.5.3"), 200)
+        response(send("POST", "$journal/undo", undo, login, "0.6.0"), 200)
         assertEquals(accepted, response(post(envelope, null), 200))
         assertEquals(1, count("voice_commands"))
         assertEquals(1, read()["events"].size())
@@ -137,9 +137,9 @@ class VoiceBatchHttpTest : MatchEnginePilotFixture() {
         fun selection(team: UUID, vararg players: UUID) = mapOf("teamId" to team,
             "entries" to players.map { mapOf("kind" to "PLAYER", "participantId" to it) })
         response(send("PUT", "$v1/point-lineups/$point", mapOf("expectedLogRevision" to 0,
-            "teams" to listOf(selection(receiving, receiver, scorer), selection(pulling, puller, pullingTeammate))), login, "0.5.3"), 200)
+            "teams" to listOf(selection(receiving, receiver, scorer), selection(pulling, puller, pullingTeammate))), login, "0.6.0"), 200)
         val ordinary = batch(read(), event("PULL", puller), event("PICKUP", receiver))
-        response(send("POST", "$journal/batch", ordinary, login, "0.5.3"), 201)
+        response(send("POST", "$journal/batch", ordinary, login, "0.6.0"), 201)
         val capture = UUID.randomUUID()
         val base = mapOf("captureId" to capture, "transcript" to "Замена", "utteranceStartedAt" to at.toString())
         assertEquals("VOICE_CAPTURE_CONFLICT", response(post(base + ("action" to mapOf("kind" to "EVENT_BATCH", "body" to ordinary))), 409)["code"].asText())
@@ -155,5 +155,16 @@ class VoiceBatchHttpTest : MatchEnginePilotFixture() {
         assertEquals(point, committed["pointId"].asText())
         assertEquals(sub.getValue("eventId").toString(), committed["eventId"].asText())
         assertEquals(1, count("voice_commands"))
+
+        val newSlot = UUID.randomUUID()
+        val noKnownReserveSub = event("PLAYER_SUBSTITUTION", puller, newSlot) + ("createIncomingReserve" to true)
+        val outgoingMention = mapOf("mentionId" to UUID.randomUUID(), "rawText" to "Замена", "resolution" to "RESOLVED",
+            "eventId" to noKnownReserveSub.getValue("eventId"), "role" to "FROM", "candidateParticipantIds" to listOf(puller))
+        val incomingMention = mapOf("mentionId" to UUID.randomUUID(), "rawText" to "неизвестный", "resolution" to "TEMPORARY_INCOMING",
+            "eventId" to noKnownReserveSub.getValue("eventId"), "role" to "TO", "candidateParticipantIds" to emptyList<UUID>())
+        val newVoice = base + mapOf("captureId" to UUID.randomUUID(), "action" to mapOf("kind" to "EVENT_BATCH",
+            "body" to batch(read(), noKnownReserveSub)), "mentions" to listOf(outgoingMention, incomingMention))
+        response(post(newVoice), 201)
+        assertEquals(2, count("voice_commands"))
     }
 }

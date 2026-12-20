@@ -201,6 +201,9 @@ class MatchServiceImpl(
         lifecyclePolicy.validateStart(match, timestamp).toCommandRejection()?.let { return it }
         enginePilot.clientProblem(engineVersion)?.let { return MatchCommandResult.Conflict(it) }
 
+        if (firstPullingTeamId == null && enginePilot.requiresFirstPullingTeam()) {
+            return invalidRequest("First pulling team must be selected for an authoritative match")
+        }
         if (firstPullingTeamId != null && firstPullingTeamId !in match.teamIds) {
             return invalidRequest("First pulling team must belong to the match")
         }
