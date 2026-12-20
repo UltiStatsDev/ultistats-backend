@@ -1,0 +1,32 @@
+[
+  {
+    "id": "shared-prepared-snapshot-v1",
+    "input": "{\"z\":0,\"text\":\"Передача «12»\",\"protocol\":\"offline-match.v1\",\"logRevision\":\"9007199254740993\",\"at\":\"2026-12-20T10:00:00.123456789Z\"}",
+    "expectedCanonical": "{\"at\":\"2026-12-20T10:00:00.123456789Z\",\"logRevision\":\"9007199254740993\",\"protocol\":\"offline-match.v1\",\"text\":\"Передача «12»\",\"z\":0}",
+    "sha256": "599e3a7bb69e6091ae89346ee69324560985ffb7812083134b89b106320c326d"
+  },
+  {
+    "id": "utf16-key-order",
+    "input": "{\"\\u20ac\":\"Euro\",\"\\r\":\"Return\",\"\\ufb33\":\"Hebrew\",\"1\":\"One\",\"\\ud83d\\ude00\":\"Emoji\",\"\\u0080\":\"Control\",\"\\u00f6\":\"O-diaeresis\",\"\\ue000\":\"Private Use\",\"10\":\"Ten\",\"2\":\"Two\"}",
+    "expectedCanonical": "{\"\\r\":\"Return\",\"1\":\"One\",\"10\":\"Ten\",\"2\":\"Two\",\"\":\"Control\",\"ö\":\"O-diaeresis\",\"€\":\"Euro\",\"😀\":\"Emoji\",\"\":\"Private Use\",\"דּ\":\"Hebrew\"}",
+    "sha256": "eb2b3acf0ad11648bb33949db5ed6ccaf8a5313418d4e245c1a4b44610a46773"
+  },
+  {
+    "id": "controls-and-supplementary",
+    "input": "{\"text\":\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\\\\/\\\"é€😀  \",\"escapedPair\":\"\\uD83D\\uDE00\"}",
+    "expectedCanonical": "{\"escapedPair\":\"😀\",\"text\":\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\\\\/\\\"é€😀  \"}",
+    "sha256": "305ae42ae34e00d5be2019f9c32a3f74fb46fcad9833bdd27083757c11569a9c"
+  },
+  {
+    "id": "nested-arrays-and-safe-integers",
+    "input": "{\"z\":[{\"20\":null,\"2\":true,\"10\":false},0,9007199254740991,{\"b\":10,\"a\":1}],\"a\":{\"z\":false,\"a\":\"0001\"},\"0\":\"zero\"}",
+    "expectedCanonical": "{\"0\":\"zero\",\"a\":{\"a\":\"0001\",\"z\":false},\"z\":[{\"10\":false,\"2\":true,\"20\":null},0,9007199254740991,{\"a\":1,\"b\":10}]}",
+    "sha256": "408ca9a19399a5ab7962191fc0d054df136f197e2858199bbcf7e145a5fb41e2"
+  },
+  {
+    "id": "unicode-preservation",
+    "input": "{\"é\":\"é\",\"e\\u0301\":\"e\\u0301\",\"name\":\"\\u0065\\u0301\",\"instant\":\"2026-12-20T10:00:00.000000001Z\"}",
+    "expectedCanonical": "{\"é\":\"é\",\"instant\":\"2026-12-20T10:00:00.000000001Z\",\"name\":\"é\",\"é\":\"é\"}",
+    "sha256": "f2388555039aca44f0affa948b15cfe9fb5a805ffee9981a43aea16492a9a552"
+  }
+]
