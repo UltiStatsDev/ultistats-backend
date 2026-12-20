@@ -100,9 +100,9 @@ class AuthSurfaceMatrixTest {
             for (row in rows) {
                 val method = row["method"].asText()
                 val path = row["path"].asText().replace(Regex("\\{[^}]+}"), id.toString())
-                val public = row["policy"].asText() == "PUBLIC"
-                for ((name, login, expected) in listOf(Triple("guest", null, if (public) 200 else 401),
-                    Triple("organizer", organizer, 200), Triple("admin", admin, 200), Triple("temp", temp, if (public) 200 else 403))) {
+                val sessionless = row["policy"].asText() in setOf("PUBLIC", "TRUSTED_READ")
+                for ((name, login, expected) in listOf(Triple("guest", null, if (sessionless) 200 else 401),
+                    Triple("organizer", organizer, 200), Triple("admin", admin, 200), Triple("temp", temp, if (sessionless) 200 else 403))) {
                     val count = probe.calls.get()
                     val result = perform(method, path, login, row.path("secureOnly").asBoolean())
                     assertEquals(expected, result.response.status, "$name $method $path")

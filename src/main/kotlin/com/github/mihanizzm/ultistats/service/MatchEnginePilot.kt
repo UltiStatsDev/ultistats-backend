@@ -82,6 +82,10 @@ class MatchEnginePilot internal constructor(
         else -> "off"
     }
 
+    /** Installation-wide selected authoritative adapter; a UUID pilot cannot serve offline preparation. */
+    internal fun authoritativeVersion(): String? =
+        VERSION.takeIf { authoritative && rules.ifAvailable != null && announcementRules.ifAvailable != null }
+
     internal fun clientProblem(version: String?): MatchProblem? =
         if (authoritative && version != VERSION) MatchProblem(
             MatchProblemCode.MATCH_ENGINE_CLIENT_REQUIRED, "Match Engine client required",

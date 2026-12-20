@@ -1,5 +1,6 @@
 package com.github.mihanizzm.ultistats.offline.key
 
+import io.swagger.v3.oas.annotations.media.Schema
 import java.time.Instant
 import java.util.UUID
 
@@ -26,6 +27,8 @@ data class OfflinePermitVerificationKey(
     val notBefore: Instant,
     val notAfter: Instant,
     val revoked: Boolean,
+    @field:Schema(description = "Lowercase SHA-256 of the approved canonical DER SubjectPublicKeyInfo", pattern = "[a-f0-9]{64}")
+    val publicKeySHA256: String,
 )
 
 data class OfflinePermitKeyMetadata(

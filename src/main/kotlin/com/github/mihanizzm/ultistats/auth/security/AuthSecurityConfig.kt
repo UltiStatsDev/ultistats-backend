@@ -98,6 +98,7 @@ private class AuthBoundaryFilter(private val runtime:AuthSecurityRuntime,private
             when(requirement) {
                 is AuthRequirement.Permission -> access.requirePermission(request,requirement.permission)
                 AuthRequirement.Core -> core(request)
+                AuthRequirement.TrustedRead -> Unit // Trusted transport and configured origin were checked above.
                 else -> Unit
             }
             chain.doFilter(request,response)

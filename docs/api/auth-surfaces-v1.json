@@ -109,6 +109,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/installation/offline-preparation-v1",
+      "policy": "TRUSTED_READ",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/auth/ingress/OfflinePreparationMetadataController.kt",
+      "line": 52,
+      "notes": "Public verifier metadata only on actual secure or explicit loopback development connector; no-store, no session required."
+    },
+    {
+      "method": "GET",
       "path": "/health/ready",
       "policy": "PUBLIC",
       "owner": "ingress",

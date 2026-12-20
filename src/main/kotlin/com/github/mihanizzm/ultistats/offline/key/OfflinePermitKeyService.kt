@@ -35,7 +35,7 @@ class OfflinePermitKeyService(
     private val jws = OfflinePermitJws(mapper)
 
     private data class Ring(val generation: Long, val activeKeyId: UUID?)
-    private class StoredKey(val verification: OfflinePermitVerificationKey, val publicKey: ECPublicKey, val fingerprint: String) {
+    private class StoredKey(val verification: OfflinePermitVerificationKey, val publicKey: ECPublicKey) {
         fun validAt(time: Instant) = !verification.revoked && !time.isBefore(verification.notBefore) && time.isBefore(verification.notAfter)
     }
 
@@ -57,8 +57,8 @@ class OfflinePermitKeyService(
                 Long::class.java, expectedInstallationId, keyId, fingerprint,
             ) != 0L) conflictingKey()
         val key = StoredKey(
-            OfflinePermitVerificationKey(keyId, OfflineEs256.publicJwk(publicKey), notBefore, notAfter, false),
-            publicKey, fingerprint,
+            OfflinePermitVerificationKey(keyId, OfflineEs256.publicJwk(publicKey), notBefore, notAfter, false, fingerprint),
+            publicKey,
         )
         matchingPrivate(expectedInstallationId, key)
         jdbc.update("""INSERT INTO offline_permit_keys (installation_id,key_id,public_spki,fingerprint,not_before,not_after)
@@ -165,9 +165,9 @@ class OfflinePermitKeyService(
         require(fingerprint == fingerprint(spki))
         val verification = OfflinePermitVerificationKey(
             rs.getObject("key_id", UUID::class.java), OfflineEs256.publicJwk(key),
-            rs.getTimestamp("not_before").toInstant(), rs.getTimestamp("not_after").toInstant(), rs.getTimestamp("revoked_at") != null,
+            rs.getTimestamp("not_before").toInstant(), rs.getTimestamp("not_after").toInstant(), rs.getTimestamp("revoked_at") != null, fingerprint,
         )
-        StoredKey(verification, key, fingerprint)
+        StoredKey(verification, key)
     } catch (_: Exception) {
         unavailableKey()
     }
@@ -183,7 +183,7 @@ class OfflinePermitKeyService(
         }
         try {
             val privateKey = OfflineEs256.privateKey(bytes, key.publicKey)
-            val challenge = "ultistats/offline-permit/key-pin/v1\u0000$installationId\u0000${key.verification.keyId}\u0000${key.fingerprint}"
+            val challenge = "ultistats/offline-permit/key-pin/v1\u0000$installationId\u0000${key.verification.keyId}\u0000${key.verification.publicKeySHA256}"
                 .toByteArray(Charsets.US_ASCII)
             if (!OfflineEs256.verify(key.publicKey, challenge, OfflineEs256.sign(privateKey, challenge))) unavailableKey()
             return privateKey

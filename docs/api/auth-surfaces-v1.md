@@ -16,6 +16,7 @@ coverage must also catch framework and future nonliteral mappings.
 | Policy | Anonymous transport | Secure/loopback guest | Organizer/admin | Temporary password |
 | --- | --- | --- | --- | --- |
 | PUBLIC | Read | Read | Same public representation | Read |
+| TRUSTED_READ | 403 transport | Read | Same public verifier representation | Read |
 | FINISHED_OR_STATISTICS_READ_ALL | FINISHED only | FINISHED only | All existing statuses | FINISHED only |
 | SPORTS_WRITE | 403 transport | 401 auth | Allowed | 403 password change |
 | TRANSFER | 403 transport | 401 auth | Allowed | 403 password change |
@@ -35,6 +36,10 @@ Anonymous transport denies private paths and unsafe methods **before** credentia
 inspection, CSRF, JSON/multipart parsing, controller/domain access. Forged Cookie,
 Authorization, Host, Origin, Referer and forwarding headers never upgrade entry
 mode. Public payloads never acquire account/private fields through cookies.
+
+`TRUSTED_READ` is used by `GET /api/v1/installation/offline-preparation-v1` for
+public verifier metadata only on the actual secure or explicitly configured loopback
+entry, with the configured origin check and no session or new principal.
 
 ## Application families and unusual cases
 
