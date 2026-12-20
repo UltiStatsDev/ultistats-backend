@@ -79,6 +79,23 @@ class PointLineupRepository(private val jdbc: JdbcTemplate) {
         })
     }
 
+    /** All retained slots, including deleted introductions and lineups outside the active point timeline. */
+    internal fun retainedSlots(matchId: UUID): List<RetainedPointSlot> = jdbc.query(
+        """SELECT e.slot_id, e.point_id, e.team_id, e.slot_number, e.resolved_participant_id, e.introduced_by_event_id,
+            CASE WHEN e.resolved_participant_id IS NOT NULL OR EXISTS (
+                SELECT 1 FROM events history WHERE history.match_id = e.match_id
+                    AND (history.from_slot_id = e.slot_id OR history.to_slot_id = e.slot_id)
+            ) THEN TRUE ELSE FALSE END AS protected_slot
+            FROM match_point_lineup_entries e WHERE e.match_id = ? AND e.slot_id IS NOT NULL""",
+        { row, _ ->
+            RetainedPointSlot(
+                requireNotNull(row.uuid("slot_id")), requireNotNull(row.uuid("point_id")),
+                requireNotNull(row.uuid("team_id")), row.getInt("slot_number"), row.uuid("resolved_participant_id"),
+                row.uuid("introduced_by_event_id"), row.getBoolean("protected_slot"),
+            )
+        }, matchId,
+    )
+
     fun introducedSlots(matchId: UUID): List<IntroducedPointSlot> = jdbc.query(
         """SELECT point_id, team_id, slot_id, slot_number, resolved_participant_id, introduced_by_event_id
             FROM match_point_lineup_entries WHERE match_id = ? AND introduced_by_event_id IS NOT NULL
@@ -251,3 +268,13 @@ data class ReferencedPointSlot(
 data class PointLineupSlotActor(val pointId: UUID, val teamId: UUID, val resolvedParticipantId: UUID?)
 
 data class IntroducedPointSlot(val pointId: UUID, val slot: PointSubstitutionSlot)
+
+internal data class RetainedPointSlot(
+    val slotId: UUID,
+    val pointId: UUID,
+    val teamId: UUID,
+    val number: Int,
+    val resolvedParticipantId: UUID?,
+    val introducedByEventId: UUID?,
+    val isProtected: Boolean,
+)

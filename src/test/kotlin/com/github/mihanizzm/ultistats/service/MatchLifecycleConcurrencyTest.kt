@@ -46,6 +46,9 @@ class MatchLifecycleConcurrencyTest {
     @Autowired
     lateinit var transaction: TransactionTemplate
 
+    @Autowired
+    internal lateinit var reservations: PreparedSlotReservationsReader
+
     @Test
     fun `deleting a match waits for the locked journal write`() {
         val matchId = createPlannedMatch()
@@ -60,15 +63,7 @@ class MatchLifecycleConcurrencyTest {
                 deletion = executor.submit { matchService.delete(matchId) }
                 // The old delete reads the empty journal then blocks on UPDATE of the match.
                 // The correct delete waits on the match lock before reading the journal.
-                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-                while (jdbc.queryForObject(
-                    "SELECT COUNT(*) FROM information_schema.sessions " +
-                        "WHERE session_state = 'BLOCKED' AND LOWER(executing_statement) LIKE '%matches%'",
-                    Int::class.java,
-                ) == 0) {
-                    check(!deletion.isDone && System.nanoTime() < deadline) { "Delete did not wait for the match lock" }
-                    Thread.sleep(10)
-                }
+                awaitMatchLockWaiter(deletion)
                 val appended = eventService.create(OnePlayerEvent(puller, EVENT_AT, EventType.PULL), matchId)
                 assertIs<EventCommandResult.Success>(appended)
             }
@@ -82,6 +77,43 @@ class MatchLifecycleConcurrencyTest {
         } finally {
             executor.shutdownNow()
             assertTrue(executor.awaitTermination(EXECUTOR_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun `prepared reservation read waits for a locked journal write and includes its committed event`() {
+        val matchId = createPlannedMatch()
+        assertIs<MatchCommandResult.Success<Match>>(matchService.startMatch(matchId, MATCH_STARTED_AT))
+        val puller = matchService.getOrThrow(matchId).participantsByTeam.values.first().first().participantId
+        val executor = Executors.newSingleThreadExecutor()
+        lateinit var read: Future<SlotReservationsV1?>
+        lateinit var appendedId: UUID
+        try {
+            transaction.executeWithoutResult {
+                checkNotNull(matchService.getForUpdate(matchId))
+                read = executor.submit<SlotReservationsV1?> { reservations.read(matchId) }
+                awaitMatchLockWaiter(read)
+                val result = assertIs<EventCommandResult.Success>(
+                    eventService.create(OnePlayerEvent(puller, EVENT_AT, EventType.PULL), matchId),
+                )
+                appendedId = result.event.id
+            }
+            assertEquals(listOf(appendedId), checkNotNull(read.get(FUTURE_TIMEOUT_SECONDS, TimeUnit.SECONDS)).usedEventIds)
+        } finally {
+            executor.shutdownNow()
+            assertTrue(executor.awaitTermination(EXECUTOR_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+        }
+    }
+
+    private fun awaitMatchLockWaiter(waiting: Future<*>) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (jdbc.queryForObject(
+            "SELECT COUNT(*) FROM information_schema.sessions " +
+                "WHERE session_state = 'BLOCKED' AND LOWER(executing_statement) LIKE '%matches%'",
+            Int::class.java,
+        ) == 0) {
+            check(!waiting.isDone && System.nanoTime() < deadline) { "Operation did not wait for the match lock" }
+            Thread.sleep(10)
         }
     }
 
