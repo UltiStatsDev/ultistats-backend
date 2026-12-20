@@ -193,6 +193,7 @@ class MatchServiceImpl(
     @Transactional
     override fun startMatch(
         matchId: UUID, timestamp: Instant, client: PointLineupClient, engineVersion: String?,
+        firstPullingTeamId: UUID?,
     ): MatchCommandResult<Match> {
         val locked = getForUpdate(matchId) ?: return MatchCommandResult.NotFound
         pointLineupEventPolicy.requirePointResultClient(matchId, client)
@@ -200,7 +201,15 @@ class MatchServiceImpl(
         lifecyclePolicy.validateStart(match, timestamp).toCommandRejection()?.let { return it }
         enginePilot.clientProblem(engineVersion)?.let { return MatchCommandResult.Conflict(it) }
 
-        matchRepository.save(match.copy(startedAt = timestamp, originalStartedAtSecond = timestamp.epochSecond, originalStartedAtNano = timestamp.nano))
+        if (firstPullingTeamId != null && firstPullingTeamId !in match.teamIds) {
+            return invalidRequest("First pulling team must belong to the match")
+        }
+        matchRepository.save(match.copy(
+            startedAt = timestamp,
+            originalStartedAtSecond = timestamp.epochSecond,
+            originalStartedAtNano = timestamp.nano,
+            firstPullingTeamId = firstPullingTeamId,
+        ))
         realtimePublisher.matchChanged(matchId)
         return MatchCommandResult.Success(readHydratedForUpdate(matchId))
     }

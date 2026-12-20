@@ -6,6 +6,7 @@ import com.github.mihanizzm.ultistats.dto.common.SortDirection
 import com.github.mihanizzm.ultistats.dto.request.CreateMatchRequest
 import com.github.mihanizzm.ultistats.dto.request.MatchFilterRequest
 import com.github.mihanizzm.ultistats.dto.request.MatchTimestampRequest
+import com.github.mihanizzm.ultistats.dto.request.StartMatchRequest
 import com.github.mihanizzm.ultistats.dto.request.PatchMatchRequest
 import com.github.mihanizzm.ultistats.dto.request.UpdateMatchRequest
 import com.github.mihanizzm.ultistats.dto.response.MatchListItemResponse
@@ -98,9 +99,9 @@ class MatchFacade(
     }
 
     fun startMatch(
-        id: UUID, request: MatchTimestampRequest, client: PointLineupClient, engineVersion: String?,
+        id: UUID, request: StartMatchRequest, client: PointLineupClient, engineVersion: String?,
     ): MatchCommandResult<MatchResponse> {
-        return matchService.startMatch(id, request.timestamp, client, engineVersion).toResponse()
+        return matchService.startMatch(id, request.timestamp, client, engineVersion, request.firstPullingTeamId).toResponse()
     }
 
     fun endMatch(

@@ -1,9 +1,11 @@
 package com.github.mihanizzm.ultistats.dto.response
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.github.mihanizzm.ultistats.model.Match
 import com.github.mihanizzm.ultistats.model.MatchStatus
 import com.github.mihanizzm.ultistats.model.Player
 import com.github.mihanizzm.ultistats.model.Team
+import io.swagger.v3.oas.annotations.media.Schema
 import java.time.Instant
 import java.util.UUID
 
@@ -16,6 +18,10 @@ data class MatchResponse(
     val startedAt: Instant?,
     val endedAt: Instant?,
     val status: MatchStatus,
+    @get:JsonInclude(JsonInclude.Include.ALWAYS)
+    @field:Schema(types = ["string", "null"], format = "uuid", requiredMode = Schema.RequiredMode.REQUIRED,
+        description = "Team selected at match start, or null for a match without a recorded selection.")
+    val firstPullingTeamId: UUID?,
 ) {
     companion object {
         fun from(match: Match, teamsById: Map<UUID, Team>, playersById: Map<UUID, Player>) = MatchResponse(
@@ -41,6 +47,7 @@ data class MatchResponse(
             startedAt = match.effectiveStartedAt,
             endedAt = match.effectiveEndedAt,
             status = match.status,
+            firstPullingTeamId = match.firstPullingTeamId,
         )
     }
 }
