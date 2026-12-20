@@ -407,6 +407,9 @@ class PointLineupHttpTest {
         assertTrue(pointSchema["required"].any { it.asText() == "substitutionSlots" })
         assertEquals("#/components/schemas/PointSubstitutionSlot",
             pointSchema["properties"]["substitutionSlots"]["items"]["\$ref"].asText())
+        assertTrue(pointSchema["required"].any { it.asText() == "archivedSubstitutionSlots" })
+        assertEquals("#/components/schemas/PointSubstitutionSlot",
+            pointSchema["properties"]["archivedSubstitutionSlots"]["items"]["\$ref"].asText())
         assertTrue(pointSchema["required"].any { it.asText() == "lineup" })
         assertTrue(pointSchema["properties"]["lineup"]["anyOf"].any { it["type"]?.asText() == "null" })
         assertTrue(temporarySchema["required"].any { it.asText() == "resolvedParticipantId" })
@@ -806,6 +809,7 @@ class PointLineupHttpTest {
             eventBody(UUID.randomUUID(), "PICKUP", slot).at(2),
             reserveEvent(slot, archived, 5),
         ), login, capability = "3"), 201)
+        val archivedMetadata = get(fixture.path)["points"].single()["substitutionSlots"].single()
         repeat(3) {
             response(send("POST", "${fixture.matchPath}/events/undo", session = login, capability = "3"), 200)
         }
@@ -814,7 +818,11 @@ class PointLineupHttpTest {
         assertEquals("NEXT", next["status"].asText())
         assertEquals(initial["lineup"], next["lineup"])
         assertTrue(next["substitutionSlots"].isEmpty)
+        assertEquals(archivedMetadata, next.path("archivedSubstitutionSlots").single())
+        assertEquals(initial["effectiveTeams"], next["effectiveTeams"])
         val path = "${fixture.path}/${next["pointId"].asText()}"
+        val confirmation = fixture.selection(snapshot["logRevision"].asLong(), listOf(temporary(slot)), listOf(player(puller)))
+        assertEquals(next, response(send("PUT", path, confirmation, login, capability = "3"), 200))
         fun edit(left: List<Any>) = fixture.selection(snapshot["logRevision"].asLong(), left) + ("expectedLineupRevision" to 1)
         assertConflict(send("PUT", path, edit(listOf(temporary(slot), temporary(number = 2))), login))
         response(send("PUT", path, edit(listOf(temporary(archived))), login), 400)
@@ -823,7 +831,10 @@ class PointLineupHttpTest {
         val historicRow = jdbc.queryForMap(query, fixture.id, archived)
         val changed = response(send("PUT", path, edit(listOf(player(fixture.leftPlayers[0]), temporary(slot))), login), 200)
         assertEquals(2, changed["lineup"]["revision"].asInt())
+        assertEquals(archivedMetadata, changed.path("archivedSubstitutionSlots").single())
+        assertTrue(changed["substitutionSlots"].isEmpty)
         assertEquals(changed, get(fixture.path)["points"].single())
+        assertEquals(changed, response(send("PUT", path, edit(listOf(player(fixture.leftPlayers[0]), temporary(slot))), login), 200))
         assertEquals(historicRow, jdbc.queryForMap(query, fixture.id, archived))
     }
 
@@ -2467,7 +2478,8 @@ class PointLineupHttpTest {
         val pickup = eventBody(UUID.randomUUID(), "PICKUP", reserve).at(3)
         val committed = append(batch(2, 2, firstAfterKnown, pickup, pass), 201, "reserve-batch-with-following-actions")
         assertEquals(3, committed["events"].size())
-        assertEquals(3, get(fixture.path)["points"].single()["substitutionSlots"].single()["number"].asInt())
+        val firstSlot = get(fixture.path)["points"].single()["substitutionSlots"].single()
+        assertEquals(3, firstSlot["number"].asInt())
         assertEquals("EVENT_IDEMPOTENCY_CONFLICT",
             append(batch(2, 2, firstAfterKnown - "createIncomingReserve", pickup, pass), 409, "reserve-marker-changed")["code"].asText())
 
@@ -2495,15 +2507,49 @@ class PointLineupHttpTest {
                 capability = "3", capture = "reserve-ordered-undo-$index"), 200)["outcome"].asText())
         }
         response(send("GET", journal, capability = "2", capture = "reserve-restored-web2-get"), 200)
-        assertTrue(get(fixture.path)["points"].single()["substitutionSlots"].isEmpty)
+        val restoredPoint = get(fixture.path)["points"].single()
+        assertTrue(restoredPoint["substitutionSlots"].isEmpty)
+        assertEquals(firstSlot, restoredPoint.path("archivedSubstitutionSlots").single())
+        assertFalse(restoredPoint["effectiveTeams"].toString().contains(reserve.toString()))
         val restoredFile = export(fixture.id, "reserve-restored-export")
         assertEquals(5, restoredFile["formatVersion"].asInt())
         assertFalse(restoredFile["matches"].single()["pointLineups"].single().has("substitutionSlots"))
         val restoredPickup = eventBody(UUID.randomUUID(), "PICKUP", known).at(5)
         append(batch(5, 6, restoredPickup), 201, "reserve-restored-web2-post", "2")
         assertEquals("POINT_SUBSTITUTION_CONFLICT", append(batch(6, 7, reserveEvent(known, reserve, 6)), 409)["code"].asText())
-        append(batch(6, 7, reserveEvent(known, UUID.randomUUID(), 6)), 201)
-        assertEquals(4, get(fixture.path)["points"].single()["substitutionSlots"].single()["number"].asInt())
+        val nextReserve = UUID.randomUUID()
+        val nextSubstitution = reserveEvent(known, nextReserve, 6)
+        append(batch(6, 7, nextSubstitution), 201)
+        val nextPoint = get(fixture.path)["points"].single()
+        val nextSlot = nextPoint["substitutionSlots"].single()
+        assertEquals(4, nextSlot["number"].asInt())
+        assertEquals(nextReserve.toString(), nextSlot["slotId"].asText())
+        assertEquals(nextSubstitution["eventId"].toString(), nextSlot["introducedByEventId"].asText())
+        assertEquals(firstSlot, nextPoint.path("archivedSubstitutionSlots").single())
+        assertFalse(nextPoint["effectiveTeams"].toString().contains(reserve.toString()))
+
+        val goal = eventBody(UUID.randomUUID(), "GOAL", nextReserve, original).at(8)
+        val closed = append(batch(7, 8, goal), 201)
+        val slotPath = "${fixture.path}/${point["pointId"].asText()}/slots"
+        val closing = goal.getValue("eventId")
+        assertConflict(send("PATCH", "$slotPath/$reserve", identification(unused, 1, closing), login, capability = "3"))
+        val identified = response(send("PATCH", "$slotPath/$nextReserve", identification(unused, 1, closing),
+            login, capability = "3"), 200)
+        val identifiedSlot = identified["substitutionSlots"].single()
+        assertEquals(unused.toString(), identifiedSlot["resolvedParticipantId"].asText())
+        assertEquals(firstSlot, identified.path("archivedSubstitutionSlots").single())
+        assertEquals(identified, get(fixture.path)["points"].first())
+        assertEquals(identified, response(send("PATCH", "$slotPath/$nextReserve", identification(unused, 2, closing),
+            login, capability = "3"), 200))
+        val revision = closed["logRevision"].asLong()
+        for ((index, event) in listOf(goal, nextSubstitution).withIndex()) {
+            assertEquals("APPLIED", response(send("POST", "$journal/undo", undo(event, revision + index),
+                login, capability = "3"), 200)["outcome"].asText())
+        }
+        val reopened = get(fixture.path)["points"].single()
+        assertTrue(reopened["substitutionSlots"].isEmpty)
+        assertEquals(listOf(firstSlot, identifiedSlot), reopened.path("archivedSubstitutionSlots").toList())
+        assertFalse(reopened["effectiveTeams"].toString().contains(nextReserve.toString()))
     }
 
     @Test

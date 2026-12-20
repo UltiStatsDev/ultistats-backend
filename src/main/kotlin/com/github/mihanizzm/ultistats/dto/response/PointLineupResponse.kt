@@ -51,4 +51,9 @@ data class PointLineupResponse(
     val effectiveTeams: List<PointLineupTeam>?,
     @field:Schema(description = "Temporary slots introduced by active events in this point, including reserves who have since left.")
     val substitutionSlots: List<PointSubstitutionSlot>,
+    @field:Schema(
+        description = "Temporary slots whose introducing events were undone. Retained for stable reserve numbering and identity, never included in the effective teams.",
+        requiredMode = Schema.RequiredMode.REQUIRED,
+    )
+    val archivedSubstitutionSlots: List<PointSubstitutionSlot> = emptyList(),
 )
