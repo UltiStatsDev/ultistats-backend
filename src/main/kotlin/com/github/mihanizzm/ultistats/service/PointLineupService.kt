@@ -70,8 +70,13 @@ class PointLineupService(
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun read(matchId: UUID): PointLineupsResponse? {
         val match = matches.findByIdAndDeletedAtIsNull(matchId) ?: return null
+        return project(match, journal(matchId))
+    }
+
+    /** Shared read projection for a caller already holding the match lock. */
+    internal fun project(match: Match, journal: List<StoredEvent>): PointLineupsResponse {
+        val matchId = match.id
         val saved = lineups.list(matchId, teamIds(matchId))
-        val journal = journal(matchId)
         val points = PointTimeline.from(match.id, match.status, journal)
         val byPoint = PointTimeline.eventsByPoint(points, journal)
         val introduced = lineups.introducedSlots(matchId).groupBy { it.pointId }

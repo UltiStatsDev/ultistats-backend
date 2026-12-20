@@ -54,6 +54,17 @@ data class VoiceMentionCorrectionResponse(
 )
 
 enum class VoiceMentionStatus { UNRESOLVED, RESOLVED, VOID, NOT_APPLICABLE }
+internal fun currentVoiceMentionStatus(
+    eventActive: Boolean, resolution: VoiceMentionResolution, originalActor: UUID,
+    currentActor: UUID?, correctionId: UUID?, correctedActor: UUID?,
+): VoiceMentionStatus = when {
+    !eventActive -> VoiceMentionStatus.VOID
+    resolution !in setOf(VoiceMentionResolution.AMBIGUOUS, VoiceMentionResolution.EXPLICIT_UNKNOWN) -> VoiceMentionStatus.NOT_APPLICABLE
+    currentActor != (correctedActor ?: originalActor) -> VoiceMentionStatus.VOID
+    correctionId != null -> VoiceMentionStatus.RESOLVED
+    else -> VoiceMentionStatus.UNRESOLVED
+}
+
 internal class VoiceCorrectionRejected(val problem: MatchProblem) : RuntimeException(problem.detail)
 
 @Service

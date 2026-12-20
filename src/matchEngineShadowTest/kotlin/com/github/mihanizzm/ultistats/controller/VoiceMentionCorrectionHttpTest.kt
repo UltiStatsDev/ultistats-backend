@@ -6,6 +6,8 @@ import com.github.mihanizzm.ultistats.auth.model.AuthRole
 import com.github.mihanizzm.ultistats.auth.model.CreateAccountRequest
 import com.github.mihanizzm.ultistats.auth.service.AuthService
 import com.github.mihanizzm.ultistats.service.MatchEnginePilot
+import com.github.mihanizzm.ultistats.service.PreparedMatchSnapshotService
+import com.github.mihanizzm.ultistats.service.VoiceMentionStatus
 import org.springframework.test.util.ReflectionTestUtils
 import java.nio.file.Files
 import java.nio.file.Path
@@ -32,6 +34,7 @@ abstract class VoiceMentionCorrectionFixture : MatchEnginePilotFixture() {
     @Autowired protected lateinit var objectMapper: ObjectMapper
     @Autowired private lateinit var fixtureAuth: AuthService
     @Autowired private lateinit var pilot: MatchEnginePilot
+    @Autowired private lateinit var preparedSnapshots: PreparedMatchSnapshotService
     protected val voicePath get() = "$v1/voice-commands"
     protected fun read() = response(send("GET", journal), 200)
     protected fun start() = response(send("POST", "$v1/start", mapOf("timestamp" to at.toString(), "firstPullingTeamId" to pulling), login, "0.6.0"), 200)
@@ -72,6 +75,14 @@ abstract class VoiceMentionCorrectionFixture : MatchEnginePilotFixture() {
         append(dependent)
         response(send("POST", voicePath, capture(secondCapture, listOf(second, goal), listOf(mention(secondMention, second, "TO"))), login, "0.6.0"), 201)
         val before = read()
+        val preparedBefore = preparedSnapshots.read(matchId)!!
+        val originalReference = preparedBefore.snapshot.voiceReferences.mentions.first { it.mentionId == firstMention }
+        assertEquals(VoiceMentionStatus.UNRESOLVED, originalReference.currentStatus)
+        assertEquals("неизвестный", originalReference.rawText)
+        assertEquals(at, originalReference.utteranceStartedAt)
+        assertEquals("0.6.0", preparedBefore.snapshot.capabilities.engineVersion)
+        val preparedWire = preparedBefore.snapshotBytes.toString(Charsets.UTF_8)
+        for (privateField in listOf("transcript", "actorAccountId", "receipt", "Пас неизвестному")) assertFalse(preparedWire.contains(privateField))
         val interval = response(send("GET", "$v1/announcements"), 200)
         val score = scores()
         assertEquals("UNRESOLVED", response(send("GET", "$voicePath/$firstCapture", session = login), 200)["mentions"].single()["currentStatus"].asText())
@@ -111,6 +122,16 @@ abstract class VoiceMentionCorrectionFixture : MatchEnginePilotFixture() {
         val staff = fixtureAuth.changePassword(fixtureAuth.principal(temporary.credential), other.temporaryPassword, "changed-organizer-password")
         assertEquals(409, send("PUT", endpoint(firstMention), frozen, staff, "0.6.0").statusCode())
         val after = read()
+        val preparedAfter = preparedSnapshots.read(matchId)!!
+        val resolvedReference = preparedAfter.snapshot.voiceReferences.mentions.first { it.mentionId == firstMention }
+        assertEquals(VoiceMentionStatus.RESOLVED, resolvedReference.currentStatus)
+        assertEquals(reserve, resolvedReference.currentActorId)
+        assertEquals(reserve, resolvedReference.correctedParticipantId)
+        assertEquals(null, resolvedReference.rawText)
+        assertEquals(null, resolvedReference.utteranceStartedAt)
+        assertTrue(preparedBefore.basis.stateFingerprint != preparedAfter.basis.stateFingerprint)
+        assertEquals(preparedAfter.basis, preparedSnapshots.basis(matchId, preparedAfter.basis.journal))
+        assertFalse(preparedAfter.snapshotBytes.toString(Charsets.UTF_8).contains("Уточнение резерв"))
         assertEquals(before["events"].map { listOf(it["id"], it["type"], it["occurredAt"], it["sequenceNumber"]) },
             after["events"].map { listOf(it["id"], it["type"], it["occurredAt"], it["sequenceNumber"]) })
         assertEquals(reserve.toString(), after["events"][2]["toParticipantId"].asText())
@@ -133,6 +154,9 @@ abstract class VoiceMentionCorrectionFixture : MatchEnginePilotFixture() {
         put(secondMention, body(receiver), status = 409)
         for (tail in listOf(goal, second, dependent)) undo(tail)
         assertEquals("VOID", response(send("GET", "$voicePath/$secondCapture", session = login), 200)["mentions"].single()["currentStatus"].asText())
+        val voided = preparedSnapshots.read(matchId)!!
+        assertEquals(VoiceMentionStatus.VOID, voided.snapshot.voiceReferences.mentions.first { it.mentionId == secondMention }.currentStatus)
+        assertEquals(voided.basis, preparedSnapshots.basis(matchId, preparedAfter.basis.journal))
         append(event("GOAL", reserve, receiver))
         assertEquals(accepted, response(send("PUT", endpoint(firstMention), frozen, login), 200))
     }

@@ -16,6 +16,7 @@ import com.github.mihanizzm.ultistats.obs.ObsPreviewService
 import com.github.mihanizzm.ultistats.service.MatchService
 import com.github.mihanizzm.ultistats.service.PlayerService
 import com.github.mihanizzm.ultistats.service.PreparedSlotReservationsReader
+import com.github.mihanizzm.ultistats.service.PreparedMatchSnapshotService
 import com.github.mihanizzm.ultistats.service.SlotIntroductionV1
 import com.github.mihanizzm.ultistats.service.SlotReservationsV1
 import com.github.mihanizzm.ultistats.service.TeamPlayerService
@@ -72,6 +73,7 @@ class PointLineupHttpTest {
     @Autowired private lateinit var mapper: ObjectMapper
     @Autowired private lateinit var matches: MatchService
     @Autowired private lateinit var reservations: PreparedSlotReservationsReader
+    @Autowired private lateinit var preparedSnapshots: PreparedMatchSnapshotService
     @Autowired private lateinit var teams: TeamService
     @Autowired private lateinit var players: PlayerService
     @Autowired private lateinit var memberships: TeamPlayerService
@@ -853,9 +855,14 @@ class PointLineupHttpTest {
         val first = confirm(fixture, listOf(temporary(erased), player(receiver)), listOf(player(puller), temporary(rightUnused)))
         val point1 = UUID.fromString(first["pointId"].asText())
         val firstPath = "${fixture.path}/$point1"
+        val initialBasis = preparedSnapshots.read(fixture.id)!!.basis
         // Unreferenced initial slots may be removed by a lawful NEXT edit; only retained rows are reserved.
         response(send("PUT", firstPath, fixture.selection(left = listOf(temporary(initialSlot), player(receiver)),
             right = listOf(player(puller), temporary(rightUnused))) + ("expectedLineupRevision" to 1), login), 200)
+        val editedBasis = preparedSnapshots.basis(fixture.id, initialBasis.journal)!!
+        assertEquals(initialBasis.journal, editedBasis.journal)
+        assertTrue(initialBasis.stateFingerprint != editedBasis.stateFingerprint)
+        assertEquals(2L, editedBasis.position.lineupRevision)
         val journal = fixture.matchPath.replace("/v1/", "/v2/") + "/events"
         val pull = eventBody(UUID.randomUUID(), "PULL", puller)
         val pickup = eventBody(UUID.randomUUID(), "PICKUP", initialSlot).at(2)
@@ -917,6 +924,12 @@ class PointLineupHttpTest {
             "canceledAnnouncementIds", "reservedNumbers", "introductions"), encoded.fieldNames().asSequence().toSet())
         assertTrue(encoded["introductions"].single { it["slotId"].asText() == nextIntroduction.toString() }["resolvedParticipantId"].isNull)
         assertEquals(read, reservations.read(fixture.id))
+        val prepared = preparedSnapshots.read(fixture.id)!!
+        assertEquals(read, prepared.snapshot.slotReservations)
+        assertEquals(point1, prepared.snapshot.position.pointId)
+        assertEquals(listOf(point1), prepared.snapshot.pointLineups.canonical.points.map { it.pointId })
+        assertEquals(listOf(introducedSlot), prepared.snapshot.pointLineups.canonical.points.single().archivedSubstitutionSlots.map { it.slotId })
+        assertEquals(prepared.basis, preparedSnapshots.basis(fixture.id, prepared.basis.journal))
         assertEquals(active, get(fixture.path))
         assertEquals(rows, journalRows(fixture))
     }
@@ -1161,6 +1174,13 @@ class PointLineupHttpTest {
             login, capability = "4", capture = "unknown-approved-publish"), 200)
         assertEquals(listOf(pull.getValue("eventId") as UUID, pickup.getValue("eventId") as UUID, marker, goal)
             .sortedBy(UUID::toString), checkNotNull(reservations.read(fixture.id)).usedEventIds)
+        val prepared = preparedSnapshots.read(fixture.id)!!
+        assertEquals(listOf(pull.getValue("eventId"), pickup.getValue("eventId"), marker), prepared.snapshot.journal.events.map { it.id })
+        assertTrue(goal in prepared.snapshot.slotReservations.usedEventIds)
+        assertEquals(marker, prepared.snapshot.pointLineups.approvedPoints.single().closingEventId)
+        assertEquals(UUID.fromString(point["pointId"].asText()), prepared.snapshot.pointLineups.approvedPoints.single().pointId)
+        assertEquals(null, prepared.snapshot.position.pointId)
+        assertEquals(prepared.basis, preparedSnapshots.basis(fixture.id, prepared.basis.journal))
         val history = v2.replace("/v2/", "/v3/")
         val before = response(send("GET", history, capability = "4"), 200)
         val rows = journalRows(fixture)
