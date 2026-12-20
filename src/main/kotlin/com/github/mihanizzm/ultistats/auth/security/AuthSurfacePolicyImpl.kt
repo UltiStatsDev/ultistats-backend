@@ -18,6 +18,7 @@ class AuthSurfacePolicyImpl(private val matches: MatchService) : AuthSurfacePoli
         }
         val method = if (request.method == "HEAD") "GET" else request.method
         if (method == "GET") {
+            if (path == "/api/v1/installation/offline-preparation-v1") return AuthRequirement.TrustedRead
             if (path in previewAssets) return AuthRequirement.Permission(AuthPermission.OBS_ADMIN, secureOnly = true)
             if (path in obsStaffAssets) return AuthRequirement.Permission(AuthPermission.OBS_ADMIN)
             if (path in docsAssets || path == "/swagger-ui.html" || path.startsWith("/swagger-ui/") ||

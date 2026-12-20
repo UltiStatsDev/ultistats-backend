@@ -35,6 +35,7 @@ class AuthSurfacePolicyTest {
             val path = row["path"].asText().replace(Regex("\\{[^}]+}"), matchId.toString())
             val expected = when (val name = row["policy"].asText()) {
                 "PUBLIC" -> AuthRequirement.PublicRead
+                "TRUSTED_READ" -> AuthRequirement.TrustedRead
                 "OBS_SOURCE_BEARER" -> AuthRequirement.ObsSourceBearer
                 "FINISHED_OR_STATISTICS_READ_ALL" -> AuthRequirement.Permission(AuthPermission.STATISTICS_READ_ALL)
                 else -> AuthRequirement.Permission(AuthPermission.valueOf(name), row.path("secureOnly").asBoolean())
