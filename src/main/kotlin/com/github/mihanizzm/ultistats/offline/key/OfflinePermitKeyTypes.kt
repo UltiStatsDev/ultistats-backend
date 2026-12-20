@@ -1,8 +1,11 @@
 package com.github.mihanizzm.ultistats.offline.key
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import io.swagger.v3.oas.annotations.media.Schema
 import java.time.Instant
 import java.util.UUID
+
+internal const val MAX_OFFLINE_KEY_GENERATION = 9007199254740991L
 
 enum class OfflinePermitKeyStatus { DISABLED, UNPROVISIONED, UNAVAILABLE, READY }
 
@@ -31,6 +34,7 @@ data class OfflinePermitVerificationKey(
     val publicKeySHA256: String,
 )
 
+@JsonInclude(JsonInclude.Include.ALWAYS)
 data class OfflinePermitKeyMetadata(
     val installationId: UUID,
     val generation: Long,

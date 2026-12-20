@@ -143,7 +143,7 @@ class OfflinePermitKeyService(
     }
 
     private fun nextGeneration(ring: Ring, expected: Long): Long {
-        if (expected != ring.generation || ring.generation !in 0 until 9007199254740991L) conflictingKey()
+        if (expected != ring.generation || ring.generation !in 0 until MAX_OFFLINE_KEY_GENERATION) conflictingKey()
         return ring.generation + 1
     }
 
