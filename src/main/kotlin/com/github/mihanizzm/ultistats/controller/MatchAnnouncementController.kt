@@ -287,4 +287,4 @@ data class AnnouncementResponse(
     val attributionRevision: Long,
 )
 
-private fun MatchAnnouncement.toResponse() = AnnouncementResponse(id, teamId, startedAt, endedAt, attributionRevision)
+internal fun MatchAnnouncement.toResponse() = AnnouncementResponse(id, teamId, startedAt, endedAt, attributionRevision)

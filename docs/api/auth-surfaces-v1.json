@@ -148,6 +148,33 @@
       "line": 60
     },
     {
+      "method": "POST",
+      "path": "/api/v1/matches/{matchId}/voice-commands",
+      "policy": "SPORTS_WRITE",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/VoiceCommandController.kt",
+      "line": 37,
+      "notes": "Existing authenticated mutation and CSRF; accepted response no-store."
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/matches/{matchId}/voice-commands",
+      "policy": "SPORTS_WRITE",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/VoiceCommandController.kt",
+      "line": 104,
+      "notes": "Staff-only bounded collection; no-store."
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/matches/{matchId}/voice-commands/{captureId}",
+      "policy": "SPORTS_WRITE",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/VoiceCommandController.kt",
+      "line": 96,
+      "notes": "Staff-only immutable receipt and provenance; no-store."
+    },
+    {
       "method": "GET",
       "path": "/api/v1/matches/{matchId}/events",
       "policy": "PUBLIC",
