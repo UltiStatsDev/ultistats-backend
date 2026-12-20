@@ -13,6 +13,7 @@ import com.github.mihanizzm.ultistats.offline.key.OfflinePermitKeyService
 import com.github.mihanizzm.ultistats.offline.key.OfflinePermitProof
 import jakarta.servlet.http.HttpServletRequest
 import io.swagger.v3.oas.annotations.media.Schema
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.core.env.Environment
 import org.springframework.http.HttpStatus
@@ -45,6 +46,7 @@ internal enum class PreparedActionKind {
 internal fun interface PreparedDeliverySupport { fun supportedActions(): Set<PreparedActionKind> }
 
 @Component
+@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 internal class CompletePreparedDeliverySupport(
     private val lineups: PointLineupService,
     private val announcements: MatchAnnouncementService,

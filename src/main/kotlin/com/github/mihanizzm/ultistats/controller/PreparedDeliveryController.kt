@@ -11,6 +11,7 @@ import io.swagger.v3.oas.annotations.media.Schema
 import io.swagger.v3.oas.annotations.responses.ApiResponse
 import io.swagger.v3.oas.annotations.responses.ApiResponses
 import jakarta.servlet.http.HttpServletRequest
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication
 import org.springframework.dao.DataAccessException
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpStatus
@@ -21,6 +22,7 @@ import java.net.URI
 import java.util.UUID
 
 @RestController
+@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 @RequestMapping("/api/v1/matches/{matchId}/offline-preparations/{preparationId}")
 internal class PreparedDeliveryController(private val wire: PreparedDeliveryWire, private val delivery: PreparedDeliveryService,
                                           private val domainErrors: ApiExceptionHandler) {
