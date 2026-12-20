@@ -1,6 +1,7 @@
 package com.github.mihanizzm.ultistats.shadow
 
 import com.github.mihanizzm.ultistats.model.PointLineupTemporary
+import com.github.mihanizzm.ultistats.model.PointSubstitutionSlot
 import com.github.mihanizzm.ultistats.model.events.PointTimeline
 import com.github.mihanizzm.ultistats.model.events.StoredEvent
 import com.github.mihanizzm.ultistats.repository.jpa.IntroducedPointSlot
@@ -24,29 +25,127 @@ import org.ultistats.engine.eligible
 import com.github.mihanizzm.ultistats.service.VoiceRoleEligibility
 import com.github.mihanizzm.ultistats.service.VoiceMentionRole
 import com.github.mihanizzm.ultistats.model.events.EventType
+import com.github.mihanizzm.ultistats.model.events.OnePlayerEvent
 import com.github.mihanizzm.ultistats.model.events.TwoPlayerEvent
 import org.ultistats.engine.applyLegacyAnnouncement
 import org.ultistats.engine.applyPointResult
+import org.ultistats.engine.applyTemporarySubstitution
 import org.ultistats.engine.startMatch
 import java.util.UUID
 
 @Component
 internal class JvmMatchEnginePilot : PilotRules {
     override fun open(input: PilotOpening, committed: List<StoredEvent>): PilotBatch? {
-        val batch = LockedRallies(input)
+        val committedIds = committed.mapTo(mutableSetOf()) { it.id }
+        val fixedSide = input.pullingTeam
+        if (fixedSide != null) {
+            val batch = LockedRallies(input, fixedSide, committedIds)
+            return batch.takeIf { committed.all(it::replay) }
+        }
+        val batch = LegacyOpeningRallies(input, committedIds)
         return batch.takeIf { committed.all(it::replay) }
     }
 }
 
+private enum class OpeningEvidence { INITIAL, HALFTIME }
+
+/** The opening team is unknowable for some older journals until a decisive PULL. */
+private class LegacyOpeningRallies(input: PilotOpening, committedIds: Set<UUID>) : PilotBatch {
+    private var branches = input.teams.sorted().map { LockedRallies(input, it, committedIds) }
+    private val actorTeams = input.roster + input.unknownTeams +
+        input.lineups.values.flatMap { lineup ->
+            lineup.teams.flatMap { team ->
+                team.entries.filterIsInstance<PointLineupTemporary>().map { it.slotId to team.teamId }
+            }
+        }.toMap() + input.introductions.associate { it.slot.slotId to it.slot.teamId }
+
+    fun replay(stored: StoredEvent): Boolean {
+        val selected = branchesFor(stored) ?: return false
+        if (!selected.all { it.replay(stored) } || selected.map { it.replayPosition() }.distinct().size != 1) return false
+        branches = selected
+        return true
+    }
+
+    override fun append(candidate: StoredEvent, introduction: IntroducedPointSlot?): PilotVerdict? =
+        append(candidate, introduction, null)
+
+    override fun appendVoice(candidate: StoredEvent, introduction: IntroducedPointSlot?, inspect: (VoiceRoleEligibility) -> Unit): PilotVerdict? =
+        append(candidate, introduction, inspect)
+
+    private fun append(candidate: StoredEvent, introduction: IntroducedPointSlot?, inspect: ((VoiceRoleEligibility) -> Unit)?): PilotVerdict? {
+        val selected = branchesFor(candidate) ?: return null
+        val results = selected.map { branch ->
+            var eligibility: VoiceRoleEligibility? = null
+            val verdict = if (inspect == null) branch.append(candidate, introduction)
+                else branch.appendVoice(candidate, introduction) { eligibility = it }
+            verdict to eligibility
+        }
+        val (verdict, eligibility) = results.distinct().singleOrNull() ?: return null
+        if (verdict is PilotVerdict.Accepted) {
+            if (selected.map { it.replayPosition() }.distinct().size != 1) return null
+            if (inspect != null) inspect(eligibility ?: return null)
+            branches = selected
+        }
+        return verdict
+    }
+
+    override fun undo(tail: StoredEvent): PilotVerdict? {
+        val verdict = branches.map { it.undo(tail) }.distinct().singleOrNull() ?: return null
+        if (verdict is PilotVerdict.Accepted && branches.map { it.replayPosition() }.distinct().size != 1) return null
+        return verdict
+    }
+
+    override fun pointEnded(): Boolean? =
+        branches.map { it.pointEnded() }.distinct().singleOrNull()
+
+    private fun branchesFor(stored: StoredEvent): List<LockedRallies>? {
+        if (branches.size == 1 || stored.event.type != EventType.PULL) return branches
+        val evidence = branches.map { it.openingEvidence() }.distinct()
+        if (evidence.size != 1) return null
+        val opening = evidence.single() ?: return branches
+        val team = actorTeams[(stored.event as OnePlayerEvent).participant] ?: return null
+        return branches.filter {
+            when (opening) {
+                OpeningEvidence.INITIAL -> it.firstPullingTeam == team
+                OpeningEvidence.HALFTIME -> it.firstPullingTeam != team
+            }
+        }.takeIf { it.size == 1 }
+    }
+}
+
+private data class ReplayPosition(
+    val boundary: RallyBoundary,
+    val phase: Phase,
+    val pointEnded: Boolean,
+    val score: Map<TeamId, Int>,
+)
+
 /** A single reconstruction and staged state, confined to one locked write command. */
-private class LockedRallies(private val input: PilotOpening) : PilotBatch {
-    private val pulling = TeamId(input.pullingTeam.toString())
+private class LockedRallies(
+    private val input: PilotOpening,
+    val firstPullingTeam: UUID,
+    committedIds: Set<UUID>,
+) : PilotBatch {
+    private val pulling = TeamId(firstPullingTeam.toString())
+    private val receiving = TeamId(input.teams.single { it != firstPullingTeam }.toString())
     private val roster = input.roster.engineTeams()
-    private var state = startMatch(TeamId(input.receivingTeam.toString()), pulling, roster, pulling,
-        input.startedAt.engineTime(), unknownParticipants = input.unknownTeams.engineTeams())
-    private val committedIntroductions = input.introductions.associateBy { it.slot.introducedByEventId }
+    private var state = startMatch(receiving, pulling, roster, pulling, input.startedAt.engineTime(),
+        unknownParticipants = input.unknownTeams.engineTeams())
+    private val committedIntroductions = input.introductions.filter { it.slot.introducedByEventId in committedIds }
+        .associateBy { it.slot.introducedByEventId }
+    private val archivedIntroductions = input.introductions.filter { it.slot.introducedByEventId !in committedIds }
+        .groupBy { it.pointId }
     private val appliedIntroductions = mutableMapOf<UUID, MutableList<IntroducedPointSlot>>()
     private val stagedClosers = mutableSetOf<UUID>()
+
+    fun openingEvidence(): OpeningEvidence? = when {
+        state.phase != Phase.AWAITING_PULL -> null
+        state.boundary == RallyBoundary.MatchStart -> OpeningEvidence.INITIAL
+        state.boundary is RallyBoundary.AfterGoal && !state.pointEnded -> OpeningEvidence.HALFTIME
+        else -> null
+    }
+
+    fun replayPosition() = ReplayPosition(state.boundary, state.phase, state.pointEnded, state.score)
 
     fun replay(stored: StoredEvent): Boolean {
         if (!observeLineup(committedIntroductions[stored.id])) return false
@@ -63,14 +162,15 @@ private class LockedRallies(private val input: PilotOpening) : PilotBatch {
         append(candidate, introduction, inspect)
 
     private fun append(candidate: StoredEvent, introduction: IntroducedPointSlot?, inspect: ((VoiceRoleEligibility) -> Unit)?): PilotVerdict? {
-        if (!observeLineup(introduction)) return null
-        if (inspect != null) inspect(voiceRoles(candidate))
-        return verdict(record(candidate)).also {
+        if (!observeLineup(null)) return null
+        if (inspect != null) inspect(voiceRoles(candidate, introduction))
+        val transition = if (introduction == null) record(candidate) else recordTemporary(candidate, introduction) ?: return null
+        return verdict(transition).also {
             if (it is PilotVerdict.Accepted && candidate.event.type.closesPoint) stagedClosers += candidate.id
         }
     }
 
-    private fun voiceRoles(candidate: StoredEvent): VoiceRoleEligibility {
+    private fun voiceRoles(candidate: StoredEvent, introduction: IntroducedPointSlot?): VoiceRoleEligibility {
         val available = eligible(state)
         fun Set<org.ultistats.engine.ParticipantId>.ids() = map { UUID.fromString(it.value) }.toSet()
         val holder = setOfNotNull(state.holder).ids()
@@ -84,8 +184,15 @@ private class LockedRallies(private val input: PilotOpening) : PilotBatch {
             EventType.BLOCK, EventType.INTERCEPTION, EventType.CALLAHAN -> mapOf(VoiceMentionRole.FROM to holder, VoiceMentionRole.TO to available.eligibleDefenders.ids())
             EventType.PLAYER_SUBSTITUTION -> {
                 val event = candidate.event as TwoPlayerEvent
-                mapOf(VoiceMentionRole.FROM to available.substitutions.keys.ids(),
-                    VoiceMentionRole.TO to available.substitutions[event.fromParticipant.participant()].orEmpty().ids())
+                val outgoing = event.fromParticipant.participant()
+                val knownIncoming = available.substitutions[outgoing].orEmpty().ids()
+                if (introduction == null) {
+                    mapOf(VoiceMentionRole.FROM to available.substitutions.keys.ids(), VoiceMentionRole.TO to knownIncoming)
+                } else {
+                    val incoming = if (outgoing in available.temporaryReserveOutgoing) knownIncoming + introduction.slot.slotId
+                        else knownIncoming
+                    mapOf(VoiceMentionRole.FROM to available.temporaryReserveOutgoing.ids(), VoiceMentionRole.TO to incoming)
+                }
             }
             else -> emptyMap()
         }
@@ -102,16 +209,20 @@ private class LockedRallies(private val input: PilotOpening) : PilotBatch {
     override fun undo(tail: StoredEvent): PilotVerdict =
         verdict(apply(state, Command.UndoLast(EventId(tail.id.toString()), state.journalRevision)))
 
+    private fun pointId(boundary: RallyBoundary): UUID =
+        PointTimeline.pointId(input.matchId, (boundary as? RallyBoundary.AfterGoal)?.goal?.value?.let(UUID::fromString))
+
     private fun observeLineup(introduction: IntroducedPointSlot?): Boolean {
         if (state.phase != Phase.AWAITING_PULL && introduction == null) return true
         val boundary = state.boundary
         val closing = (boundary as? RallyBoundary.AfterGoal)?.goal?.value?.let(UUID::fromString)
-        val point = PointTimeline.pointId(input.matchId, closing)
+        val point = pointId(boundary)
         if (introduction != null) {
             if (introduction.pointId != point) return false
             appliedIntroductions.getOrPut(point, ::mutableListOf).add(introduction)
         }
         val slots = appliedIntroductions[point].orEmpty()
+        val archived = archivedIntroductions[point].orEmpty()
         val lineup = input.lineups[point]
         val read = when {
             lineup != null -> LineupRead.Confirmed(LineupSnapshot(boundary, lineup.revision, lineup.teams.activeActors(),
@@ -120,17 +231,32 @@ private class LockedRallies(private val input: PilotOpening) : PilotBatch {
                         TemporarySlot(entry.slotId.participant(), TeamId(team.teamId.toString()), entry.number,
                             boundary, entry.resolvedParticipantId?.participant())
                     }
-                } + slots.map { (_, slot) ->
-                    TemporarySlot(slot.slotId.participant(), TeamId(slot.teamId.toString()), slot.number, boundary,
-                        slot.resolvedParticipantId?.participant(), EventId(slot.introducedByEventId.toString()))
-                }))
-            slots.isNotEmpty() -> return false
+                } + slots.map { it.slot.engineSlot(boundary) },
+                archivedTemporarySlots = archived.map { it.slot.engineSlot(boundary) }))
+            slots.isNotEmpty() || archived.isNotEmpty() -> return false
             closing in stagedClosers -> LineupRead.Local
             else -> LineupRead.Absent
         }
         val result = apply(state, Command.ObserveLineup(boundary, read))
         state = (result as? Transition.Applied)?.state ?: return false
         return true
+    }
+
+    private fun PointSubstitutionSlot.engineSlot(boundary: RallyBoundary) = TemporarySlot(
+        slotId.participant(), TeamId(teamId.toString()), number, boundary,
+        resolvedParticipantId?.participant(), EventId(introducedByEventId.toString()),
+    )
+
+    private fun recordTemporary(stored: StoredEvent, introduction: IntroducedPointSlot): Transition? {
+        val boundary = state.boundary
+        if (introduction.pointId != pointId(boundary)) return null
+        val result = applyTemporarySubstitution(state, stored.engineEvent(state))
+        if (result is Transition.Applied) {
+            val expected = introduction.slot.engineSlot(boundary)
+            if (result.state.temporarySlots.singleOrNull { it.slotId == expected.slotId } != expected) return null
+            appliedIntroductions.getOrPut(introduction.pointId, ::mutableListOf).add(introduction)
+        }
+        return result
     }
 
     private fun record(stored: StoredEvent): Transition {

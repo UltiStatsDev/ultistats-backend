@@ -5,9 +5,7 @@ import com.github.mihanizzm.ultistats.model.Match
 import com.github.mihanizzm.ultistats.model.MatchStatus
 import com.github.mihanizzm.ultistats.model.PointLineup
 import com.github.mihanizzm.ultistats.model.PointLineupPlayer
-import com.github.mihanizzm.ultistats.model.events.Event
 import com.github.mihanizzm.ultistats.model.events.EventType
-import com.github.mihanizzm.ultistats.model.events.OnePlayerEvent
 import com.github.mihanizzm.ultistats.model.events.PointTimeline
 import com.github.mihanizzm.ultistats.model.events.StoredEvent
 import com.github.mihanizzm.ultistats.repository.jpa.IntroducedPointSlot
@@ -22,8 +20,8 @@ import java.time.Instant
 import java.util.UUID
 
 internal data class PilotOpening(
-    val pullingTeam: UUID,
-    val receivingTeam: UUID,
+    val pullingTeam: UUID?,
+    val teams: Set<UUID>,
     val roster: Map<UUID, UUID>,
     val matchId: UUID,
     val fullMatch: Boolean,
@@ -92,6 +90,8 @@ class MatchEnginePilot internal constructor(
             "New authoritative writes require Match Engine $VERSION",
         ) else null
 
+    internal fun requiresFirstPullingTeam(): Boolean = authoritative
+
     internal fun isUuidPilot(id: UUID): Boolean = id == match
 
     internal fun selects(id: UUID): Boolean = authoritative || isUuidPilot(id)
@@ -114,7 +114,6 @@ class MatchEnginePilot internal constructor(
 
     internal fun open(
         match: Match, journal: ConfirmedJournal?, committed: List<StoredEvent>, actors: EventActorSnapshot?,
-        pending: List<Event> = emptyList(),
     ): PilotBatch? {
         val lineups = journal?.shadowLineups.orEmpty()
         if (!fullMatch) {
@@ -130,18 +129,10 @@ class MatchEnginePilot internal constructor(
         val unknown = if (fullMatch) journal?.shadowUnknownTeams ?: actors?.unknownTeams.orEmpty() else emptyMap()
         val teams = (roster.values + unknown.values).toSet()
         if (teams.size != 2) return null
-        val pulling = if (authoritative && match.firstPullingTeamId != null) {
-            match.firstPullingTeamId
-        } else if (authoritative) {
-            // Older matches inferred the opening side from the first pull.
-            val initialPull = (committed.asSequence().map { it.event } + pending.asSequence())
-                .takeWhile { !it.type.closesPoint }
-                .firstOrNull { it.type == EventType.PULL } as? OnePlayerEvent
-            if (initialPull == null) teams.min() else actors?.teams?.get(initialPull.participant) ?: return null
-        } else requireNotNull(pullingTeam)
-        if (pulling !in teams) return null
+        val pulling = if (authoritative) match.firstPullingTeamId else requireNotNull(pullingTeam)
+        if (pulling != null && pulling !in teams) return null
         val startedAt = match.effectiveStartedAt ?: return null
-        val input = PilotOpening(pulling, teams.single { it != pulling }, roster, match.id, fullMatch,
+        val input = PilotOpening(pulling, teams, roster, match.id, fullMatch,
             lineups, unknown, journal?.shadowIntroducedSlots.orEmpty(), startedAt)
         return try {
             rules.ifAvailable?.open(input, committed)
@@ -197,7 +188,7 @@ class MatchEnginePilot internal constructor(
     }
 
     companion object {
-        const val VERSION = "0.5.3"
+        const val VERSION = "0.6.0"
         private val opening = listOf(EventType.PULL, EventType.PICKUP, EventType.PASS, EventType.GOAL)
         private val defensivePlays = setOf(EventType.BLOCK, EventType.INTERCEPTION, EventType.CALLAHAN)
         private val historicalBlocks = setOf(EventType.BLOCK_MARKER, EventType.BLOCK_FIELD)
