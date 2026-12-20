@@ -23,7 +23,7 @@ interface EventService {
 
     fun appendBatch(
         matchId: UUID, request: CreateEventBatchRequest, client: PointLineupClient = PointLineupClient.LEGACY,
-        engineVersion: String? = null,
+        engineVersion: String? = null, voice: VoiceBatchValidation? = null,
     ): EventBatchResult
     fun putPointResult(
         matchId: UUID, pointId: UUID, request: PutPointResultRequest, client: PointLineupClient, engineVersion: String? = null,

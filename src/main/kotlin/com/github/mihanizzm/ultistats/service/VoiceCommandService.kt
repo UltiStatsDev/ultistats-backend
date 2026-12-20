@@ -1,0 +1,194 @@
+package com.github.mihanizzm.ultistats.service
+
+import com.fasterxml.jackson.databind.DeserializationFeature
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.github.mihanizzm.ultistats.dto.request.CreateEventBatchRequest
+import com.github.mihanizzm.ultistats.dto.request.OnePlayerEventRequest
+import com.github.mihanizzm.ultistats.dto.request.TwoPlayerEventRequest
+import com.github.mihanizzm.ultistats.dto.request.TeamEventRequest
+import com.github.mihanizzm.ultistats.dto.request.AnnouncementStartRequest
+import com.github.mihanizzm.ultistats.service.result.EventBatchResult
+import com.github.mihanizzm.ultistats.repository.jpa.SpringDataMatchRepository
+import com.github.mihanizzm.ultistats.validation.match.MatchProblem
+import com.github.mihanizzm.ultistats.validation.match.MatchProblemCode
+import io.swagger.v3.oas.annotations.media.Schema
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Transactional
+import java.time.Instant
+import java.util.UUID
+
+data class VoiceBatchAction(@field:Schema(allowableValues = ["EVENT_BATCH"]) val kind: String, val body: CreateEventBatchRequest)
+data class VoiceBatchEnvelope(
+    val captureId: UUID,
+    val transcript: String,
+    val utteranceStartedAt: Instant,
+    val action: VoiceBatchAction,
+    val mentions: List<VoiceMention> = emptyList(),
+)
+
+sealed interface VoiceCommandResult {
+    data class Accepted(val receipt: JsonNode, val replayed: Boolean) : VoiceCommandResult
+    data class Rejected(val rejection: EventBatchResult.Rejected) : VoiceCommandResult
+    data object NotFound : VoiceCommandResult
+}
+
+@Service
+class VoiceCommandService(
+    private val matches: MatchService,
+    private val matchRepository: SpringDataMatchRepository,
+    private val events: EventService,
+    private val engine: MatchEnginePilot,
+    private val jdbc: JdbcTemplate,
+    private val mapper: ObjectMapper,
+) {
+    fun decode(bytes: ByteArray): VoiceBatchEnvelope {
+        require(bytes.size in 1..262144) { "Invalid voice command size" }
+        val raw = try {
+            val text = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+            mapper.readerFor(JsonNode::class.java)
+                .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY, DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .readValue<JsonNode>(text)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("Invalid voice command JSON")
+        }
+        fun JsonNode.only(vararg names: String) {
+            require(isObject && fieldNames().asSequence().all { it in names }) { "Invalid voice command fields" }
+        }
+        raw.only("captureId", "transcript", "utteranceStartedAt", "action", "mentions")
+        require(listOf("captureId", "transcript", "utteranceStartedAt").all { raw.path(it).isTextual })
+        raw.path("action").only("kind", "body")
+        require(raw.path("action").path("kind").isTextual)
+        val body = raw.path("action").path("body")
+        body.only("expectedLastSequenceNumber", "expectedLogRevision", "events")
+        require(body.path("events").isArray && body.path("events").size() in 1..100)
+        require(body.path("events").all { it.isObject })
+        if (raw.has("mentions")) {
+            val mentions = raw.path("mentions")
+            require(mentions.isArray && mentions.size() <= 100)
+            for (mention in mentions) {
+                mention.only("mentionId", "rawText", "resolution", "eventId", "role", "candidateParticipantIds")
+                require(listOf("mentionId", "rawText", "resolution", "eventId", "role").all { mention.path(it).isTextual })
+                val ids = mention.path("candidateParticipantIds")
+                require(ids.isArray && ids.size() <= 32 && ids.all { it.isTextual })
+            }
+        }
+        val envelope = try {
+            mapper.treeToValue(raw, VoiceBatchEnvelope::class.java)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("Invalid voice command")
+        }
+        require(envelope.action.kind == "EVENT_BATCH") { "Unsupported voice action" }
+        require(envelope.transcript.isNotBlank() && envelope.transcript.length <= 4096) { "Invalid transcript length" }
+        val candidates = envelope.action.body.events
+        require(candidates.size in 1..100 && candidates.all { it != null && it.eventId != null && it.occurredAt == envelope.utteranceStartedAt }) {
+            "Voice events require stable IDs and exact utterance times"
+        }
+        candidates.forEachIndexed { index, event ->
+            val base = arrayOf("eventId", "type", "occurredAt")
+            val fields = when (event) {
+                is OnePlayerEventRequest -> arrayOf("participantId")
+                is TwoPlayerEventRequest -> arrayOf("fromParticipantId", "toParticipantId", "createIncomingReserve")
+                is TeamEventRequest, is AnnouncementStartRequest -> arrayOf("teamId")
+                else -> emptyArray()
+            }
+            body.path("events")[index].only(*base, *fields)
+        }
+        val mentions = envelope.mentions
+        val ids = candidates.mapNotNull { it?.eventId }.toSet()
+        require(mentions.size <= 100 && mentions.map { it.mentionId }.distinct().size == mentions.size &&
+            mentions.map { it.eventId to it.role }.distinct().size == mentions.size) { "Duplicate or excessive voice mentions" }
+        for (mention in mentions) {
+            require(mention.eventId in ids && mention.rawText.isNotBlank() && mention.rawText.length <= 256 &&
+                mention.candidateParticipantIds.size <= 32 &&
+                mention.candidateParticipantIds.distinct().size == mention.candidateParticipantIds.size) { "Invalid voice mention" }
+        }
+        return envelope
+    }
+
+    @Transactional
+    fun append(matchId: UUID, accountId: UUID, envelope: VoiceBatchEnvelope, client: PointLineupClient, version: String?, fingerprint: String): VoiceCommandResult {
+        val match = matches.getForUpdate(matchId) ?: return VoiceCommandResult.NotFound
+        if (match.deletedAt != null) return VoiceCommandResult.NotFound
+        fun reject(code: MatchProblemCode, detail: String): VoiceCommandResult {
+            val position = checkNotNull(events.snapshot(matchId, PointLineupClient.POINT_RESULTS, appendOnly = true))
+            return VoiceCommandResult.Rejected(EventBatchResult.Rejected(
+                MatchProblem(code, "Voice command conflict", detail), position.lastSequenceNumber, position.logRevision,
+            ))
+        }
+        val previous = jdbc.query("SELECT fingerprint, receipt_json FROM voice_commands WHERE match_id=? AND capture_id=?",
+            { rs, _ -> rs.getString(1) to rs.getString(2) }, matchId, envelope.captureId).singleOrNull()
+        if (previous != null) {
+            return if (previous.first == fingerprint) VoiceCommandResult.Accepted(mapper.readTree(previous.second), true)
+            else reject(MatchProblemCode.VOICE_CAPTURE_CONFLICT, "The capture ID already belongs to a different command")
+        }
+        if (engine.discoveryMode(matchId) != "authoritative")
+            return reject(MatchProblemCode.MATCH_ENGINE_PILOT_SCOPE, "Voice capture requires authoritative Match Engine")
+        if (envelope.mentions.any { mention ->
+                jdbc.queryForObject("SELECT COUNT(*) FROM voice_command_mentions WHERE match_id=? AND mention_id=?", Int::class.java, matchId, mention.mentionId) != 0
+            }) return reject(MatchProblemCode.VOICE_CAPTURE_CONFLICT, "A mention ID was already accepted")
+        val context = VoiceBatchValidation(envelope.mentions)
+        val result = when (val outcome = events.appendBatch(matchId, envelope.action.body, client, version, context)) {
+            EventBatchResult.NotFound -> return VoiceCommandResult.NotFound
+            is EventBatchResult.Rejected -> return VoiceCommandResult.Rejected(outcome)
+            is EventBatchResult.Success -> {
+                if (outcome.replayed) return reject(MatchProblemCode.VOICE_CAPTURE_CONFLICT, "The event action was already accepted")
+                outcome.response
+            }
+        }
+        check(context.eventLinks.size == envelope.action.body.events.size && context.mentionLinks.size == envelope.mentions.size)
+        val receipt = mapper.valueToTree<JsonNode>(mapOf("captureId" to envelope.captureId, "actionKind" to "EVENT_BATCH", "result" to result))
+        val order = checkNotNull(jdbc.queryForObject("SELECT COALESCE(MAX(accepted_order),0)+1 FROM voice_commands WHERE match_id=?", Long::class.java, matchId))
+        jdbc.update("""INSERT INTO voice_commands (match_id,capture_id,account_id,transcript,utterance_started_at,action_kind,accepted_order,fingerprint,receipt_json)
+            VALUES (?,?,?,?,?,?,?,?,?)""", matchId, envelope.captureId, accountId, envelope.transcript, envelope.utteranceStartedAt.toString(),
+            "EVENT_BATCH", order, fingerprint, mapper.writeValueAsString(receipt))
+        context.eventLinks.forEachIndexed { index, link ->
+            jdbc.update("""INSERT INTO voice_command_events (match_id,capture_id,event_id,point_id,ordinal,derived_roles)
+                VALUES (?,?,?,?,?,?)""", matchId, envelope.captureId, link.eventId, link.pointId, index, mapper.writeValueAsString(link.derivedRoles))
+        }
+        val originalOrder = envelope.mentions.map { it.mentionId }
+        context.mentionLinks.forEach { link ->
+            val mention = link.mention
+            jdbc.update("""INSERT INTO voice_command_mentions (match_id,capture_id,mention_id,event_id,point_id,ordinal,raw_text,resolution,role,actor_id,team_id,candidates_json,introduced_slot_id)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""", matchId, envelope.captureId, mention.mentionId, mention.eventId, link.pointId,
+                originalOrder.indexOf(mention.mentionId), mention.rawText, mention.resolution.name, mention.role.name, link.actorId, link.teamId,
+                mapper.writeValueAsString(mention.candidateParticipantIds), link.introducedSlotId)
+        }
+        return VoiceCommandResult.Accepted(receipt, false)
+    }
+
+    @Transactional(readOnly = true)
+    fun find(matchId: UUID, captureId: UUID): Map<String, Any?>? {
+        if (matchRepository.findByIdAndDeletedAtIsNull(matchId) == null) return null
+        return readCapture(matchId, captureId)
+    }
+
+    private fun readCapture(matchId: UUID, captureId: UUID): Map<String, Any?>? {
+        return jdbc.query("""SELECT capture_id, account_id, transcript, utterance_started_at, accepted_order, fingerprint, receipt_json FROM voice_commands
+            WHERE match_id=? AND capture_id=?""", { rs, _ ->
+            mapOf("captureId" to rs.getObject("capture_id"), "actorAccountId" to rs.getObject("account_id"),
+                "transcript" to rs.getString("transcript"), "utteranceStartedAt" to rs.getString("utterance_started_at"),
+                "acceptedOrder" to rs.getLong("accepted_order"), "requestSha256" to rs.getString("fingerprint"), "receipt" to mapper.readTree(rs.getString("receipt_json")))
+        }, matchId, captureId).singleOrNull()?.let { row ->
+            val mentions = jdbc.query("""SELECT * FROM voice_command_mentions WHERE match_id=? AND capture_id=? ORDER BY ordinal""", { rs, _ ->
+                mapOf("mentionId" to rs.getObject("mention_id"), "eventId" to rs.getObject("event_id"), "pointId" to rs.getObject("point_id"),
+                    "rawText" to rs.getString("raw_text"), "resolution" to rs.getString("resolution"), "role" to rs.getString("role"),
+                    "actorId" to rs.getObject("actor_id"), "teamId" to rs.getObject("team_id"), "introducedSlotId" to rs.getObject("introduced_slot_id"),
+                    "candidateParticipantIds" to mapper.readTree(rs.getString("candidates_json")))
+            }, matchId, captureId)
+            val links = jdbc.query("""SELECT * FROM voice_command_events WHERE match_id=? AND capture_id=? ORDER BY ordinal""", { rs, _ ->
+                mapOf("eventId" to rs.getObject("event_id"), "pointId" to rs.getObject("point_id"),
+                    "derivedRoles" to mapper.readTree(rs.getString("derived_roles")))
+            }, matchId, captureId)
+            row + mapOf("mentions" to mentions, "events" to links)
+        }
+    }
+
+    @Transactional(readOnly = true)
+    fun list(matchId: UUID, limit: Int, offset: Int): List<Map<String, Any?>>? {
+        if (matchRepository.findByIdAndDeletedAtIsNull(matchId) == null) return null
+        return jdbc.query("""SELECT capture_id FROM voice_commands WHERE match_id=? ORDER BY accepted_order DESC LIMIT ? OFFSET ?""",
+            { rs, _ -> rs.getObject("capture_id", UUID::class.java) }, matchId, limit, offset).mapNotNull { readCapture(matchId, it) }
+    }
+}
