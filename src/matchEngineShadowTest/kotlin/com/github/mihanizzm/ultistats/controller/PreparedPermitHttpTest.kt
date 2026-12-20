@@ -269,6 +269,6 @@ class PreparedPermitPostgresTest : PreparedPermitHttpTest() {
     @Autowired private lateinit var actualJdbc: JdbcTemplate
     @BeforeEach fun verifyMigration() {
         assertEquals("PostgreSQL", actualJdbc.dataSource!!.connection.use { it.metaData.databaseProductName })
-        assertEquals("38", actualJdbc.queryForObject("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1", String::class.java))
+        assertEquals("39", actualJdbc.queryForObject("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1", String::class.java))
     }
 }

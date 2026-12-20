@@ -176,6 +176,38 @@
     },
     {
       "method": "POST",
+      "path": "/api/v1/matches/{matchId}/offline-preparations/{preparationId}/commands",
+      "policy": "SPORTS_WRITE",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/PreparedDeliveryController.kt",
+      "line": 22
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/matches/{matchId}/offline-preparations/{preparationId}/receipts/{commandId}",
+      "policy": "SPORTS_WRITE",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/PreparedDeliveryController.kt",
+      "line": 36
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/matches/{matchId}/offline-preparations/{preparationId}/state",
+      "policy": "SPORTS_WRITE",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/PreparedDeliveryController.kt",
+      "line": 43
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/matches/{matchId}/offline-preparations/{preparationId}/resume",
+      "policy": "SPORTS_WRITE",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/PreparedDeliveryController.kt",
+      "line": 50
+    },
+    {
+      "method": "POST",
       "path": "/api/v1/matches/{matchId}/voice-commands",
       "policy": "SPORTS_WRITE",
       "owner": "enforcement",
