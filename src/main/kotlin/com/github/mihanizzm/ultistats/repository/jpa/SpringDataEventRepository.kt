@@ -4,11 +4,15 @@ import com.github.mihanizzm.ultistats.model.EventEntity
 import com.github.mihanizzm.ultistats.model.events.EventType
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Query
+import org.springframework.data.repository.query.Param
 import java.time.Instant
 import java.util.UUID
 
 interface SpringDataEventRepository : JpaRepository<EventEntity, UUID>, EventInsertRepository {
     fun findAllByMatchIdAndDeletedAtIsNullOrderBySequenceNumber(matchId: UUID): List<EventEntity>
+
+    @Query("SELECT e.id FROM EventEntity e WHERE e.matchId = :matchId")
+    fun usedIds(@Param("matchId") matchId: UUID): List<UUID>
     @Query("""
         SELECT e FROM EventEntity e
         WHERE e.matchId = :matchId AND e.deletedAt > :after AND e.deletedAt <= :through

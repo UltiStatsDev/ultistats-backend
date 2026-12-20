@@ -15,6 +15,9 @@ import com.github.mihanizzm.ultistats.model.Team
 import com.github.mihanizzm.ultistats.obs.ObsPreviewService
 import com.github.mihanizzm.ultistats.service.MatchService
 import com.github.mihanizzm.ultistats.service.PlayerService
+import com.github.mihanizzm.ultistats.service.PreparedSlotReservationsReader
+import com.github.mihanizzm.ultistats.service.SlotIntroductionV1
+import com.github.mihanizzm.ultistats.service.SlotReservationsV1
 import com.github.mihanizzm.ultistats.service.TeamPlayerService
 import com.github.mihanizzm.ultistats.service.TeamService
 import com.github.mihanizzm.ultistats.service.statistics.StatisticsService
@@ -68,6 +71,7 @@ class PointLineupHttpTest {
     @Autowired private lateinit var auth: AuthService
     @Autowired private lateinit var mapper: ObjectMapper
     @Autowired private lateinit var matches: MatchService
+    @Autowired private lateinit var reservations: PreparedSlotReservationsReader
     @Autowired private lateinit var teams: TeamService
     @Autowired private lateinit var players: PlayerService
     @Autowired private lateinit var memberships: TeamPlayerService
@@ -839,6 +843,111 @@ class PointLineupHttpTest {
     }
 
     @Test
+    fun `prepared reservations retain archived introductions and slots of vanished points`() {
+        val fixture = fixture(rosterSize = 4)
+        val receiver = fixture.leftPlayers[1]
+        val identified = fixture.leftPlayers[2]
+        val puller = fixture.rightPlayers[0]
+        val (erased, initialSlot, rightUnused, introducedSlot) = List(4) { UUID.randomUUID() }
+        val (nextLeft, nextRight, nextIntroduction, nextUnused) = List(4) { UUID.randomUUID() }
+        val first = confirm(fixture, listOf(temporary(erased), player(receiver)), listOf(player(puller), temporary(rightUnused)))
+        val point1 = UUID.fromString(first["pointId"].asText())
+        val firstPath = "${fixture.path}/$point1"
+        // Unreferenced initial slots may be removed by a lawful NEXT edit; only retained rows are reserved.
+        response(send("PUT", firstPath, fixture.selection(left = listOf(temporary(initialSlot), player(receiver)),
+            right = listOf(player(puller), temporary(rightUnused))) + ("expectedLineupRevision" to 1), login), 200)
+        val journal = fixture.matchPath.replace("/v1/", "/v2/") + "/events"
+        val pull = eventBody(UUID.randomUUID(), "PULL", puller)
+        val pickup = eventBody(UUID.randomUUID(), "PICKUP", initialSlot).at(2)
+        val introduction = reserveEvent(initialSlot, introducedSlot, 5)
+        val goal = eventBody(UUID.randomUUID(), "GOAL", introducedSlot, receiver).at(7)
+        response(send("POST", "$journal/batch", batch(0, 0, pull, pickup, introduction, goal), login, capability = "3"), 201)
+        val resolved = response(send("PATCH", "$firstPath/slots/$introducedSlot",
+            identification(identified, 2, goal.getValue("eventId")), login, capability = "3"), 200)
+        assertEquals(identified.toString(), resolved["substitutionSlots"].single()["resolvedParticipantId"].asText())
+        // Identification alone protects a retained initial slot, even without any event reference.
+        response(send("PATCH", "$firstPath/slots/$rightUnused",
+            identification(fixture.rightPlayers[1], 3, goal.getValue("eventId")), login, capability = "3"), 200)
+        val point2 = UUID.fromString(get(fixture.path)["points"].last()["pointId"].asText())
+        response(send("PUT", "${fixture.path}/$point2", fixture.selection(1,
+            listOf(temporary(nextLeft), temporary(nextUnused, 2)), listOf(temporary(nextRight))), login, capability = "3"), 200)
+        val nextPull = eventBody(UUID.randomUUID(), "PULL", nextLeft).at(10)
+        val nextPickup = eventBody(UUID.randomUUID(), "PICKUP", nextRight).at(12)
+        val nextReserve = reserveEvent(nextRight, nextIntroduction, 15)
+        response(send("POST", "$journal/batch", batch(4, 1, nextPull, nextPickup, nextReserve), login, capability = "3"), 201)
+        // Undo the temporary introduction and the successor rally, then remove its opening boundary and the first introduction.
+        var revision = 2L
+        for (event in listOf(nextReserve, nextPickup, nextPull, goal, introduction)) {
+            assertEquals("APPLIED", response(send("POST", "$journal/undo", undo(event, revision++), login,
+                capability = "3"), 200)["outcome"].asText())
+        }
+        val canceled = UUID.randomUUID()
+        val announcementPath = "${fixture.matchPath}/announcements"
+        response(send("POST", announcementPath, mapOf("id" to canceled, "startedAt" to startedAt.plusSeconds(50)), login), 201)
+        response(send("POST", "$announcementPath/$canceled/cancel", session = login), 200)
+        val active = get(fixture.path)
+        assertEquals(point1.toString(), active["points"].single()["pointId"].asText())
+        assertTrue(active["points"].single()["substitutionSlots"].isEmpty)
+        assertEquals(introducedSlot.toString(), active["points"].single()["archivedSubstitutionSlots"].single()["slotId"].asText())
+        val rows = journalRows(fixture)
+        val read = checkNotNull(reservations.read(fixture.id))
+        fun eventId(event: Map<String, Any>) = event.getValue("eventId") as UUID
+        val retained = listOf(initialSlot, rightUnused, introducedSlot, nextLeft, nextRight, nextIntroduction, nextUnused)
+        assertEquals(retained.sortedBy(UUID::toString), read.usedSlotIds)
+        assertFalse(erased in read.usedSlotIds)
+        assertEquals(listOf(pull, pickup, introduction, goal, nextPull, nextPickup, nextReserve).map(::eventId)
+            .sortedBy(UUID::toString), read.usedEventIds)
+        assertEquals(listOf(eventId(introduction), eventId(nextReserve)).sortedBy(UUID::toString), read.usedIntroductionEventIds)
+        assertEquals((retained - nextUnused).sortedBy(UUID::toString), read.protectedSlotIds)
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM events WHERE match_id = ? AND (from_slot_id = ? OR to_slot_id = ?)",
+            Int::class.java, fixture.id, rightUnused, rightUnused))
+        assertEquals(listOf(canceled), read.canceledAnnouncementIds)
+        assertEquals(mapOf(
+            (point1 to fixture.teamIds[0]) to listOf(1, 2),
+            (point1 to fixture.teamIds[1]) to listOf(1),
+            (point2 to fixture.teamIds[0]) to listOf(1, 2),
+            (point2 to fixture.teamIds[1]) to listOf(1, 2),
+        ), read.reservedNumbers.associate { (it.pointId to it.teamId) to it.numbers })
+        assertEquals(setOf(
+            SlotIntroductionV1(introducedSlot, point1, fixture.teamIds[0], 2, eventId(introduction), identified),
+            SlotIntroductionV1(nextIntroduction, point2, fixture.teamIds[1], 2, eventId(nextReserve), null),
+        ), read.introductions.toSet())
+        val encoded = mapper.valueToTree<JsonNode>(read)
+        assertEquals(setOf("usedSlotIds", "usedEventIds", "usedIntroductionEventIds", "protectedSlotIds",
+            "canceledAnnouncementIds", "reservedNumbers", "introductions"), encoded.fieldNames().asSequence().toSet())
+        assertTrue(encoded["introductions"].single { it["slotId"].asText() == nextIntroduction.toString() }["resolvedParticipantId"].isNull)
+        assertEquals(read, reservations.read(fixture.id))
+        assertEquals(active, get(fixture.path))
+        assertEquals(rows, journalRows(fixture))
+    }
+
+    @Test
+    fun `prepared reservations without lineups are isolated and include retired game and cancellation IDs`() {
+        val fixture = fixture()
+        val other = fixture()
+        val empty = SlotReservationsV1(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+        assertEquals(empty, reservations.read(fixture.id))
+        assertEquals(empty, reservations.read(other.id))
+        val pull = eventBody(UUID.randomUUID(), "PULL", fixture.rightPlayers[0])
+        val journal = fixture.matchPath.replace("/v1/", "/v2/") + "/events"
+        response(send("POST", "$journal/batch", batch(0, 0, pull), login, capability = "3"), 201)
+        assertEquals("APPLIED", response(send("POST", "$journal/undo", undo(pull, 1), login,
+            capability = "3"), 200)["outcome"].asText())
+        val canceled = UUID.randomUUID()
+        val active = UUID.randomUUID()
+        val path = "${fixture.matchPath}/announcements"
+        response(send("POST", path, mapOf("id" to canceled, "startedAt" to startedAt), login), 201)
+        response(send("POST", "$path/$canceled/cancel", session = login), 200)
+        response(send("POST", path, mapOf("id" to active, "startedAt" to Instant.now().plusSeconds(1)), login), 201)
+        assertEquals(empty.copy(usedEventIds = listOf(pull.getValue("eventId") as UUID), canceledAnnouncementIds = listOf(canceled)),
+            reservations.read(fixture.id))
+        assertEquals(empty, reservations.read(other.id))
+        assertEquals(null, reservations.read(UUID.randomUUID()))
+        assertEquals(204, send("DELETE", other.matchPath, session = login).statusCode())
+        assertEquals(null, reservations.read(other.id))
+    }
+
+    @Test
     fun `unknown correction changes only the selected role and rejects an exact retry`() {
         val fixture = fixture()
         val (target, teammate) = fixture.leftPlayers
@@ -1050,6 +1159,8 @@ class PointLineupHttpTest {
         val approved = response(send("PUT", "$draftPath/approval", draftBase +
             mapOf("operationId" to UUID.randomUUID(), "expectedDraftRevision" to saved["draftRevision"]),
             login, capability = "4", capture = "unknown-approved-publish"), 200)
+        assertEquals(listOf(pull.getValue("eventId") as UUID, pickup.getValue("eventId") as UUID, marker, goal)
+            .sortedBy(UUID::toString), checkNotNull(reservations.read(fixture.id)).usedEventIds)
         val history = v2.replace("/v2/", "/v3/")
         val before = response(send("GET", history, capability = "4"), 200)
         val rows = journalRows(fixture)

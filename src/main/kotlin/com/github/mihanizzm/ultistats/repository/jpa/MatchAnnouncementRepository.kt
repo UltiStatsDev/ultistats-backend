@@ -51,6 +51,11 @@ class MatchAnnouncementRepository(private val jdbc: JdbcTemplate) {
         )
     }
 
+    fun cancelledIds(matchId: UUID): List<UUID> = jdbc.query(
+        "SELECT id FROM match_announcement_cancellations WHERE match_id = ?",
+        RowMapper { row, _ -> row.getObject("id", UUID::class.java) }, matchId,
+    )
+
     fun findCancelledAt(matchId: UUID, id: UUID): Instant? = jdbc.query(
         "SELECT cancelled_second, cancelled_nano FROM match_announcement_cancellations WHERE match_id = ? AND id = ?",
         RowMapper { row, _ -> Instant.ofEpochSecond(row.getLong("cancelled_second"), row.getLong("cancelled_nano")) },
