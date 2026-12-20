@@ -88,7 +88,7 @@ class VoiceBatchHttpTest : MatchEnginePilotFixture() {
         val schemas = api["components"]["schemas"]
         val actionKinds = setOf("EVENT_BATCH", "UNDO", "POINT_RESULT", "ANNOUNCEMENT_START", "ANNOUNCEMENT_END", "ANNOUNCEMENT_CANCEL")
         assertEquals(actionKinds, schemas["VoiceAction"]["discriminator"]["mapping"].fieldNames().asSequence().toSet())
-        assertEquals(actionKinds, schemas["VoiceCommandReceiptResponse"]["discriminator"]["mapping"].fieldNames().asSequence().toSet())
+        assertEquals(actionKinds + "MENTION_CORRECTION", schemas["VoiceCommandReceiptResponse"]["discriminator"]["mapping"].fieldNames().asSequence().toSet())
         val readSchema = api["paths"]["$route/{captureId}"]["get"]["responses"]["200"]["content"].elements().next()["schema"]["\$ref"]
         assertEquals("#/components/schemas/VoiceCommandReadResponse", readSchema.asText())
         assertEquals("[a-f0-9]{64}", api["components"]["schemas"]["VoiceCommandReadResponse"]["properties"]["requestSha256"]["pattern"].asText())

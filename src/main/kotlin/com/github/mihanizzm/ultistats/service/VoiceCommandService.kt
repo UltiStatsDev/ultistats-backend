@@ -181,9 +181,7 @@ class VoiceCommandService(
                 jdbc.queryForObject("SELECT COUNT(*) FROM voice_command_mentions WHERE match_id=? AND mention_id=?", Int::class.java, matchId, mention.mentionId) != 0
             }) return reject(MatchProblemCode.VOICE_CAPTURE_CONFLICT, "A mention ID was already accepted")
         val captureIds = listOfNotNull(envelope.captureId, envelope.confirmation?.captureId)
-        if (captureIds.any { id -> jdbc.queryForObject(
-                "SELECT COUNT(*) FROM voice_commands WHERE match_id=? AND (capture_id=? OR confirmation_capture_id=?)", Int::class.java, matchId, id, id,
-            ) != 0 }) return reject(MatchProblemCode.VOICE_CAPTURE_CONFLICT, "A capture ID was already accepted")
+        if (captureIds.any { captureIdentityUsed(matchId, it) }) return reject(MatchProblemCode.VOICE_CAPTURE_CONFLICT, "A capture ID was already accepted")
         val context = VoiceBatchValidation(envelope.mentions)
         val action = envelope.action
         val actionLinks: VoiceActionLinks?
@@ -212,11 +210,8 @@ class VoiceCommandService(
             }
         }
         val receipt = mapper.valueToTree<JsonNode>(mapOf("captureId" to envelope.captureId, "actionKind" to action.kind, "result" to result))
-        val order = checkNotNull(jdbc.queryForObject("SELECT COALESCE(MAX(accepted_order),0)+1 FROM voice_commands WHERE match_id=?", Long::class.java, matchId))
-        jdbc.update("""INSERT INTO voice_commands (match_id,capture_id,account_id,transcript,utterance_started_at,action_kind,accepted_order,fingerprint,receipt_json,confirmation_capture_id,confirmation_json,action_links_json)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", matchId, envelope.captureId, accountId, envelope.transcript, envelope.utteranceStartedAt.toString(),
-            action.kind, order, fingerprint, mapper.writeValueAsString(receipt), envelope.confirmation?.captureId,
-            envelope.confirmation?.let(mapper::writeValueAsString), actionLinks?.let(mapper::writeValueAsString))
+        insertAcceptedCapture(matchId, accountId, envelope.captureId, envelope.transcript, envelope.utteranceStartedAt,
+            action.kind, fingerprint, receipt, envelope.confirmation, actionLinks)
         context.eventLinks.forEachIndexed { index, link ->
             jdbc.update("""INSERT INTO voice_command_events (match_id,capture_id,event_id,point_id,ordinal,derived_roles)
                 VALUES (?,?,?,?,?,?)""", matchId, envelope.captureId, link.eventId, link.pointId, index, mapper.writeValueAsString(link.derivedRoles))
@@ -230,6 +225,23 @@ class VoiceCommandService(
                 mapper.writeValueAsString(mention.candidateParticipantIds), link.introducedSlotId)
         }
         return VoiceCommandResult.Accepted(receipt, false)
+    }
+
+    /** Callers hold the match lock; capture and confirmation IDs share one identity namespace. */
+    internal fun captureIdentityUsed(matchId: UUID, id: UUID): Boolean = jdbc.queryForObject(
+        "SELECT COUNT(*) FROM voice_commands WHERE match_id=? AND (capture_id=? OR confirmation_capture_id=?)",
+        Int::class.java, matchId, id, id,
+    ) != 0
+
+    /** The accepted typed action, provenance and receipt commit in the caller's locked transaction. */
+    internal fun insertAcceptedCapture(matchId: UUID, accountId: UUID, captureId: UUID, transcript: String, utteranceStartedAt: Instant,
+                                       kind: String, fingerprint: String, receipt: JsonNode,
+                                       confirmation: VoiceConfirmation? = null, actionLinks: VoiceActionLinks? = null) {
+        val order = checkNotNull(jdbc.queryForObject("SELECT COALESCE(MAX(accepted_order),0)+1 FROM voice_commands WHERE match_id=?", Long::class.java, matchId))
+        jdbc.update("""INSERT INTO voice_commands (match_id,capture_id,account_id,transcript,utterance_started_at,action_kind,accepted_order,fingerprint,receipt_json,confirmation_capture_id,confirmation_json,action_links_json)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", matchId, captureId, accountId, transcript, utteranceStartedAt.toString(),
+            kind, order, fingerprint, mapper.writeValueAsString(receipt), confirmation?.captureId,
+            confirmation?.let(mapper::writeValueAsString), actionLinks?.let(mapper::writeValueAsString))
     }
 
     @Transactional(readOnly = true)
@@ -247,11 +259,29 @@ class VoiceCommandService(
                 "confirmation" to rs.getString("confirmation_json")?.let(mapper::readTree),
                 "actionLinks" to rs.getString("action_links_json")?.let(mapper::readTree))
         }, matchId, captureId).singleOrNull()?.let { row ->
-            val mentions = jdbc.query("""SELECT * FROM voice_command_mentions WHERE match_id=? AND capture_id=? ORDER BY ordinal""", { rs, _ ->
+            val mentions = jdbc.query("""SELECT m.*, e.id AS active_id, r.correction_id, r.target_participant_id,
+                    CASE WHEN m.role='TO' THEN COALESCE(e.to_slot_id,e.to_participant_id)
+                        ELSE COALESCE(e.from_slot_id,e.from_participant_id) END AS current_actor_id
+                FROM voice_command_mentions m
+                LEFT JOIN events e ON e.match_id=m.match_id AND e.id=m.event_id AND e.deleted_at IS NULL
+                LEFT JOIN voice_mention_corrections r ON r.match_id=m.match_id AND r.mention_id=m.mention_id
+                WHERE m.match_id=? AND m.capture_id=? ORDER BY m.ordinal""", { rs, _ ->
+                val correctionId = rs.getObject("correction_id", UUID::class.java)
+                val currentActor = rs.getObject("current_actor_id", UUID::class.java)
+                val originalActor = rs.getObject("actor_id", UUID::class.java)
+                val resolution = VoiceMentionResolution.valueOf(rs.getString("resolution"))
+                val status = when {
+                    rs.getObject("active_id") == null -> VoiceMentionStatus.VOID
+                    resolution !in setOf(VoiceMentionResolution.AMBIGUOUS, VoiceMentionResolution.EXPLICIT_UNKNOWN) -> VoiceMentionStatus.NOT_APPLICABLE
+                    currentActor != (rs.getObject("target_participant_id", UUID::class.java) ?: originalActor) -> VoiceMentionStatus.VOID
+                    correctionId != null -> VoiceMentionStatus.RESOLVED
+                    else -> VoiceMentionStatus.UNRESOLVED
+                }
                 mapOf("mentionId" to rs.getObject("mention_id"), "eventId" to rs.getObject("event_id"), "pointId" to rs.getObject("point_id"),
-                    "rawText" to rs.getString("raw_text"), "resolution" to rs.getString("resolution"), "role" to rs.getString("role"),
-                    "actorId" to rs.getObject("actor_id"), "teamId" to rs.getObject("team_id"), "introducedSlotId" to rs.getObject("introduced_slot_id"),
-                    "candidateParticipantIds" to mapper.readTree(rs.getString("candidates_json")))
+                    "rawText" to rs.getString("raw_text"), "resolution" to resolution.name, "role" to rs.getString("role"),
+                    "actorId" to originalActor, "teamId" to rs.getObject("team_id"), "introducedSlotId" to rs.getObject("introduced_slot_id"),
+                    "candidateParticipantIds" to mapper.readTree(rs.getString("candidates_json")), "currentStatus" to status.name,
+                    "correctionId" to (correctionId ?: com.fasterxml.jackson.databind.node.NullNode.instance))
             }, matchId, captureId)
             val links = jdbc.query("""SELECT * FROM voice_command_events WHERE match_id=? AND capture_id=? ORDER BY ordinal""", { rs, _ ->
                 mapOf("eventId" to rs.getObject("event_id"), "pointId" to rs.getObject("point_id"),

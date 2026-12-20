@@ -5,6 +5,8 @@ import com.github.mihanizzm.ultistats.controller.AnnouncementCancellationRespons
 import com.github.mihanizzm.ultistats.service.VoiceActionLinks
 import com.github.mihanizzm.ultistats.service.VoiceConfirmation
 import com.github.mihanizzm.ultistats.service.VoiceMentionResolution
+import com.github.mihanizzm.ultistats.service.VoiceMentionCorrectionResponse
+import com.github.mihanizzm.ultistats.service.VoiceMentionStatus
 import io.swagger.v3.oas.annotations.media.DiscriminatorMapping
 import com.github.mihanizzm.ultistats.service.VoiceMentionRole
 import io.swagger.v3.oas.annotations.media.Schema
@@ -13,7 +15,7 @@ import java.util.UUID
 
 /** Public schema for the protected voice API's immutable stored receipt. */
 @Schema(oneOf = [VoiceBatchReceiptResponse::class, VoiceUndoReceiptResponse::class, VoicePointResultReceiptResponse::class,
-    VoiceAnnouncementReceiptResponse::class, VoiceAnnouncementCancelReceiptResponse::class],
+    VoiceAnnouncementReceiptResponse::class, VoiceAnnouncementCancelReceiptResponse::class, VoiceMentionCorrectionReceiptResponse::class],
     discriminatorProperty = "actionKind", discriminatorMapping = [
         DiscriminatorMapping(value = "EVENT_BATCH", schema = VoiceBatchReceiptResponse::class),
         DiscriminatorMapping(value = "UNDO", schema = VoiceUndoReceiptResponse::class),
@@ -21,6 +23,7 @@ import java.util.UUID
         DiscriminatorMapping(value = "ANNOUNCEMENT_START", schema = VoiceAnnouncementReceiptResponse::class),
         DiscriminatorMapping(value = "ANNOUNCEMENT_END", schema = VoiceAnnouncementReceiptResponse::class),
         DiscriminatorMapping(value = "ANNOUNCEMENT_CANCEL", schema = VoiceAnnouncementCancelReceiptResponse::class),
+        DiscriminatorMapping(value = "MENTION_CORRECTION", schema = VoiceMentionCorrectionReceiptResponse::class),
     ])
 sealed interface VoiceCommandReceiptResponse
 
@@ -54,6 +57,12 @@ data class VoiceAnnouncementCancelReceiptResponse(
     val result: AnnouncementCancellationResponse,
 ) : VoiceCommandReceiptResponse
 
+data class VoiceMentionCorrectionReceiptResponse(
+    val captureId: UUID,
+    @field:Schema(allowableValues = ["MENTION_CORRECTION"]) val actionKind: String,
+    val result: VoiceMentionCorrectionResponse,
+) : VoiceCommandReceiptResponse
+
 data class VoiceEventLinkResponse(val eventId: UUID, val pointId: UUID, val derivedRoles: Set<VoiceMentionRole>)
 
 data class VoiceMentionLinkResponse(
@@ -67,6 +76,9 @@ data class VoiceMentionLinkResponse(
     val teamId: UUID,
     val introducedSlotId: UUID?,
     val candidateParticipantIds: List<UUID>,
+    val currentStatus: VoiceMentionStatus,
+    @field:Schema(requiredMode = Schema.RequiredMode.REQUIRED, types = ["string", "null"], format = "uuid")
+    val correctionId: UUID?,
 )
 
 data class VoiceCommandReadResponse(
@@ -75,7 +87,7 @@ data class VoiceCommandReadResponse(
     val transcript: String,
     val utteranceStartedAt: Instant,
     val acceptedOrder: Long,
-    @field:Schema(description = "Lowercase SHA-256 of the exact accepted UTF-8 POST body", pattern = "[a-f0-9]{64}")
+    @field:Schema(description = "Lowercase SHA-256 of the exact accepted UTF-8 command body", pattern = "[a-f0-9]{64}")
     val requestSha256: String,
     val receipt: VoiceCommandReceiptResponse,
     val confirmation: VoiceConfirmation?,

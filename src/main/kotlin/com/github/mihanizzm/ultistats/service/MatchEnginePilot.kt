@@ -33,6 +33,8 @@ internal data class PilotOpening(
 
 internal fun interface PilotRules {
     fun open(input: PilotOpening, committed: List<StoredEvent>): PilotBatch?
+    fun validatesCorrection(input: PilotOpening, original: List<StoredEvent>, proposed: List<StoredEvent>,
+                            changes: List<VoiceRoleChange>): Boolean? = null
 }
 
 internal fun interface PilotBatch {
@@ -115,6 +117,32 @@ class MatchEnginePilot internal constructor(
     internal fun open(
         match: Match, journal: ConfirmedJournal?, committed: List<StoredEvent>, actors: EventActorSnapshot?,
     ): PilotBatch? {
+        val input = opening(match, journal, committed, actors) ?: return null
+        return try {
+            rules.ifAvailable?.open(input, committed)
+        } catch (_: Exception) {
+            log.warn("match-engine-pilot could not restore the opening state")
+            null
+        }
+    }
+
+    internal fun validatesCorrection(
+        match: Match, journal: ConfirmedJournal?, original: List<StoredEvent>, proposed: List<StoredEvent>,
+        actors: EventActorSnapshot, changes: List<VoiceRoleChange>,
+    ): Boolean? {
+        if (!authoritative) return null
+        val input = opening(match, journal, original, actors) ?: return null
+        return try {
+            rules.ifAvailable?.validatesCorrection(input, original, proposed, changes)
+        } catch (_: Exception) {
+            log.warn("match-engine could not validate the linked correction")
+            null
+        }
+    }
+
+    private fun opening(
+        match: Match, journal: ConfirmedJournal?, committed: List<StoredEvent>, actors: EventActorSnapshot?,
+    ): PilotOpening? {
         val lineups = journal?.shadowLineups.orEmpty()
         if (!fullMatch) {
             val lineup = lineups[PointTimeline.pointId(match.id, null)] ?: return null
@@ -132,14 +160,8 @@ class MatchEnginePilot internal constructor(
         val pulling = if (authoritative) match.firstPullingTeamId else requireNotNull(pullingTeam)
         if (pulling != null && pulling !in teams) return null
         val startedAt = match.effectiveStartedAt ?: return null
-        val input = PilotOpening(pulling, teams, roster, match.id, fullMatch,
+        return PilotOpening(pulling, teams, roster, match.id, fullMatch,
             lineups, unknown, journal?.shadowIntroducedSlots.orEmpty(), startedAt)
-        return try {
-            rules.ifAvailable?.open(input, committed)
-        } catch (_: Exception) {
-            log.warn("match-engine-pilot could not restore the opening state")
-            null
-        }
     }
 
     internal fun decide(

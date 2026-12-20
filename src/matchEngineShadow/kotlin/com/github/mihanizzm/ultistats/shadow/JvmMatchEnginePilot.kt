@@ -24,6 +24,10 @@ import org.ultistats.engine.apply
 import org.ultistats.engine.eligible
 import com.github.mihanizzm.ultistats.service.VoiceRoleEligibility
 import com.github.mihanizzm.ultistats.service.VoiceMentionRole
+import com.github.mihanizzm.ultistats.service.VoiceRoleChange
+import org.ultistats.engine.MatchState
+import org.ultistats.engine.ReplayResult
+import org.ultistats.engine.replayEvent
 import com.github.mihanizzm.ultistats.model.events.EventType
 import com.github.mihanizzm.ultistats.model.events.OnePlayerEvent
 import com.github.mihanizzm.ultistats.model.events.TwoPlayerEvent
@@ -35,23 +39,78 @@ import java.util.UUID
 
 @Component
 internal class JvmMatchEnginePilot : PilotRules {
-    override fun open(input: PilotOpening, committed: List<StoredEvent>): PilotBatch? {
+    override fun open(input: PilotOpening, committed: List<StoredEvent>): PilotBatch? = reconstruct(input, committed)
+
+    override fun validatesCorrection(input: PilotOpening, original: List<StoredEvent>, proposed: List<StoredEvent>,
+                                     changes: List<VoiceRoleChange>): Boolean {
+        val before = trace(input, original) ?: return false
+        val after = trace(input, proposed) ?: return false
+        if (before.keys != after.keys) return false
+        val byEvent = changes.groupBy { it.eventId }
+        val anchor = changes.firstOrNull() ?: return false
+        fun sameHolder(old: MatchState, new: MatchState) = old.holder == new.holder ||
+            old.holder?.value == anchor.previousActorId.toString() && new.holder?.value == anchor.actorId.toString()
+        return before.all { (seed, baseline) ->
+            val candidate = after.getValue(seed)
+            baseline.size == candidate.size && baseline.indices.all { i ->
+                val a = baseline[i]
+                val b = candidate[i]
+                val event = original[i]
+                val changed = byEvent[event.id].orEmpty()
+                a.eventId == event.id && b.eventId == event.id &&
+                    samePosition(a.before, b.before) && samePosition(a.result.transition.state, b.result.transition.state) &&
+                    sameHolder(a.before, b.before) && sameHolder(a.result.transition.state, b.result.transition.state) &&
+                    (b.result.discrepancy == null || b.result.discrepancy == a.result.discrepancy) &&
+                    (b.result.warning == null || b.result.warning == a.result.warning) &&
+                    changed.all { change ->
+                        change.previousActorId in a.roles.candidates[change.role].orEmpty() &&
+                            change.actorId in b.roles.candidates[change.role].orEmpty()
+                    } && (event.event.type != EventType.PULL || changed.isNotEmpty() ||
+                    ((event.event as OnePlayerEvent).participant in a.roles.candidates[VoiceMentionRole.PARTICIPANT].orEmpty()) ==
+                    (event.event.participant in b.roles.candidates[VoiceMentionRole.PARTICIPANT].orEmpty()))
+            }
+        }
+    }
+
+    private fun trace(input: PilotOpening, rows: List<StoredEvent>): Map<UUID, List<CorrectionReplayStep>>? {
+        val traces = mutableMapOf<UUID, MutableList<CorrectionReplayStep>>()
+        val batch = reconstruct(input, rows) { seed, step -> traces.getOrPut(seed, ::mutableListOf).add(step) } ?: return null
+        val seeds = when (batch) {
+            is LockedRallies -> setOf(batch.firstPullingTeam)
+            is LegacyOpeningRallies -> batch.survivingSeeds()
+            else -> return null
+        }
+        return traces.filterKeys { it in seeds }.takeIf { it.keys == seeds }
+    }
+
+    private fun reconstruct(input: PilotOpening, committed: List<StoredEvent>,
+                            observe: ((UUID, CorrectionReplayStep) -> Unit)? = null): PilotBatch? {
         val committedIds = committed.mapTo(mutableSetOf()) { it.id }
         val fixedSide = input.pullingTeam
         if (fixedSide != null) {
-            val batch = LockedRallies(input, fixedSide, committedIds)
+            val batch = LockedRallies(input, fixedSide, committedIds, observe)
             return batch.takeIf { committed.all(it::replay) }
         }
-        val batch = LegacyOpeningRallies(input, committedIds)
+        val batch = LegacyOpeningRallies(input, committedIds, observe)
         return batch.takeIf { committed.all(it::replay) }
     }
+
+    private fun samePosition(a: MatchState, b: MatchState): Boolean =
+        a.firstPullingTeam == b.firstPullingTeam && a.boundary == b.boundary && a.phase == b.phase &&
+            a.pointEnded == b.pointEnded && a.score == b.score && a.timeout == b.timeout &&
+            a.receivingTeam == b.receivingTeam && a.pickupTeam == b.pickupTeam && a.possession == b.possession &&
+            a.lineupStatus == b.lineupStatus && a.lineupVersion == b.lineupVersion && a.activeLineup == b.activeLineup &&
+            a.temporarySlots == b.temporarySlots && a.startedAt == b.startedAt && a.latestOccurredAt == b.latestOccurredAt &&
+            a.eventTimesComplete == b.eventTimesComplete && a.hasOpenStandaloneAnnouncement == b.hasOpenStandaloneAnnouncement
 }
 
 private enum class OpeningEvidence { INITIAL, HALFTIME }
 
 /** The opening team is unknowable for some older journals until a decisive PULL. */
-private class LegacyOpeningRallies(input: PilotOpening, committedIds: Set<UUID>) : PilotBatch {
-    private var branches = input.teams.sorted().map { LockedRallies(input, it, committedIds) }
+private class LegacyOpeningRallies(input: PilotOpening, committedIds: Set<UUID>,
+                                  observe: ((UUID, CorrectionReplayStep) -> Unit)?) : PilotBatch {
+    private var branches = input.teams.sorted().map { LockedRallies(input, it, committedIds, observe) }
+    fun survivingSeeds(): Set<UUID> = branches.mapTo(mutableSetOf()) { it.firstPullingTeam }
     private val actorTeams = input.roster + input.unknownTeams +
         input.lineups.values.flatMap { lineup ->
             lineup.teams.flatMap { team ->
@@ -125,6 +184,7 @@ private class LockedRallies(
     private val input: PilotOpening,
     val firstPullingTeam: UUID,
     committedIds: Set<UUID>,
+    private val observeReplay: ((UUID, CorrectionReplayStep) -> Unit)? = null,
 ) : PilotBatch {
     private val pulling = TeamId(firstPullingTeam.toString())
     private val receiving = TeamId(input.teams.single { it != firstPullingTeam }.toString())
@@ -150,7 +210,12 @@ private class LockedRallies(
     fun replay(stored: StoredEvent): Boolean {
         if (!observeLineup(committedIntroductions[stored.id])) return false
         val event = stored.engineEvent(state)
-        val result = if (input.fullMatch) replayStoredEvent(state, event).transition else record(stored)
+        val result = if (input.fullMatch) {
+            val replay = replayEvent(state, event)
+            observeReplay?.invoke(firstPullingTeam, CorrectionReplayStep(stored.id, state,
+                voiceRoles(stored, committedIntroductions[stored.id]), replay))
+            replay.transition
+        } else record(stored)
         state = (result as? Transition.Applied)?.state ?: return false
         return true
     }
@@ -181,7 +246,7 @@ private class LockedRallies(
             EventType.BRICK -> mapOf(VoiceMentionRole.PARTICIPANT to available.brickPlayers.ids())
             EventType.INCOMPLETE_PASS -> mapOf(VoiceMentionRole.PARTICIPANT to holder)
             EventType.PASS, EventType.GOAL -> mapOf(VoiceMentionRole.FROM to holder, VoiceMentionRole.TO to available.eligibleReceivers.ids())
-            EventType.BLOCK, EventType.INTERCEPTION, EventType.CALLAHAN -> mapOf(VoiceMentionRole.FROM to holder, VoiceMentionRole.TO to available.eligibleDefenders.ids())
+            EventType.BLOCK, EventType.BLOCK_MARKER, EventType.BLOCK_FIELD, EventType.INTERCEPTION, EventType.CALLAHAN -> mapOf(VoiceMentionRole.FROM to holder, VoiceMentionRole.TO to available.eligibleDefenders.ids())
             EventType.PLAYER_SUBSTITUTION -> {
                 val event = candidate.event as TwoPlayerEvent
                 val outgoing = event.fromParticipant.participant()
@@ -198,7 +263,8 @@ private class LockedRallies(
         }
         val derived = when (candidate.event.type) {
             EventType.BRICK, EventType.INCOMPLETE_PASS -> setOf(VoiceMentionRole.PARTICIPANT)
-            EventType.PASS, EventType.GOAL, EventType.BLOCK, EventType.INTERCEPTION, EventType.CALLAHAN -> setOf(VoiceMentionRole.FROM)
+            EventType.PASS, EventType.GOAL, EventType.BLOCK, EventType.BLOCK_MARKER, EventType.BLOCK_FIELD,
+            EventType.INTERCEPTION, EventType.CALLAHAN -> setOf(VoiceMentionRole.FROM)
             else -> emptySet()
         }
         return VoiceRoleEligibility(roles, derived)
@@ -279,3 +345,6 @@ private class LockedRallies(
     private fun Map<UUID, UUID>.engineTeams() =
         map { (actor, team) -> actor.participant() to TeamId(team.toString()) }.toMap()
 }
+
+private data class CorrectionReplayStep(val eventId: UUID, val before: MatchState, val roles: VoiceRoleEligibility,
+                                        val result: ReplayResult)

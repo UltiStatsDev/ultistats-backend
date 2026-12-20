@@ -55,6 +55,7 @@ class AuthSurfacePolicyImpl(private val matches: MatchService) : AuthSurfacePoli
         rule("GET", "/api/v1/matches/{matchId}/voice-commands", AuthPermission.SPORTS_WRITE),
         rule("GET", "/api/v1/matches/{matchId}/voice-commands/{captureId}", AuthPermission.SPORTS_WRITE),
         rule("POST", "/api/v1/matches/{matchId}/voice-commands", AuthPermission.SPORTS_WRITE),
+        rule("PUT", "/api/v2/matches/{matchId}/voice-mentions/{mentionId}/correction", AuthPermission.SPORTS_WRITE),
         rule("GET", "/api/v1/matches/{matchId}/events"),
         rule("GET", "/api/v1/matches/{matchId}/events/{eventId}"),
         rule("POST", "/api/v1/matches/{matchId}/events", AuthPermission.SPORTS_WRITE),
