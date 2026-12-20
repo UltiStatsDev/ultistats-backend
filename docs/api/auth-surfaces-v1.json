@@ -157,6 +157,15 @@
       "line": 60
     },
     {
+      "method": "PUT",
+      "path": "/api/v2/matches/{matchId}/voice-mentions/{mentionId}/correction",
+      "policy": "SPORTS_WRITE",
+      "owner": "enforcement",
+      "source": "src/main/kotlin/com/github/mihanizzm/ultistats/controller/VoiceMentionCorrectionController.kt",
+      "line": 31,
+      "notes": "Authenticated exact linked mention correction; CSRF and no-store receipt."
+    },
+    {
       "method": "POST",
       "path": "/api/v1/matches/{matchId}/voice-commands",
       "policy": "SPORTS_WRITE",

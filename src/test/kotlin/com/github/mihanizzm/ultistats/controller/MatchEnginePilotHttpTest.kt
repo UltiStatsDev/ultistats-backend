@@ -146,7 +146,8 @@ abstract class MatchEnginePilotFixture {
         val publisher = if (body == null) HttpRequest.BodyPublishers.noBody()
         else {
             request.header("Content-Type", "application/json")
-            HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body))
+            if (body is ByteArray) HttpRequest.BodyPublishers.ofByteArray(body)
+            else HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body))
         }
         return http.send(request.method(method, publisher).build(), HttpResponse.BodyHandlers.ofString())
     }
