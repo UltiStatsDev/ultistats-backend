@@ -116,6 +116,7 @@ class EventServiceImpl(
     @Transactional
     override fun putPointResult(
         matchId: UUID, pointId: UUID, request: PutPointResultRequest, client: PointLineupClient, engineVersion: String?,
+        occurredAt: Instant?,
     ): MatchCommandResult<PointResultResponse> {
         if (!client.supportsPointResults) throw PointResultClientRequiredException()
         val match = matchService.getForUpdate(matchId) ?: return MatchCommandResult.NotFound
@@ -129,7 +130,8 @@ class EventServiceImpl(
         if (revision < 0 || sequence !in 0..Int.MAX_VALUE.toLong()) {
             return invalid("Nonnegative event log revision and sequence number are required")
         }
-        val fingerprint = sha256("point-result:v1|$pointId|$teamId|$revision|$sequence")
+        val fingerprint = sha256(if (occurredAt == null) "point-result:v1|$pointId|$teamId|$revision|$sequence"
+            else "point-result:v2|$pointId|$teamId|$revision|$sequence|$occurredAt")
         eventRepository.findById(id).orElse(null)?.let { existing ->
             if (existing.matchId == matchId && existing.eventType == EventType.POINT_RESULT &&
                 existing.deletedAt == null && existing.creationFingerprint == fingerprint
@@ -159,7 +161,7 @@ class EventServiceImpl(
             return conflict(MatchProblemCode.POINT_RESULT_CONFLICT, "Only the current point can receive a result")
         }
         if (!eventFactory.hasTeam(matchId, teamId)) return invalid("The scoring team is not in this match")
-        val event = TeamEvent(teamId, clock.instant(), EventType.POINT_RESULT)
+        val event = TeamEvent(teamId, occurredAt ?: clock.instant(), EventType.POINT_RESULT)
         val pending = PendingEvent(id, event, requestFingerprint = fingerprint)
         val actors = if (enginePilot.selectsFullMatch(matchId)) eventFactory.actorSnapshot(matchId) else null
         return when (val appended = appendLocked(match, listOf(pending), active, actors, AppendRoute.POINT_RESULT)) {

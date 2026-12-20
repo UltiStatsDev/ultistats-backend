@@ -14,6 +14,7 @@ import com.github.mihanizzm.ultistats.model.events.StoredEvent
 import com.github.mihanizzm.ultistats.service.result.EventCommandResult
 import com.github.mihanizzm.ultistats.service.result.MatchCommandResult
 import java.util.UUID
+import java.time.Instant
 
 interface EventService {
     fun undo(
@@ -27,6 +28,7 @@ interface EventService {
     ): EventBatchResult
     fun putPointResult(
         matchId: UUID, pointId: UUID, request: PutPointResultRequest, client: PointLineupClient, engineVersion: String? = null,
+        occurredAt: Instant? = null,
     ): MatchCommandResult<PointResultResponse>
 
     fun snapshot(matchId: UUID, client: PointLineupClient = PointLineupClient.LEGACY, appendOnly: Boolean = false): EventLogResponse?

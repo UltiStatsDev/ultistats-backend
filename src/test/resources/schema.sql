@@ -407,3 +407,7 @@ CREATE TABLE voice_command_mentions (
     UNIQUE (match_id, capture_id, ordinal),
     FOREIGN KEY (match_id, capture_id, event_id) REFERENCES voice_command_events(match_id, capture_id, event_id) ON DELETE CASCADE
 );
+ALTER TABLE voice_commands ADD COLUMN confirmation_capture_id UUID;
+ALTER TABLE voice_commands ADD COLUMN confirmation_json TEXT;
+ALTER TABLE voice_commands ADD COLUMN action_links_json TEXT;
+ALTER TABLE voice_commands ADD CONSTRAINT voice_confirmation_unique UNIQUE (match_id, confirmation_capture_id);
