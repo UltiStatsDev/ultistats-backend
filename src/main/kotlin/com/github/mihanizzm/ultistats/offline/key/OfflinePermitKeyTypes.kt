@@ -44,6 +44,7 @@ data class OfflinePermitKeyMetadata(
 )
 
 class OfflinePermitProof(val keyId: UUID, val compactJws: String) {
+    @field:Schema(allowableValues = ["ES256"], requiredMode = Schema.RequiredMode.REQUIRED)
     val algorithm: String = "ES256"
 }
 

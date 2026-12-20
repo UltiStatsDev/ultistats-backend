@@ -9,6 +9,7 @@ import com.github.mihanizzm.ultistats.offline.key.OfflinePermitKeyService
 import com.github.mihanizzm.ultistats.offline.key.OfflinePermitKeyStatus
 import com.github.mihanizzm.ultistats.offline.key.OfflinePermitVerificationKey
 import com.github.mihanizzm.ultistats.service.MatchEnginePilot
+import com.github.mihanizzm.ultistats.service.PreparedPermitProtocol
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.media.Content
 import io.swagger.v3.oas.annotations.media.Schema
@@ -68,17 +69,13 @@ class OfflinePreparationMetadataController(
         } catch (_: DataAccessException) {
             throw AuthProblem(503, OfflinePermitKeyCode.OFFLINE_PERMIT_KEY_UNAVAILABLE.name)
         }
-        val manifestId = environment.getProperty("app.offline-preparation.app-manifest-id", "").takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+        val manifestId = PreparedPermitProtocol.approvedManifestId(environment)
         val engineVersion = engine.authoritativeVersion()
-        val ready = keyring.status == OfflinePermitKeyStatus.READY && manifestId != null && engineVersion == PREPARED_ENGINE_VERSION
+        val ready = keyring.status == OfflinePermitKeyStatus.READY && manifestId != null && engineVersion == PreparedPermitProtocol.ENGINE_VERSION
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
             OfflinePreparationMetadata(keyring.installationId, origins.secureOrigin(), keyring.status, keyring.generation,
-                keyring.activeKeyId, keyring.verificationKeys, manifestId, engineVersion, PROTOCOL_VERSION, ready),
+                keyring.activeKeyId, keyring.verificationKeys, manifestId, engineVersion, PreparedPermitProtocol.VERSION, ready),
         )
     }
 
-    private companion object {
-        const val PROTOCOL_VERSION = 1
-        const val PREPARED_ENGINE_VERSION = "0.6.0"
-    }
 }

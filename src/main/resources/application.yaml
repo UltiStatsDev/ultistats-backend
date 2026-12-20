@@ -61,6 +61,7 @@ app:
   offline-preparation:
     enabled: ${APP_OFFLINE_PREPARATION_ENABLED:false}
     app-manifest-id: ${APP_OFFLINE_PREPARATION_APP_MANIFEST_ID:}
+    capture-hours: ${APP_OFFLINE_PREPARATION_CAPTURE_HOURS:24}
   offline-permit:
     key-file: ${APP_OFFLINE_PERMIT_KEY_FILE:}
   obs:
