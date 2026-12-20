@@ -1523,6 +1523,28 @@ class PointLineupHttpTest {
         }
     }
 
+    protected fun verifyMatchDeletionLockOrder(deleteFirst: Boolean) {
+        val fixture = fixture()
+        val journal = fixture.matchPath.replace("/v1/", "/v2/") + "/events"
+        val pull = eventBody(UUID.randomUUID(), "PULL", fixture.rightPlayers[0])
+        val deletion = { send("DELETE", fixture.matchPath, session = login) }
+        val gameplay = { send("POST", "$journal/batch", batch(0, 0, pull), login, capability = "4") }
+        val (ahead, behind) = if (deleteFirst) orderedMatchRequests(fixture.id, deletion, gameplay)
+            else orderedMatchRequests(fixture.id, gameplay, deletion)
+        assertEquals(204, (if (deleteFirst) ahead else behind).statusCode())
+        assertEquals(if (deleteFirst) 404 else 201, (if (deleteFirst) behind else ahead).statusCode())
+        assertEquals(404, send("GET", fixture.matchPath).statusCode())
+        assertEquals(if (deleteFirst) 0 else 1, jdbc.queryForObject(
+            "SELECT COUNT(*) FROM events WHERE match_id = ?", Int::class.java, fixture.id,
+        ))
+        assertEquals(0, jdbc.queryForObject(
+            "SELECT COUNT(*) FROM events WHERE match_id = ? AND deleted_at IS NULL", Int::class.java, fixture.id,
+        ))
+        assertEquals(if (deleteFirst) 0L else 1L, jdbc.queryForObject(
+            "SELECT event_log_revision FROM matches WHERE id = ?", Long::class.java, fixture.id,
+        ))
+    }
+
     private fun orderedMatchRequests(
         matchId: UUID, first: () -> HttpResponse<String>, second: () -> HttpResponse<String>,
     ): Pair<HttpResponse<String>, HttpResponse<String>> {
@@ -3450,6 +3472,11 @@ class PointLineupHttpTest {
 @ActiveProfiles("postgres-list", inheritProfiles = false)
 @EnabledIfEnvironmentVariable(named = "TEST_POSTGRES_URL", matches = ".+")
 class PointLineupPostgresTest : PointLineupHttpTest() {
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `match deletion and gameplay batch serialize in both lock orders`(deleteFirst: Boolean) =
+        verifyMatchDeletionLockOrder(deleteFirst)
+
     @ParameterizedTest
     @CsvSource("true, PULL", "false, PULL", "true, GOAL", "false, GOAL")
     fun `quick result and gameplay batch serialize through the same CAS`(resultFirst: Boolean, type: String) =

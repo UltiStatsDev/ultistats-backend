@@ -137,7 +137,7 @@ class MatchServiceImpl(
 
     @Transactional
     override fun delete(matchId: UUID) {
-        get(matchId)?.let {
+        getForUpdate(matchId)?.hydrate(includeEvents = true)?.let {
             val deletedAt = Instant.now()
             eventRepository.findAllByMatchIdAndDeletedAtIsNull(matchId).forEach { event ->
                 eventRepository.save(event.copy(deletedAt = deletedAt))

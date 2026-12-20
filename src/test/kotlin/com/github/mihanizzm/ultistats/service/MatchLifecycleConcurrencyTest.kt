@@ -13,10 +13,13 @@ import com.github.mihanizzm.ultistats.validation.match.MatchProblemCode
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.transaction.support.TransactionTemplate
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -36,6 +39,51 @@ class MatchLifecycleConcurrencyTest {
 
     @Autowired
     lateinit var eventService: EventService
+
+    @Autowired
+    lateinit var jdbc: JdbcTemplate
+
+    @Autowired
+    lateinit var transaction: TransactionTemplate
+
+    @Test
+    fun `deleting a match waits for the locked journal write`() {
+        val matchId = createPlannedMatch()
+        assertIs<MatchCommandResult.Success<Match>>(matchService.startMatch(matchId, MATCH_STARTED_AT))
+        val puller = matchService.getOrThrow(matchId).participantsByTeam.values.first().first().participantId
+        val executor = Executors.newSingleThreadExecutor()
+        lateinit var deletion: Future<*>
+
+        try {
+            transaction.executeWithoutResult {
+                checkNotNull(matchService.getForUpdate(matchId))
+                deletion = executor.submit { matchService.delete(matchId) }
+                // The old delete reads the empty journal then blocks on UPDATE of the match.
+                // The correct delete waits on the match lock before reading the journal.
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.sessions " +
+                        "WHERE session_state = 'BLOCKED' AND LOWER(executing_statement) LIKE '%matches%'",
+                    Int::class.java,
+                ) == 0) {
+                    check(!deletion.isDone && System.nanoTime() < deadline) { "Delete did not wait for the match lock" }
+                    Thread.sleep(10)
+                }
+                val appended = eventService.create(OnePlayerEvent(puller, EVENT_AT, EventType.PULL), matchId)
+                assertIs<EventCommandResult.Success>(appended)
+            }
+            deletion.get(FUTURE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            assertNull(matchService.get(matchId))
+            assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM events WHERE match_id = ?", Int::class.java, matchId))
+            assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM events WHERE match_id = ? AND deleted_at IS NULL", Int::class.java, matchId,
+            ))
+            assertEquals(1L, jdbc.queryForObject("SELECT event_log_revision FROM matches WHERE id = ?", Long::class.java, matchId))
+        } finally {
+            executor.shutdownNow()
+            assertTrue(executor.awaitTermination(EXECUTOR_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+        }
+    }
 
     @Test
     fun `одновременный старт матча сериализуется`() {
