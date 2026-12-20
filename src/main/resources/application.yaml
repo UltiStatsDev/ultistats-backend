@@ -58,6 +58,10 @@ server:
     max-swallow-size: 12MB
 
 app:
+  offline-preparation:
+    enabled: ${APP_OFFLINE_PREPARATION_ENABLED:false}
+  offline-permit:
+    key-file: ${APP_OFFLINE_PERMIT_KEY_FILE:}
   obs:
     source-key-file: ${APP_OBS_SOURCE_KEY_FILE:}
   storage:
