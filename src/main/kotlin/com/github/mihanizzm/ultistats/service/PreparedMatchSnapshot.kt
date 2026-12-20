@@ -25,6 +25,7 @@ import com.github.mihanizzm.ultistats.repository.jpa.PointCompletionApprovalRepo
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataEventRepository
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataMatchParticipantRepository
 import com.github.mihanizzm.ultistats.repository.jpa.SpringDataMatchTeamRepository
+import io.swagger.v3.oas.annotations.media.Schema
 import jakarta.persistence.EntityManager
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -36,8 +37,11 @@ internal data class PreparedPositionV1(
     val status: MatchStatus,
     val logRevision: Long,
     val lastSequenceNumber: Int,
+    @field:Schema(requiredMode = Schema.RequiredMode.REQUIRED, types = ["string", "null"], format = "uuid")
     val activeTailId: UUID?,
+    @field:Schema(requiredMode = Schema.RequiredMode.REQUIRED, types = ["string", "null"], format = "uuid")
     val pointId: UUID?,
+    @field:Schema(requiredMode = Schema.RequiredMode.REQUIRED, types = ["integer", "null"], format = "int64")
     val lineupRevision: Long?,
     val stateFingerprint: String,
 )

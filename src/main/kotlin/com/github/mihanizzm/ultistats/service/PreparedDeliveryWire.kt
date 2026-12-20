@@ -1,0 +1,148 @@
+package com.github.mihanizzm.ultistats.service
+
+import com.fasterxml.jackson.annotation.JsonInclude
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.github.mihanizzm.ultistats.dto.request.*
+import com.github.mihanizzm.ultistats.dto.response.EventLogResponse
+import com.github.mihanizzm.ultistats.dto.response.MatchResponse
+import com.github.mihanizzm.ultistats.model.MatchStatus
+import com.github.mihanizzm.ultistats.offline.PreparedCanonicalJson
+import io.swagger.v3.oas.annotations.media.Schema
+import io.swagger.v3.oas.annotations.media.DiscriminatorMapping
+import org.springframework.http.HttpStatus
+import org.springframework.stereotype.Component
+import java.time.Instant
+import java.util.UUID
+
+internal const val PREPARED_MAX_COUNTER = 9007199254740991L
+
+internal data class PreparedCommandV1(
+    val preparationId: UUID, val commandId: UUID, val ordinal: Long,
+    @field:Schema(requiredMode = Schema.RequiredMode.REQUIRED, types = ["string", "null"], format = "uuid") val predecessor: UUID?,
+    val expected: PreparedPositionV1, val capturedAt: Instant, val protocolVersion: Int,
+    val engineVersion: String, val pointLineupCapability: Int, val action: PreparedDeliveryAction,
+)
+
+@Schema(oneOf = [PreparedStart::class, PreparedBatch::class, PreparedEnd::class], discriminatorProperty = "kind", discriminatorMapping = [
+    DiscriminatorMapping(value = "START", schema = PreparedStart::class), DiscriminatorMapping(value = "EVENT_BATCH", schema = PreparedBatch::class),
+    DiscriminatorMapping(value = "END", schema = PreparedEnd::class),
+])
+internal sealed interface PreparedDeliveryAction { val kind: PreparedActionKind }
+internal data class PreparedStart(val timestamp: Instant, val firstPullingTeamId: UUID) : PreparedDeliveryAction {
+    @get:Schema(allowableValues = ["START"]) override val kind = PreparedActionKind.START
+}
+internal data class PreparedBatch(val body: CreateEventBatchRequest) : PreparedDeliveryAction {
+    @get:Schema(allowableValues = ["EVENT_BATCH"]) override val kind = PreparedActionKind.EVENT_BATCH
+}
+// Recognized future kinds cannot dispatch in this leaf. Keep the identity so an accepted
+// command ID with a changed action still reaches the immutable-receipt conflict check.
+internal data class PreparedUnavailableAction(override val kind: PreparedActionKind) : PreparedDeliveryAction
+internal data class PreparedEnd(val timestamp: Instant) : PreparedDeliveryAction {
+    @get:Schema(allowableValues = ["END"]) override val kind = PreparedActionKind.END
+}
+
+@JsonInclude(JsonInclude.Include.NON_NULL)
+internal data class PreparedCanonicalLinks(
+    val eventIds: List<UUID>? = null, val pointId: UUID? = null, val nextPointId: UUID? = null,
+    val startTimestamp: Instant? = null, val endTimestamp: Instant? = null,
+    val announcementId: UUID? = null, val announcementEndedAt: Instant? = null,
+)
+internal data class PreparedReceiptV1(
+    val preparationId: UUID, val commandId: UUID, val ordinal: Long,
+    @field:Schema(requiredMode = Schema.RequiredMode.REQUIRED, types = ["string", "null"], format = "uuid") val predecessor: UUID?,
+    val actionKind: PreparedActionKind, val requestFingerprint: String, val committedAt: Instant,
+    @field:Schema(oneOf = [MatchResponse::class, EventLogResponse::class]) val result: Any,
+    val after: PreparedPositionV1, val canonicalLinks: PreparedCanonicalLinks,
+)
+internal data class PreparedHeadV1(val ordinal: Long,
+    @field:Schema(requiredMode = Schema.RequiredMode.REQUIRED, types = ["string", "null"], format = "uuid") val commandId: UUID?, val stateFingerprint: String)
+internal data class PreparedResumeRequest(val requestId: UUID, val preparationId: UUID, val browserProfileId: UUID, val expectedHead: PreparedHeadV1)
+internal data class PreparedResumeResponse(val preparationId: UUID, val head: PreparedHeadV1, val position: PreparedPositionV1)
+
+@Component
+internal class PreparedDeliveryWire(private val mapper: ObjectMapper) {
+    fun command(bytes: ByteArray): PreparedCommandV1 = decode(bytes) { root ->
+        root.fieldsExactly("preparationId", "commandId", "ordinal", "predecessor", "expected", "capturedAt",
+            "protocolVersion", "engineVersion", "pointLineupCapability", "action")
+        val expected = root["expected"]
+        expected.fieldsExactly("status", "logRevision", "lastSequenceNumber", "activeTailId", "pointId", "lineupRevision", "stateFingerprint")
+        val position = PreparedPositionV1(MatchStatus.valueOf(expected["status"].text()), expected["logRevision"].number(),
+            expected["lastSequenceNumber"].int(), expected["activeTailId"].uuidOrNull(), expected["pointId"].uuidOrNull(),
+            expected["lineupRevision"].takeUnless(JsonNode::isNull)?.number(), expected["stateFingerprint"].digest())
+        PreparedCommandV1(root["preparationId"].uuid(), root["commandId"].uuid(), root["ordinal"].number().also { require(it > 0) },
+            root["predecessor"].uuidOrNull(), position, root["capturedAt"].instant(), root["protocolVersion"].int(),
+            root["engineVersion"].text().also { require(it.length in 1..32) }, root["pointLineupCapability"].int(), action(root["action"]))
+    }
+
+    fun resume(bytes: ByteArray): PreparedResumeRequest = decode(bytes) { root ->
+        root.fieldsExactly("requestId", "preparationId", "browserProfileId", "expectedHead")
+        val head = root["expectedHead"]
+        head.fieldsExactly("ordinal", "commandId", "stateFingerprint")
+        val expected = PreparedHeadV1(head["ordinal"].number(), head["commandId"].uuidOrNull(), head["stateFingerprint"].digest())
+        require((expected.ordinal == 0L) == (expected.commandId == null))
+        PreparedResumeRequest(root["requestId"].uuid(), root["preparationId"].uuid(), root["browserProfileId"].uuid(), expected)
+    }
+
+    private fun action(node: JsonNode): PreparedDeliveryAction = when (PreparedActionKind.valueOf(node.path("kind").text())) {
+        PreparedActionKind.START -> {
+            node.fieldsExactly("kind", "timestamp", "firstPullingTeamId")
+            PreparedStart(node["timestamp"].instant(), node["firstPullingTeamId"].uuid())
+        }
+        PreparedActionKind.END -> {
+            node.fieldsExactly("kind", "timestamp")
+            PreparedEnd(node["timestamp"].instant())
+        }
+        PreparedActionKind.EVENT_BATCH -> {
+            node.fieldsExactly("kind", "body")
+            PreparedBatch(batch(node["body"]))
+        }
+        else -> PreparedUnavailableAction(PreparedActionKind.valueOf(node.path("kind").text()))
+    }
+
+    private fun batch(node: JsonNode): CreateEventBatchRequest {
+        node.fieldsExactly("expectedLastSequenceNumber", "expectedLogRevision", "events")
+        node["expectedLastSequenceNumber"].int(); node["expectedLogRevision"].number()
+        require(node["events"].isArray && node["events"].size() in 1..100)
+        val body = mapper.treeToValue(node, CreateEventBatchRequest::class.java)
+        body.events.forEachIndexed { index, event ->
+            val raw = node["events"][index]
+            val fields = when (event) {
+                is OnePlayerEventRequest -> setOf("participantId")
+                is TwoPlayerEventRequest -> setOf("fromParticipantId", "toParticipantId")
+                is TeamEventRequest -> setOf("teamId")
+                is AnnouncementStartRequest, is SystemEventRequest -> emptySet()
+                null -> error("Missing event")
+            }
+            val optional = when (event) {
+                is TwoPlayerEventRequest -> setOf("createIncomingReserve")
+                is AnnouncementStartRequest -> setOf("teamId")
+                else -> emptySet()
+            }
+            raw.fieldsExactly(*(setOf("eventId", "type", "occurredAt") + fields).toTypedArray(), optional = optional)
+            raw["eventId"].uuid(); raw["type"].text(); raw["occurredAt"].instant()
+            fields.forEach { raw[it].uuid() }
+            raw.get("teamId")?.let { if (event is AnnouncementStartRequest) it.uuidOrNull() }
+            raw.get("createIncomingReserve")?.let { require(it.isBoolean) }
+        }
+        return body
+    }
+
+    private fun <T> decode(bytes: ByteArray, convert: (JsonNode) -> T): T = try {
+        require(bytes.size in 1..524288)
+        convert(PreparedCanonicalJson.parse(bytes))
+    } catch (problem: PreparedPermitProblem) { throw problem }
+    catch (_: Exception) { throw PreparedPermitProblem(HttpStatus.BAD_REQUEST, "PREPARED_REQUEST_INVALID", "Invalid prepared command request") }
+
+    private fun JsonNode.fieldsExactly(vararg required: String, optional: Set<String> = emptySet()) {
+        val fields = fieldNames().asSequence().toSet()
+        require(isObject && fields.containsAll(required.toSet()) && fields.all { it in required || it in optional })
+    }
+    private fun JsonNode.text(): String = requireNotNull(textValue())
+    private fun JsonNode.uuid(): UUID = UUID.fromString(text()).also { require(it.toString() == text()) }
+    private fun JsonNode.uuidOrNull() = takeUnless(JsonNode::isNull)?.uuid()
+    private fun JsonNode.number(): Long = longValue().also { require(isIntegralNumber && canConvertToLong() && it in 0..PREPARED_MAX_COUNTER) }
+    private fun JsonNode.int(): Int = number().also { require(it <= Int.MAX_VALUE) }.toInt()
+    private fun JsonNode.instant(): Instant = Instant.parse(text()).also { require(text().endsWith("Z")) }
+    private fun JsonNode.digest(): String = text().also { require(it.matches(Regex("[a-f0-9]{64}"))) }
+}
