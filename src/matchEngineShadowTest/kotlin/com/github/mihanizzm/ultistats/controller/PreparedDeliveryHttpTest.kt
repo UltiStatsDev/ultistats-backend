@@ -131,7 +131,7 @@ open class PreparedDeliveryHttpTest {
         ReflectionTestUtils.setField(pilot,"authoritative",false)
         try { assertEquals(accepted, read(send("POST", "$path/commands", owner, frozen, engineHeader=null),200)) }
         finally { ReflectionTestUtils.setField(pilot,"authoritative",true) }
-        val changedKind = start.deepCopy().apply { set<JsonNode>("action", mapper.createObjectNode().put("kind", "UNDO")) }
+        val changedKind = start.deepCopy().apply { set<JsonNode>("action", mapper.createObjectNode().put("kind", "UNDO").set<JsonNode>("body", mapper.valueToTree(mapOf("commandId" to UUID.randomUUID(), "expectedLastEventId" to UUID.randomUUID(), "expectedLogRevision" to 0)))) }
         assertEquals("PREPARED_COMMAND_CONFLICT", submit(changedKind,owner,409)["code"].asText())
         val competing = prepare(owner,id)["grant"]["preparationId"].asText()
         val ordinaryMatch = UUID.randomUUID()

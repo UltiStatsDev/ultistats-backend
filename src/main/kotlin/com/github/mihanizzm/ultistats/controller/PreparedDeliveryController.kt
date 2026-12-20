@@ -1,6 +1,10 @@
 package com.github.mihanizzm.ultistats.controller
 
 import com.github.mihanizzm.ultistats.service.*
+import com.github.mihanizzm.ultistats.dto.response.UndoCommandResponse
+import com.github.mihanizzm.ultistats.exception.AnnouncementConflictException
+import com.github.mihanizzm.ultistats.model.MatchStatus
+import com.github.mihanizzm.ultistats.model.events.EventType
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.media.Content
 import io.swagger.v3.oas.annotations.media.Schema
@@ -18,21 +22,26 @@ import java.util.UUID
 
 @RestController
 @RequestMapping("/api/v1/matches/{matchId}/offline-preparations/{preparationId}")
-internal class PreparedDeliveryController(private val wire: PreparedDeliveryWire, private val delivery: PreparedDeliveryService) {
+internal class PreparedDeliveryController(private val wire: PreparedDeliveryWire, private val delivery: PreparedDeliveryService,
+                                          private val domainErrors: ApiExceptionHandler) {
     @PostMapping("/commands", consumes = ["application/json"])
     @Operation(summary = "Deliver one frozen prepared command", description = "Current SPORTS_WRITE, identity and CSRF required. Exact receipt retry is evaluated before fresh delivery guards.")
     @ApiResponses(
         ApiResponse(responseCode = "201", description = "Command atomically committed", content = [Content(schema = Schema(implementation = PreparedReceiptV1::class))]),
         ApiResponse(responseCode = "200", description = "Immutable accepted receipt", content = [Content(schema = Schema(implementation = PreparedReceiptV1::class))]),
-        ApiResponse(responseCode = "400", description = "Invalid prepared command request"),
-        ApiResponse(responseCode = "409", description = "Prepared or existing domain conflict", content = [Content(schema = Schema(implementation = PreparedPermitProblemDetail::class))]),
+        ApiResponse(responseCode = "400", description = "Invalid prepared command request", content = [Content(schema = Schema(implementation = PreparedDeliveryProblemDetail::class))]),
+        ApiResponse(responseCode = "409", description = "Prepared or existing domain conflict", content = [Content(schema = Schema(implementation = PreparedDeliveryProblemDetail::class))]),
     )
     fun command(@PathVariable matchId: UUID, @PathVariable preparationId: UUID,
         @io.swagger.v3.oas.annotations.parameters.RequestBody(content = [Content(schema = Schema(implementation = PreparedCommandV1::class))])
         @RequestBody bytes: ByteArray, request: HttpServletRequest): ResponseEntity<*> = respond(request) {
-        delivery.command(matchId, preparationId, wire.command(bytes), preparedRequestSha256(bytes), request)?.let {
-            ResponseEntity.status(if (it.replayed) HttpStatus.OK else HttpStatus.CREATED).cacheControl(CacheControl.noStore()).body(it.receipt)
-        } ?: missing()
+        when (val result = delivery.command(matchId, preparationId, wire.command(bytes), preparedRequestSha256(bytes), request)) {
+            is PreparedCommandResult.Accepted -> ResponseEntity.status(if (result.replayed) HttpStatus.OK else HttpStatus.CREATED)
+                .cacheControl(CacheControl.noStore()).body(result.receipt)
+            is PreparedCommandResult.Rejected -> ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore()).body(
+                result.problem.toProblemDetail(HttpStatus.CONFLICT, URI.create(request.requestURI)).apply { setProperty("commandResult", result.commandResult) })
+            null -> missing()
+        }
     }
 
     @GetMapping("/receipts/{commandId}")
@@ -45,14 +54,21 @@ internal class PreparedDeliveryController(private val wire: PreparedDeliveryWire
 
     @GetMapping("/state")
     @Operation(summary = "Read currently canonical prepared match snapshot", description = "Current snapshot and basis; not a new local capture permit or historical receipt.")
-    @ApiResponse(responseCode = "200", description = "Current canonical state", content = [Content(schema = Schema(implementation = PreparedSnapshotV1::class))])
+    @ApiResponses(
+        ApiResponse(responseCode = "200", description = "Current canonical state", content = [Content(schema = Schema(implementation = PreparedSnapshotV1::class))]),
+        ApiResponse(responseCode = "409", description = "Unsupported canonical state", content = [Content(schema = Schema(implementation = PreparedDeliveryProblemDetail::class))]),
+    )
     fun state(@PathVariable matchId: UUID, @PathVariable preparationId: UUID, request: HttpServletRequest): ResponseEntity<*> = respond(request) {
         delivery.state(matchId, preparationId, request)?.let { ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(it) } ?: missing()
     }
 
     @PostMapping("/resume", consumes = ["application/json"])
     @Operation(summary = "Explicitly resume prepared delivery with the current same-owner session", description = "No change to the original capture expiry, predecessor or canonical state. Exact historical replay never changes the current delivery session.")
-    @ApiResponse(responseCode = "200", description = "Immutable resume result", content = [Content(schema = Schema(implementation = PreparedResumeResponse::class))])
+    @ApiResponses(
+        ApiResponse(responseCode = "200", description = "Immutable resume result", content = [Content(schema = Schema(implementation = PreparedResumeResponse::class))]),
+        ApiResponse(responseCode = "400", description = "Invalid resume request", content = [Content(schema = Schema(implementation = PreparedDeliveryProblemDetail::class))]),
+        ApiResponse(responseCode = "409", description = "Prepared resume conflict", content = [Content(schema = Schema(implementation = PreparedDeliveryProblemDetail::class))]),
+    )
     fun resume(@PathVariable matchId: UUID, @PathVariable preparationId: UUID,
         @io.swagger.v3.oas.annotations.parameters.RequestBody(content = [Content(schema = Schema(implementation = PreparedResumeRequest::class))])
         @RequestBody bytes: ByteArray, request: HttpServletRequest): ResponseEntity<*> = respond(request) {
@@ -78,6 +94,14 @@ internal class PreparedDeliveryController(private val wire: PreparedDeliveryWire
                 it.eventId?.let { id -> setProperty("eventId", id) }; it.eventIndex?.let { index -> setProperty("eventIndex", index) } }
         }
         ResponseEntity.status(problem.status).cacheControl(CacheControl.noStore()).body(body)
+    } catch (problem: PointLineupRejectedException) {
+        noStore(domainErrors.rejected(problem, request))
+    } catch (problem: PointResultClientRequiredException) {
+        noStore(domainErrors.rejected(problem, request))
+    } catch (problem: PointCompletionHistoryRejected) {
+        noStore(domainErrors.rejected(problem, request))
+    } catch (problem: AnnouncementConflictException) {
+        noStore(domainErrors.handleAnnouncementConflict(problem, request))
     } catch (problem: EventIdempotencyConflictException) {
         ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore()).body(
             ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "The event ID already exists with a different payload").apply {
@@ -87,5 +111,19 @@ internal class PreparedDeliveryController(private val wire: PreparedDeliveryWire
         ResponseEntity.internalServerError().cacheControl(CacheControl.noStore()).body(
             ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR, "The prepared delivery could not be committed"))
     }
+    private fun noStore(response: ResponseEntity<ProblemDetail>) = ResponseEntity.status(response.statusCode)
+        .headers(response.headers).cacheControl(CacheControl.noStore()).body(response.body)
     private fun missing() = ResponseEntity.status(HttpStatus.NOT_FOUND).cacheControl(CacheControl.noStore()).build<Void>()
+}
+
+internal class PreparedDeliveryProblemDetail : ProblemDetail() {
+    @field:Schema(requiredMode = Schema.RequiredMode.REQUIRED) var code: String? = null
+    var currentStatus: MatchStatus? = null
+    var currentState: String? = null
+    var attemptedEventType: EventType? = null
+    var logRevision: Long? = null
+    var lastSequenceNumber: Int? = null
+    var eventId: UUID? = null
+    var eventIndex: Int? = null
+    var commandResult: UndoCommandResponse? = null
 }
