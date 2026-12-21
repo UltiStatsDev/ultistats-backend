@@ -20,9 +20,9 @@ class VoiceActionsHttpTest : MatchEnginePilotFixture() {
     @Autowired private lateinit var fixtureJdbc: JdbcTemplate
     private val path get() = "$v1/voice-commands"
     private fun read() = response(send("GET", journal), 200)
-    private fun post(body: Any, version: String? = "0.6.0") = send("POST", path, body, login, version)
+    private fun post(body: Any, version: String? = "0.6.1") = send("POST", path, body, login, version)
     private fun start() = response(send("POST", "$v1/start",
-        mapOf("timestamp" to at.toString(), "firstPullingTeamId" to pulling), login, "0.6.0"), 200)
+        mapOf("timestamp" to at.toString(), "firstPullingTeamId" to pulling), login, "0.6.1"), 200)
     private fun capture(action: Map<String, Any>, time: Instant = at) = mapOf(
         "captureId" to UUID.randomUUID(), "transcript" to "Исходная фраза", "utteranceStartedAt" to time.toString(), "action" to action,
     )
@@ -47,7 +47,7 @@ class VoiceActionsHttpTest : MatchEnginePilotFixture() {
         val open = UUID.randomUUID()
         val openTime = end.plusSeconds(1)
         val ordinary = mapOf("id" to open, "startedAt" to openTime.toString())
-        response(send("POST", "$v1/announcements", ordinary, login, "0.6.0"), 201)
+        response(send("POST", "$v1/announcements", ordinary, login, "0.6.1"), 201)
         val attach = capture(mapOf("kind" to "ANNOUNCEMENT_START", "body" to ordinary), openTime)
         assertEquals("VOICE_CAPTURE_CONFLICT", response(post(attach), 409)["code"].asText())
         val cancelling = capture(mapOf("kind" to "ANNOUNCEMENT_CANCEL", "announcementId" to open), openTime)
@@ -61,7 +61,7 @@ class VoiceActionsHttpTest : MatchEnginePilotFixture() {
         start()
         val pull = event("PULL", puller)
         val pickup = event("PICKUP", receiver)
-        val opening = response(send("POST", "$journal/batch", batch(read(), pull, pickup), login, "0.6.0"), 201)
+        val opening = response(send("POST", "$journal/batch", batch(read(), pull, pickup), login, "0.6.1"), 201)
         val undoBody = mapOf("commandId" to UUID.randomUUID(), "expectedLastEventId" to pickup.getValue("eventId"),
             "expectedLogRevision" to opening["logRevision"].asLong())
         val undo = capture(mapOf("kind" to "UNDO", "body" to undoBody))
@@ -92,7 +92,7 @@ class VoiceActionsHttpTest : MatchEnginePilotFixture() {
         assertEquals(point, metadata["actionLinks"]["pointId"].asText())
         assertEquals(body.getValue("operationId").toString(), metadata["events"].single()["eventId"].asText())
         val nextPull = event("PULL", receiver) + ("occurredAt" to speech.plusSeconds(1).toString())
-        response(send("POST", "$journal/batch", batch(read(), nextPull), login, "0.6.0"), 201)
+        response(send("POST", "$journal/batch", batch(read(), nextPull), login, "0.6.1"), 201)
         assertEquals(result, response(post(closing, null), 200)["result"])
         val nextBase = read()
         val late = capture(mapOf("kind" to "POINT_RESULT", "pointId" to result["nextPointId"].asText(), "body" to
@@ -108,7 +108,7 @@ class VoiceActionsHttpTest : MatchEnginePilotFixture() {
         start()
         val pull = event("PULL", puller)
         val pickup = event("PICKUP", receiver)
-        val opening = response(send("POST", "$journal/batch", batch(read(), pull, pickup), login, "0.6.0"), 201)
+        val opening = response(send("POST", "$journal/batch", batch(read(), pull, pickup), login, "0.6.1"), 201)
         val commandId = UUID.randomUUID()
         val body = mapOf("commandId" to commandId, "expectedLastEventId" to pickup.getValue("eventId"),
             "expectedLogRevision" to opening["logRevision"].asLong())

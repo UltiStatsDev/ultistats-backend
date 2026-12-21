@@ -48,7 +48,7 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
             val read = send("GET", "${journal(id)}?view=append")
             assertEquals(200, read.statusCode())
             assertEquals("authoritative", read.headers().firstValue("X-UltiStats-Match-Engine-Mode").orElse(null))
-            assertEquals("0.6.0", read.headers().firstValue("X-UltiStats-Match-Engine-Version").orElse(null))
+            assertEquals("0.6.1", read.headers().firstValue("X-UltiStats-Match-Engine-Version").orElse(null))
             problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "/api/v1/matches/$id/start", time(), null), 409)
             val side = if (id == first) receiving else pulling
             val started = response(call("POST", "/api/v1/matches/$id/start", time() + ("firstPullingTeamId" to side.toString())), 200)
@@ -66,9 +66,11 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
         assertEquals(firstBase, read(first))
         val request = batch(firstBase, *opening)
         problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "$firstPath/batch", request, "0.5.3"), 409)
+        problem("MATCH_ENGINE_CLIENT_REQUIRED", call("POST", "$firstPath/batch", request, "0.6.0"), 409)
         assertEquals(firstBase, read(first))
         val original = response(call("POST", "$firstPath/batch", request), 201)
         assertEquals(original, response(call("POST", "$firstPath/batch", request, null), 200))
+        assertEquals(original, response(call("POST", "$firstPath/batch", request, "0.6.0"), 200))
         response(call("POST", "/api/v1/matches/$first/end", time()), 200)
 
         val secondPath = journal(second)
@@ -357,7 +359,7 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
         val append = send("GET", "${journal(id)}?view=append")
         val appendJournal = response(append, 200)
         assertEquals("authoritative", append.headers().firstValue(MATCH_ENGINE_MODE_HEADER).orElse(null))
-        assertEquals("0.6.0", append.headers().firstValue(MATCH_ENGINE_VERSION_HEADER).orElse(null))
+        assertEquals("0.6.1", append.headers().firstValue(MATCH_ENGINE_VERSION_HEADER).orElse(null))
         assertEquals(3, appendJournal["events"].size())
         response(send("GET", journal(id).replace("/v2/", "/v3/")), 200)
     }
@@ -489,7 +491,7 @@ class MatchEngineHostedTestHttpTest : MatchEnginePilotFixture() {
     private fun team(type: String, id: UUID) =
         mapOf("type" to type, "eventId" to UUID.randomUUID(), "teamId" to id, "occurredAt" to at.toString())
 
-    private fun call(method: String, path: String, body: Any? = null, version: String? = "0.6.0") =
+    private fun call(method: String, path: String, body: Any? = null, version: String? = "0.6.1") =
         send(method, path, body, login, engineVersion = version)
 
     private fun problem(code: String, reply: java.net.http.HttpResponse<String>, status: Int): JsonNode =

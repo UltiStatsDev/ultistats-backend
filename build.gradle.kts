@@ -29,8 +29,8 @@ configurations {
 }
 
 val matchEngineMavenRepo = providers.gradleProperty("matchEngineMavenRepo").orNull?.let { file(it) }
-val matchEngineVersion = "0.6.0"
-val matchEngineJvmSha256 = "45d3210a6359ceb1b8c4dcebb9c8f31a2c0af75aa1dfa3190eae80958d503a4f"
+val matchEngineVersion = "0.6.1"
+val matchEngineJvmSha256 = "4942aa9b21d4456620c92049e94a9b81f4f566ae14d8fdf133f56ea82cc5ac0d"
 if (matchEngineMavenRepo != null) {
 	val jar = matchEngineMavenRepo.resolve(
 		"org/ultistats/ultistats-match-engine-jvm/$matchEngineVersion/ultistats-match-engine-jvm-$matchEngineVersion.jar"

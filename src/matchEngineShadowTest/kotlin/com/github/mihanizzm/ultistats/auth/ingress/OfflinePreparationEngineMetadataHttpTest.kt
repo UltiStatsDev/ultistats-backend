@@ -7,5 +7,5 @@ import org.springframework.test.context.TestPropertySource
     "spring.datasource.url=jdbc:h2:mem:offline-metadata-engine-http;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
 ])
 class OfflinePreparationEngineMetadataHttpTest : OfflinePreparationMetadataHttpTest() {
-    override val expectedEngineVersion: String = "0.6.0"
+    override val expectedEngineVersion: String = "0.6.1"
 }

@@ -363,7 +363,7 @@ open class PreparedDeliveryControlsHttpTest {
         val disabledMatch=newMatch()
         ReflectionTestUtils.setField(possession,"enabled",false)
         try {
-            val request=mapOf("requestId" to UUID.randomUUID(),"engineVersion" to "0.6.0","protocolVersion" to 1,
+            val request=mapOf("requestId" to UUID.randomUUID(),"engineVersion" to "0.6.1","protocolVersion" to 1,
                 "browserProfileId" to profile,"appManifestId" to "a".repeat(64),"pointLineupCapability" to 4)
             assertEquals("PREPARED_DELIVERY_UNAVAILABLE",read(send("POST",root(disabledMatch),bytes(request)),503)["code"].asText())
             assertEquals("PREPARED_SCOPE_MISMATCH",read(send("POST","${chain.path}/commands",bytes(end)),409)["code"].asText())
@@ -386,7 +386,7 @@ open class PreparedDeliveryControlsHttpTest {
         try { block() } finally { jdbc.execute("ALTER TABLE offline_command_receipts DROP CONSTRAINT force_control_rollback") }
     }
     private fun prepare(root: String, prior: String?=null): Chain {
-        val request=mapOf("requestId" to UUID.randomUUID(),"engineVersion" to "0.6.0","protocolVersion" to 1,"browserProfileId" to profile,
+        val request=mapOf("requestId" to UUID.randomUUID(),"engineVersion" to "0.6.1","protocolVersion" to 1,"browserProfileId" to profile,
             "appManifestId" to "a".repeat(64),"pointLineupCapability" to 4) + if(prior==null) emptyMap() else mapOf("acknowledgedPreviousPreparationId" to prior)
         val result=read(send("POST",root,bytes(request)),201)
         return Chain(root,result["grant"]["preparationId"].asText(),PreparedCanonicalJson.parse(Base64.getUrlDecoder().decode(result["snapshotBytes"].asText()))["position"])
@@ -396,7 +396,7 @@ open class PreparedDeliveryControlsHttpTest {
         fun frozen(action: Any, capturedAt: Instant = at) = mapper.createObjectNode().apply {
             put("preparationId",id);put("commandId",UUID.randomUUID().toString());put("ordinal",ordinal)
             predecessor?.let { put("predecessor",it) } ?: putNull("predecessor")
-            set<JsonNode>("expected",position);put("capturedAt",capturedAt.toString());put("protocolVersion",1);put("engineVersion","0.6.0");put("pointLineupCapability",4);set<JsonNode>("action",mapper.valueToTree(action))
+            set<JsonNode>("expected",position);put("capturedAt",capturedAt.toString());put("protocolVersion",1);put("engineVersion","0.6.1");put("pointLineupCapability",4);set<JsonNode>("action",mapper.valueToTree(action))
         }
         fun accept(command: JsonNode): JsonNode = read(send("POST","$path/commands",bytes(command)),201).also {
             assertEquals(command["commandId"],it["commandId"]); predecessor=command["commandId"].asText();ordinal++;position=it["after"]
@@ -412,7 +412,7 @@ open class PreparedDeliveryControlsHttpTest {
     }
     private fun bytes(value: Any)=mapper.writeValueAsBytes(value)
     private fun read(reply: HttpResponse<String>,status: Int): JsonNode { assertEquals(status,reply.statusCode(),reply.body()); assertEquals("no-store",reply.headers().firstValue("Cache-Control").orElse(null)); return mapper.readTree(reply.body()) }
-    private fun send(method: String,path: String,body: ByteArray?=null,engineHeader: String?="0.6.0"): HttpResponse<String> {
+    private fun send(method: String,path: String,body: ByteArray?=null,engineHeader: String?="0.6.1"): HttpResponse<String> {
         val request=HttpRequest.newBuilder(URI("http://127.0.0.1:$securePort$path")).header("X-UltiStats-Point-Lineups","4").header("Origin","https://staff.example.test").header("Content-Type","application/json")
         engineHeader?.let { request.header("X-UltiStats-Match-Engine-Version",it) }
         val identity=owner.context;val cookie="__Host-ULTISTATS_SESSION=${owner.credential}"

@@ -124,7 +124,7 @@ open class PreparedPermitHttpTest {
         assertEquals(setOf("grant", "proof", "snapshotBytes", "serverNow"), schemas["PreparedPermitReceipt"]["properties"].fieldNames().asSequence().toSet())
         assertTrue(schemas["PreparedPermitProblemDetail"]["properties"].has("latestPreparationId"))
         val requestId = UUID.randomUUID(); val profileId = UUID.randomUUID()
-        val request = mapOf("requestId" to requestId, "engineVersion" to "0.6.0", "protocolVersion" to 1,
+        val request = mapOf("requestId" to requestId, "engineVersion" to "0.6.1", "protocolVersion" to 1,
             "browserProfileId" to profileId, "appManifestId" to "a".repeat(64), "pointLineupCapability" to 4)
         val frozen = mapper.writeValueAsBytes(request)
         assertEquals(403, send(publicPort, path, frozen, owner).statusCode())
@@ -192,7 +192,7 @@ open class PreparedPermitHttpTest {
         val mismatch = response(send(securePort, path, mapper.writeValueAsBytes(fresh +
             ("acknowledgedPreviousPreparationId" to UUID.randomUUID())), owner), 409)
         assertEquals(grant["preparationId"], mismatch["latestPreparationId"])
-        assertIs<MatchCommandResult.Success<*>>(matches.startMatch(matchId, now, PointLineupClient.POINT_RESULTS, "0.6.0", sides.first().id))
+        assertIs<MatchCommandResult.Success<*>>(matches.startMatch(matchId, now, PointLineupClient.POINT_RESULTS, "0.6.1", sides.first().id))
         val second = response(send(securePort, path, mapper.writeValueAsBytes(fresh + ("acknowledgedPreviousPreparationId" to grant["preparationId"].asText())), owner), 201)
         assertNotEquals(grant["preparationId"], second["grant"]["preparationId"])
         assertEquals(newProfile.toString(), second["grant"]["browserProfileId"].asText())
@@ -213,8 +213,8 @@ open class PreparedPermitHttpTest {
         assertEquals("OFFLINE_PERMIT_KEY_UNAVAILABLE", response(send(securePort, path, mapper.writeValueAsBytes(current), owner), 503)["code"].asText())
         assertEquals(3L, jdbc.queryForObject("SELECT COUNT(*) FROM offline_preparations", Long::class.java))
         assertIs<MatchCommandResult.Success<*>>(events.putPointResult(matchId, PointTimeline.pointId(matchId, null),
-            PutPointResultRequest(UUID.randomUUID(), sides.first().id, 0, 0), PointLineupClient.POINT_RESULTS, "0.6.0", now))
-        assertIs<MatchCommandResult.Success<*>>(matches.endMatch(matchId, now.plusSeconds(1), PointLineupClient.POINT_RESULTS, "0.6.0"))
+            PutPointResultRequest(UUID.randomUUID(), sides.first().id, 0, 0), PointLineupClient.POINT_RESULTS, "0.6.1", now))
+        assertIs<MatchCommandResult.Success<*>>(matches.endMatch(matchId, now.plusSeconds(1), PointLineupClient.POINT_RESULTS, "0.6.1"))
         assertEquals("PREPARED_SCOPE_MISMATCH", response(send(securePort, path, mapper.writeValueAsBytes(current), owner), 409)["code"].asText())
         clock.now = now.plusSeconds(90000)
         val returnedOwner = auth.login("permit-owner", "changed-fixture-password", null)
@@ -231,7 +231,7 @@ open class PreparedPermitHttpTest {
         assertEquals("no-store", reply.headers().firstValue("Cache-Control").orElse(null))
     }
 
-    private fun send(port: Int, path: String, bytes: ByteArray, login: AuthLoginResult?, csrf: Boolean = true, engineHeader: String? = "0.6.0"): HttpResponse<String> {
+    private fun send(port: Int, path: String, bytes: ByteArray, login: AuthLoginResult?, csrf: Boolean = true, engineHeader: String? = "0.6.1"): HttpResponse<String> {
         val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path"))
             .header("Content-Type", "application/json").header("X-UltiStats-Point-Lineups", "4")
             .header("Origin", "https://staff.example.test")

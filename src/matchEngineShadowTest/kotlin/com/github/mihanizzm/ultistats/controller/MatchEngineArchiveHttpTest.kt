@@ -56,7 +56,7 @@ open class MatchEngineArchiveHttpTest : MatchEnginePilotFixture() {
     private fun read(): JsonNode = response(send("GET", journal), 200)
 
     private fun call(method: String, path: String, body: Any? = null) =
-        send(method, path, body, login, engineVersion = "0.6.0")
+        send(method, path, body, login, engineVersion = "0.6.1")
 
     private fun problem(code: String, reply: java.net.http.HttpResponse<String>, status: Int) =
         response(reply, status).also { assertEquals(code, it["code"].asText()) }

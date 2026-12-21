@@ -37,7 +37,7 @@ abstract class VoiceMentionCorrectionFixture : MatchEnginePilotFixture() {
     @Autowired private lateinit var preparedSnapshots: PreparedMatchSnapshotService
     protected val voicePath get() = "$v1/voice-commands"
     protected fun read() = response(send("GET", journal), 200)
-    protected fun start() = response(send("POST", "$v1/start", mapOf("timestamp" to at.toString(), "firstPullingTeamId" to pulling), login, "0.6.0"), 200)
+    protected fun start() = response(send("POST", "$v1/start", mapOf("timestamp" to at.toString(), "firstPullingTeamId" to pulling), login, "0.6.1"), 200)
     protected fun unknown(team: UUID): UUID = requireNotNull(fixtureJdbc.queryForObject(
         "SELECT participant_id FROM match_participants WHERE match_id=? AND team_id=? AND kind='UNKNOWN' AND unknown_slot=1",
         UUID::class.java, matchId, team))
@@ -47,7 +47,7 @@ abstract class VoiceMentionCorrectionFixture : MatchEnginePilotFixture() {
     protected fun capture(id: UUID, events: List<Map<String, Any>>, mentions: List<Map<String, Any>>) = mapOf(
         "captureId" to id, "transcript" to "Пас неизвестному", "utteranceStartedAt" to at.toString(),
         "action" to mapOf("kind" to "EVENT_BATCH", "body" to batch(read(), *events.toTypedArray())), "mentions" to mentions)
-    protected fun append(vararg events: Map<String, Any>) = response(send("POST", "$journal/batch", batch(read(), *events), login, "0.6.0"), 201)
+    protected fun append(vararg events: Map<String, Any>) = response(send("POST", "$journal/batch", batch(read(), *events), login, "0.6.1"), 201)
     protected fun endpoint(mentionId: UUID) = "/api/v2/matches/$matchId/voice-mentions/$mentionId/correction"
     protected fun body(target: UUID, lineupRevision: Long? = null): Map<String, Any?> = mapOf(
         "correctionId" to UUID.randomUUID(), "targetParticipantId" to target,
@@ -55,10 +55,10 @@ abstract class VoiceMentionCorrectionFixture : MatchEnginePilotFixture() {
     // Global mapper omits nulls from some values; the protocol requires explicit absence.
     protected fun bytes(body: Map<String, Any?>): ByteArray = objectMapper.writeValueAsBytes(objectMapper.valueToTree<com.fasterxml.jackson.databind.node.ObjectNode>(body)
         .apply { if (body.containsKey("expectedLineupRevision") && body["expectedLineupRevision"] == null) putNull("expectedLineupRevision") })
-    protected fun put(mentionId: UUID, body: Map<String, Any?>, version: String? = "0.6.0", status: Int = 200) =
+    protected fun put(mentionId: UUID, body: Map<String, Any?>, version: String? = "0.6.1", status: Int = 200) =
         response(send("PUT", endpoint(mentionId), bytes(body), login, version), status)
     protected fun undo(event: Map<String, Any>) = response(send("POST", "$journal/undo", mapOf("commandId" to UUID.randomUUID(),
-        "expectedLastEventId" to event.getValue("eventId"), "expectedLogRevision" to read()["logRevision"].asLong()), login, "0.6.0"), 200)
+        "expectedLastEventId" to event.getValue("eventId"), "expectedLogRevision" to read()["logRevision"].asLong()), login, "0.6.1"), 200)
 
     protected fun verifyLinkedSpokenCorrection() {
         start()
@@ -69,41 +69,41 @@ abstract class VoiceMentionCorrectionFixture : MatchEnginePilotFixture() {
         val first = event("PASS", receiver, u); val dependent = event("PASS", u, scorer)
         val second = event("PASS", scorer, u); val goal = event("GOAL", u, receiver)
         val firstEnvelope = capture(firstCapture, listOf(pull, pickup, first), listOf(mention(firstMention, first, "TO", listOf(scorer, reserve))))
-        val originalReceipt = response(send("POST", voicePath, firstEnvelope, login, "0.6.0"), 201)
+        val originalReceipt = response(send("POST", voicePath, firstEnvelope, login, "0.6.1"), 201)
         val announcement = UUID.randomUUID()
-        response(send("POST", "$v1/announcements", mapOf("id" to announcement, "startedAt" to at.toString()), login, "0.6.0"), 201)
+        response(send("POST", "$v1/announcements", mapOf("id" to announcement, "startedAt" to at.toString()), login, "0.6.1"), 201)
         append(dependent)
-        response(send("POST", voicePath, capture(secondCapture, listOf(second, goal), listOf(mention(secondMention, second, "TO"))), login, "0.6.0"), 201)
+        response(send("POST", voicePath, capture(secondCapture, listOf(second, goal), listOf(mention(secondMention, second, "TO"))), login, "0.6.1"), 201)
         val before = read()
         val preparedBefore = preparedSnapshots.read(matchId)!!
         val originalReference = preparedBefore.snapshot.voiceReferences.mentions.first { it.mentionId == firstMention }
         assertEquals(VoiceMentionStatus.UNRESOLVED, originalReference.currentStatus)
         assertEquals("неизвестный", originalReference.rawText)
         assertEquals(at, originalReference.utteranceStartedAt)
-        assertEquals("0.6.0", preparedBefore.snapshot.capabilities.engineVersion)
+        assertEquals("0.6.1", preparedBefore.snapshot.capabilities.engineVersion)
         val preparedWire = preparedBefore.snapshotBytes.toString(Charsets.UTF_8)
         for (privateField in listOf("transcript", "actorAccountId", "receipt", "Пас неизвестному")) assertFalse(preparedWire.contains(privateField))
         val interval = response(send("GET", "$v1/announcements"), 200)
         val score = scores()
         assertEquals("UNRESOLVED", response(send("GET", "$voicePath/$firstCapture", session = login), 200)["mentions"].single()["currentStatus"].asText())
         val command = body(reserve)
-        assertEquals(401, send("PUT", endpoint(firstMention), bytes(command), engineVersion = "0.6.0").statusCode())
-        assertEquals(400, send("PUT", endpoint(firstMention), bytes(command - "expectedLineupRevision"), login, "0.6.0").statusCode())
+        assertEquals(401, send("PUT", endpoint(firstMention), bytes(command), engineVersion = "0.6.1").statusCode())
+        assertEquals(400, send("PUT", endpoint(firstMention), bytes(command - "expectedLineupRevision"), login, "0.6.1").statusCode())
         assertEquals("MATCH_ENGINE_CLIENT_REQUIRED", put(firstMention, command, null, 409)["code"].asText())
         assertEquals("EVENT_LOG_STALE", put(firstMention, command + ("expectedLogRevision" to 0), status = 409)["code"].asText())
-        assertEquals(409, send("PUT", endpoint(firstMention), bytes(command + ("targetParticipantId" to scorer)), login, "0.6.0").statusCode())
-        assertEquals(409, send("PUT", endpoint(firstMention), bytes(command + ("targetParticipantId" to puller)), login, "0.6.0").statusCode())
+        assertEquals(409, send("PUT", endpoint(firstMention), bytes(command + ("targetParticipantId" to scorer)), login, "0.6.1").statusCode())
+        assertEquals(409, send("PUT", endpoint(firstMention), bytes(command + ("targetParticipantId" to puller)), login, "0.6.1").statusCode())
         val correctionCapture = UUID.randomUUID()
         val speech = mapOf("captureId" to correctionCapture, "transcript" to "Уточнение резерв", "utteranceStartedAt" to at.plusSeconds(5).toString())
         val spoken = command + ("voiceCapture" to speech)
         assertEquals("VOICE_CAPTURE_CONFLICT", put(firstMention, spoken + ("voiceCapture" to (speech + ("captureId" to firstCapture))), status = 409)["code"].asText())
         fixtureJdbc.execute("ALTER TABLE voice_commands ADD CONSTRAINT force_correction_capture_rejection CHECK (action_kind <> 'MENTION_CORRECTION')")
         try {
-            assertEquals(500, send("PUT", endpoint(firstMention), bytes(spoken), login, "0.6.0").statusCode())
+            assertEquals(500, send("PUT", endpoint(firstMention), bytes(spoken), login, "0.6.1").statusCode())
             assertEquals(before, read()); assertEquals(0, count("voice_mention_corrections")); assertEquals(2, count("voice_commands"))
         } finally { fixtureJdbc.execute("ALTER TABLE voice_commands DROP CONSTRAINT force_correction_capture_rejection") }
         val frozen = bytes(spoken)
-        val accepted = response(send("PUT", endpoint(firstMention), frozen, login, "0.6.0"), 200)
+        val accepted = response(send("PUT", endpoint(firstMention), frozen, login, "0.6.1"), 200)
         assertEquals(listOf(first.getValue("eventId").toString(), dependent.getValue("eventId").toString()), accepted["changes"].map { it["eventId"].asText() })
         assertEquals(listOf("TO", "FROM"), accepted["changes"].map { it["role"].asText() })
         assertTrue(accepted["expectedLineupRevision"].isNull && accepted["lineupRevision"].isNull)
@@ -113,14 +113,14 @@ abstract class VoiceMentionCorrectionFixture : MatchEnginePilotFixture() {
         ReflectionTestUtils.setField(pilot, "authoritative", false)
         try {
             assertEquals(accepted, response(send("PUT", endpoint(firstMention), frozen, login), 200))
-            assertEquals(409, send("PUT", endpoint(secondMention), bytes(body(receiver)), login, "0.6.0").statusCode())
+            assertEquals(409, send("PUT", endpoint(secondMention), bytes(body(receiver)), login, "0.6.1").statusCode())
         } finally { ReflectionTestUtils.setField(pilot, "authoritative", true) }
-        assertEquals(409, send("PUT", endpoint(firstMention), byteArrayOf(32) + frozen, login, "0.6.0").statusCode())
-        assertEquals(409, send("PUT", endpoint(secondMention), frozen, login, "0.6.0").statusCode())
+        assertEquals(409, send("PUT", endpoint(firstMention), byteArrayOf(32) + frozen, login, "0.6.1").statusCode())
+        assertEquals(409, send("PUT", endpoint(secondMention), frozen, login, "0.6.1").statusCode())
         val other = fixtureAuth.createAccount(fixtureAuth.principal(login.credential), CreateAccountRequest("correction-organizer", "Correction organizer", AuthRole.ORGANIZER))
         val temporary = fixtureAuth.login("correction-organizer", other.temporaryPassword, null)
         val staff = fixtureAuth.changePassword(fixtureAuth.principal(temporary.credential), other.temporaryPassword, "changed-organizer-password")
-        assertEquals(409, send("PUT", endpoint(firstMention), frozen, staff, "0.6.0").statusCode())
+        assertEquals(409, send("PUT", endpoint(firstMention), frozen, staff, "0.6.1").statusCode())
         val after = read()
         val preparedAfter = preparedSnapshots.read(matchId)!!
         val resolvedReference = preparedAfter.snapshot.voiceReferences.mentions.first { it.mentionId == firstMention }
@@ -148,7 +148,7 @@ abstract class VoiceMentionCorrectionFixture : MatchEnginePilotFixture() {
         assertEquals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(frozen)), correction["requestSha256"].asText())
         assertEquals(401, send("GET", "$voicePath/$correctionCapture").statusCode())
         assertFalse(after.toString().contains("Уточнение"))
-        assertEquals("VOICE_CAPTURE_CONFLICT", response(send("POST", voicePath, firstEnvelope + ("captureId" to correctionCapture), login, "0.6.0"), 409)["code"].asText())
+        assertEquals("VOICE_CAPTURE_CONFLICT", response(send("POST", voicePath, firstEnvelope + ("captureId" to correctionCapture), login, "0.6.1"), 409)["code"].asText())
         // Independent later same-UNKNOWN mention is still unresolved; receiver on both sides of GOAL is ineligible.
         assertEquals("UNRESOLVED", response(send("GET", "$voicePath/$secondCapture", session = login), 200)["mentions"].single()["currentStatus"].asText())
         put(secondMention, body(receiver), status = 409)
@@ -179,17 +179,17 @@ class VoiceMentionCorrectionHttpTest : VoiceMentionCorrectionFixture() {
         val point = response(send("GET", "$v1/point-lineups"), 200)["points"].last()["pointId"].asText()
         fun team(id: UUID, vararg players: UUID) = mapOf("teamId" to id, "entries" to players.map { mapOf("kind" to "PLAYER", "participantId" to it) })
         response(send("PUT", "$v1/point-lineups/$point", mapOf("expectedLogRevision" to 0,
-            "teams" to listOf(team(receiving, receiver, scorer), team(pulling, puller, pullingTeammate))), login, "0.6.0"), 200)
+            "teams" to listOf(team(receiving, receiver, scorer), team(pulling, puller, pullingTeammate))), login, "0.6.1"), 200)
         val u = unknown(pulling); val ru = unknown(receiving)
         val pull = event("PULL", u); val brick = event("BRICK", u)
         val pullMention = UUID.randomUUID()
-        response(send("POST", voicePath, capture(UUID.randomUUID(), listOf(pull, brick), listOf(mention(pullMention, pull, "PARTICIPANT", listOf(puller)))), login, "0.6.0"), 201)
+        response(send("POST", voicePath, capture(UUID.randomUUID(), listOf(pull, brick), listOf(mention(pullMention, pull, "PARTICIPANT", listOf(puller)))), login, "0.6.1"), 201)
         put(pullMention, body(puller), status = 409)
         val corrected = put(pullMention, body(puller, 1))
         assertEquals(listOf("PARTICIPANT", "PARTICIPANT"), corrected["changes"].map { it["role"].asText() })
         assertEquals(listOf(puller.toString(), puller.toString()), read()["events"].map { it["participantId"].asText() })
         val pickup = event("PICKUP", receiver); val pass = event("PASS", receiver, ru); val mentionId = UUID.randomUUID()
-        response(send("POST", voicePath, capture(UUID.randomUUID(), listOf(pickup, pass), listOf(mention(mentionId, pass, "TO"))), login, "0.6.0"), 201)
+        response(send("POST", voicePath, capture(UUID.randomUUID(), listOf(pickup, pass), listOf(mention(mentionId, pass, "TO"))), login, "0.6.1"), 201)
         put(mentionId, body(reserve, 1), status = 409)
         val receipt = put(mentionId, body(scorer, 1))
         assertEquals(scorer.toString(), receipt["changes"].single()["actorId"].asText())
@@ -202,20 +202,20 @@ class VoiceMentionCorrectionHttpTest : VoiceMentionCorrectionFixture() {
         fun team(id: UUID, vararg players: UUID) = mapOf("teamId" to id, "entries" to players.map { mapOf("kind" to "PLAYER", "participantId" to it) })
         val pointPath = "$v1/point-lineups/$pointId"
         response(send("PUT", pointPath, mapOf("expectedLogRevision" to 0,
-            "teams" to listOf(team(receiving, receiver, scorer), team(pulling, puller, pullingTeammate))), login, "0.6.0"), 200)
+            "teams" to listOf(team(receiving, receiver, scorer), team(pulling, puller, pullingTeammate))), login, "0.6.1"), 200)
         val u = unknown(pulling); val pull = event("PULL", u); val pickup = event("PICKUP", receiver); val mentionId = UUID.randomUUID()
-        response(send("POST", voicePath, capture(UUID.randomUUID(), listOf(pull, pickup), listOf(mention(mentionId, pull, "PARTICIPANT"))), login, "0.6.0"), 201)
+        response(send("POST", voicePath, capture(UUID.randomUUID(), listOf(pull, pickup), listOf(mention(mentionId, pull, "PARTICIPANT"))), login, "0.6.1"), 201)
         val marker = UUID.randomUUID(); val base = read()
         response(send("PUT", "$pointPath/result", mapOf("operationId" to marker, "scoringTeamId" to receiving,
-            "expectedLogRevision" to base["logRevision"].asLong(), "expectedLastSequenceNumber" to base["lastSequenceNumber"].asInt()), login, "0.6.0"), 200)
-        response(send("POST", "$v1/end", mapOf("timestamp" to java.time.Instant.now().plusSeconds(1).toString()), login, "0.6.0"), 200)
+            "expectedLogRevision" to base["logRevision"].asLong(), "expectedLastSequenceNumber" to base["lastSequenceNumber"].asInt()), login, "0.6.1"), 200)
+        response(send("POST", "$v1/end", mapOf("timestamp" to java.time.Instant.now().plusSeconds(1).toString()), login, "0.6.1"), 200)
         val draft = "$pointPath/completion-draft"
         val draftBase = mapOf("expectedClosingEventId" to marker, "expectedLogRevision" to read()["logRevision"].asLong(),
             "expectedLineupRevision" to 1, "expectedDraftRevision" to 0)
         val saved = response(send("PUT", draft, draftBase + ("insertions" to listOf(mapOf("id" to UUID.randomUUID(), "type" to "GOAL",
-            "fromActorId" to receiver, "toActorId" to scorer, "afterEventId" to pickup["eventId"], "elapsedOffsetMs" to 2000))), login, "0.6.0"), 200)
+            "fromActorId" to receiver, "toActorId" to scorer, "afterEventId" to pickup["eventId"], "elapsedOffsetMs" to 2000))), login, "0.6.1"), 200)
         assertTrue(saved["diagnostics"].isEmpty, saved.toString())
-        response(send("PUT", "$draft/approval", draftBase + mapOf("operationId" to UUID.randomUUID(), "expectedDraftRevision" to saved["draftRevision"]), login, "0.6.0"), 200)
+        response(send("PUT", "$draft/approval", draftBase + mapOf("operationId" to UUID.randomUUID(), "expectedDraftRevision" to saved["draftRevision"]), login, "0.6.1"), 200)
         val historyUrl = journal.replace("/v2/", "/v3/")
         val before = response(send("GET", historyUrl), 200)
         val command = mapOf("correctionId" to UUID.randomUUID(), "targetParticipantId" to puller,
@@ -233,9 +233,9 @@ class VoiceMentionCorrectionHttpTest : VoiceMentionCorrectionFixture() {
             "action" to mapOf("kind" to "POINT_RESULT", "pointId" to point,
                 "body" to mapOf("operationId" to UUID.randomUUID(), "scoringTeamId" to pulling, "expectedLogRevision" to 0, "expectedLastSequenceNumber" to 0)),
             "confirmation" to mapOf("captureId" to confirmationId, "text" to "Да", "startedAt" to at.plusSeconds(1).toString()))
-        response(send("POST", voicePath, quick, login, "0.6.0"), 201)
+        response(send("POST", voicePath, quick, login, "0.6.1"), 201)
         val u = unknown(pulling); val pull = event("PULL", u); val mentionId = UUID.randomUUID()
-        response(send("POST", voicePath, capture(UUID.randomUUID(), listOf(pull), listOf(mention(mentionId, pull, "PARTICIPANT"))), login, "0.6.0"), 201)
+        response(send("POST", voicePath, capture(UUID.randomUUID(), listOf(pull), listOf(mention(mentionId, pull, "PARTICIPANT"))), login, "0.6.1"), 201)
         val speech = mapOf("captureId" to confirmationId, "transcript" to "Уточнение", "utteranceStartedAt" to at.toString())
         assertEquals("VOICE_CAPTURE_CONFLICT", put(mentionId, body(puller) + ("voiceCapture" to speech), status = 409)["code"].asText())
         val pickup = event("PICKUP", receiver); val loss = event("INCOMPLETE_PASS", receiver); val otherPickup = event("PICKUP", puller)

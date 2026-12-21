@@ -1,6 +1,6 @@
 # Match Engine on hosted testing
 
-The Backend enables authoritative Match Engine 0.6.0 with the application process
+The Backend enables authoritative Match Engine 0.6.1 with the application process
 environment variable `ULTISTATS_MATCH_ENGINE_AUTHORITATIVE_ENABLED=true`. Build
 with the pinned local Maven package using the Gradle setup in
 [Match Engine shadow comparison](../match-engine-shadow.md). Startup requires
@@ -12,7 +12,7 @@ false. It does not replace the existing capabilities, write flags or permissions
 Successful `GET /api/v2/matches/{matchId}/events` responses include
 `X-UltiStats-Match-Engine-Mode` with `off`, `pilot` or `authoritative`.
 The authoritative response also includes
-`X-UltiStats-Match-Engine-Version: 0.6.0`. The append view (`?view=append`)
+`X-UltiStats-Match-Engine-Version: 0.6.1`. The append view (`?view=append`)
 has the same headers and works for matches with approved completion. The
 canonical v3 history still supplies the complete ordered view of those matches.
 
@@ -58,7 +58,7 @@ persisted reservation, including numbering retained after Undo.
 reservations separately from active slots.
 
 The secure installation offline-preparation metadata reports
-`engineVersion: "0.6.0"` when the authoritative adapter is enabled. Its
+`engineVersion: "0.6.1"` when the authoritative adapter is enabled. Its
 `metadataReady` flag requires a ready key, a configured manifest identifier and
 the supported authoritative Engine. Permit issuance and offline delivery use
 separate operation contracts.
