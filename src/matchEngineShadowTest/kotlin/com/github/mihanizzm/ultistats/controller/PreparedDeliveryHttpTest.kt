@@ -88,7 +88,7 @@ open class PreparedDeliveryHttpTest {
         val now = clock.instant()
         keys.installOrRotate(auth.installationId(), 0, UUID.randomUUID(), pair.public.encoded, now.minusSeconds(1), now.plusSeconds(172800))
         fun prepare(session: AuthLoginResult, prior: String? = null, route: String = root): JsonNode {
-            val body = mapOf("requestId" to UUID.randomUUID(), "engineVersion" to "0.6.0", "protocolVersion" to 1,
+            val body = mapOf("requestId" to UUID.randomUUID(), "engineVersion" to "0.6.1", "protocolVersion" to 1,
                 "browserProfileId" to profileId, "appManifestId" to "a".repeat(64), "pointLineupCapability" to 4) +
                 if (prior == null) emptyMap() else mapOf("acknowledgedPreviousPreparationId" to prior)
             return read(send("POST", route, session, bytes(body)),201)
@@ -100,7 +100,7 @@ open class PreparedDeliveryHttpTest {
                 put("preparationId", prep); put("commandId", command.toString()); put("ordinal", ordinal)
                 if (predecessor == null) putNull("predecessor") else put("predecessor", predecessor)
                 set<JsonNode>("expected", expected); put("capturedAt", now.toString()); put("protocolVersion", 1)
-                put("engineVersion", "0.6.0"); put("pointLineupCapability",4); set<JsonNode>("action", mapper.valueToTree(action))
+                put("engineVersion", "0.6.1"); put("pointLineupCapability",4); set<JsonNode>("action", mapper.valueToTree(action))
             }
         fun submit(command: JsonNode, session: AuthLoginResult, status: Int = 201, prep: String = id) =
             read(send("POST", "$root/$prep/commands", session, bytes(command)), status)
@@ -224,7 +224,7 @@ open class PreparedDeliveryHttpTest {
         return mapper.readTree(reply.body())
     }
     private fun send(method: String,path: String,login: AuthLoginResult?,body: ByteArray?=null,csrf: Boolean=true,
-                     engineHeader: String?="0.6.0",port: Int=securePort): HttpResponse<String> {
+                     engineHeader: String?="0.6.1",port: Int=securePort): HttpResponse<String> {
         val request=HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path")).header("Content-Type","application/json")
             .header("X-UltiStats-Point-Lineups","4").header("Origin","https://staff.example.test")
         engineHeader?.let { request.header("X-UltiStats-Match-Engine-Version",it) }

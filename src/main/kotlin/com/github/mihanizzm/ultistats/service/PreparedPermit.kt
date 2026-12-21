@@ -31,7 +31,7 @@ import java.util.UUID
 
 internal object PreparedPermitProtocol {
     const val VERSION = 1
-    const val ENGINE_VERSION = "0.6.0"
+    const val ENGINE_VERSION = "0.6.1"
     const val POINT_LINEUP_CAPABILITY = 4
     fun approvedManifestId(environment: Environment): String? =
         environment.getProperty("app.offline-preparation.app-manifest-id", "").takeIf { it.matches(Regex("[a-f0-9]{64}")) }
